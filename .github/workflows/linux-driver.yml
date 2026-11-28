@@ -276,6 +276,11 @@ jobs:
           -o driver_cardboardplusplus/build/fence_wait_policy_tests \
           driver_cardboardplusplus/tests/fence_wait_policy_test.cpp
         ./driver_cardboardplusplus/build/fence_wait_policy_tests
+        # Inverted V bounds from SteamVR Media Player must normalize, not skip.
+        g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/bounds_normalize_tests \
+          driver_cardboardplusplus/tests/bounds_normalize_test.cpp
+        ./driver_cardboardplusplus/build/bounds_normalize_tests
 
     - name: Validate driver manifest and profile
       run: |

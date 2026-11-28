@@ -148,3 +148,11 @@ jobs:
         if ($LASTEXITCODE -ne 0) { throw "fence wait policy test compile failed (cl exit $LASTEXITCODE)" }
         .\fence_wait_policy_tests.exe
         if ($LASTEXITCODE -ne 0) { throw "fence wait policy tests failed" }
+        cmd /c "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:bounds_normalize_tests.exe /Fo:bounds_normalize_tests_ driver_cardboardplusplus\tests\bounds_normalize_test.cpp"
+        if ($LASTEXITCODE -ne 0) { throw "bounds normalize test compile failed (cl exit $LASTEXITCODE)" }
+        .\bounds_normalize_tests.exe
+        if ($LASTEXITCODE -ne 0) { throw "bounds normalize tests failed" }
+        # Pin the production call sites: the pure helpers can pass even when a
+        # later edit deletes their use in VulkanCompose/EncodingThread.
+        ./scripts/check-driver-wiring.ps1
+        if ($LASTEXITCODE -ne 0) { throw "driver wiring check failed" }
