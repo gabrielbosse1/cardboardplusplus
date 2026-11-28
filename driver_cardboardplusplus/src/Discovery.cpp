@@ -6,22 +6,8 @@
 #include <cstdio>
 #include <cstring>
 using namespace vr;
-namespace {
-constexpr char kPhoneDiscovery[] = "CARDBOARD_DISCOVERY";
-constexpr char kPhoneHello[] = "CARDBOARD_PHONE_HELLO";
-}
-// Local allowlist strings for phone beacons; kept beside the wire header for the discovery matcher below.
-// Accepts CARDBOARD_DISCOVERY and CARDBOARD_PHONE_HELLO; buf holds the datagram, len its size.
-static bool IsPhoneDiscoveryPacket(const char* buf, int len)
-{
-    constexpr int kDiscoveryLen = (int)sizeof(kPhoneDiscovery) - 1;
-    constexpr int kHelloLen = (int)sizeof(kPhoneHello) - 1;
-    if (len >= kDiscoveryLen && strncmp(buf, kPhoneDiscovery, kDiscoveryLen) == 0)
-        return true;
-    if (len >= kHelloLen && strncmp(buf, kPhoneHello, kHelloLen) == 0)
-        return true;
-    return false;
-}
+// Phone-beacon matching moved to wire::ClassifyDiscoveryPacket (CardboardWire.h)
+// so the transport unit tests can pin the discovery dispatch byte-for-byte.
 // Binds UDP 42070 and starts the discovery thread; called from HmdDriver::Activate.
 bool HmdDriver::InitializeDiscovery()
 {
@@ -167,7 +153,8 @@ void HmdDriver::DiscoveryThreadFunc()
                 DebugLog("KEYFRAME_REQ from %s:%d -> forced IDR requested", senderIpStr, ntohs(senderAddr.sin_port));
                 continue;
             }
-            if (IsPhoneDiscoveryPacket(buffer, bytesReceived)) {
+            if (wire::ClassifyDiscoveryPacket(buffer, bytesReceived) ==
+                wire::DiscoveryPacketKind::PhoneDiscovery) {
                 SwitchDataTarget(senderIpStr);
                 m_lastPhonePacketMs.store(cbpp::PlatformNowMs(), std::memory_order_relaxed);
                 sockaddr_in responseAddr;

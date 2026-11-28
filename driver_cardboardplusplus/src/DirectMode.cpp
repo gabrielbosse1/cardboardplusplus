@@ -1,4 +1,5 @@
 #include "HmdDriver.h"
+#include <cstdarg>
 #include "DriverLog.h"
 #include <dxgi.h>
 #include <dxgi1_2.h>
@@ -17,6 +18,25 @@ namespace {
 // can trip the compositor watchdog and abort it. The compositor log then only
 // says "Render thread in CRenderThread::Update", naming no driver call; this
 // reports which callback stalled and for how long.
+
+// Rate-limited always-on log (30 s window), used for the failure paths that
+// explain user-visible black/frozen windows: DRIVER_DIAG builds log these
+// loudly, but release builds the user runs must still leave a trace.
+static void LogThrottled(const char* pFormat, ...)
+{
+    static std::atomic<long long> s_lastNs{0};
+    long long nowNs = std::chrono::steady_clock::now().time_since_epoch().count();
+    long long prev = s_lastNs.load(std::memory_order_relaxed);
+    if (nowNs - prev < 30LL * 1000 * 1000 * 1000) return;
+    if (!s_lastNs.compare_exchange_strong(prev, nowNs, std::memory_order_relaxed)) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, pFormat);
+    vsnprintf(buf, sizeof(buf), pFormat, ap);
+    va_end(ap);
+    DriverLog("%s", buf);
+}
+
 class StallScope {
  public:
     explicit StallScope(const char* name)
@@ -52,6 +72,11 @@ void HmdDriver::CreateSwapTextureSet(uint32_t unPid, const SwapTextureSetDesc_t*
 {
     if (pOutSwapTextureSet) {
         std::memset(pOutSwapTextureSet, 0, sizeof(*pOutSwapTextureSet));
+    }
+    if (!pSwapTextureSetDesc || !pOutSwapTextureSet) return;
+    if (pSwapTextureSetDesc->nSampleCount > 1) {
+        DriverLog("CreateSwapTextureSet: unsupported sample count %u", pSwapTextureSetDesc->nSampleCount);
+        return;
     }
     StallScope stall("CreateSwapTextureSet");
     DriverLog("CreateSwapTextureSet called: width=%d, height=%d, format=%d, samples=%d",
@@ -111,8 +136,11 @@ void HmdDriver::CreateSwapTextureSet(uint32_t unPid, const SwapTextureSetDesc_t*
             pOutSwapTextureSet->rSharedTextureHandles[i] = (vr::SharedTextureHandle_t)hSharedHandle;
             set->images[i] = pTexture;
             set->sharedHandles[i] = hSharedHandle;
-            m_textureHandleMap[(vr::SharedTextureHandle_t)hSharedHandle] = pTexture;
-            m_setByHandle[(vr::SharedTextureHandle_t)hSharedHandle] = set;
+            {
+                std::lock_guard<std::mutex> mapLock(m_textureMapMutex);
+                m_textureHandleMap[(vr::SharedTextureHandle_t)hSharedHandle] = pTexture;
+                m_setByHandle[(vr::SharedTextureHandle_t)hSharedHandle] = set;
+            }
             DriverLog("Texture %d: handle=%llu", i, (uint64_t)hSharedHandle);
         }
         pOutSwapTextureSet->unTextureFlags = 0;
@@ -126,27 +154,40 @@ void HmdDriver::DestroySwapTextureSet(vr::SharedTextureHandle_t sharedTextureHan
     StallScope stall("DestroySwapTextureSet");
     DriverLog("DestroySwapTextureSet called: handle=%llu", (uint64_t)sharedTextureHandle);
     WaitEncoderIdle();
-    auto it = m_setByHandle.find(sharedTextureHandle);
-    if (it == m_setByHandle.end()) {
-        return;
+    std::shared_ptr<SwapTextureSet> set;
+    uint64_t retired[3] = { 0, 0, 0 };
+    {
+        // Erase under the map lock so a concurrent Present can neither resolve
+        // a dying texture nor race the map mutation itself. The actual Release
+        // happens after unlock; Present holds AddRefs on anything it is using,
+        // so this cannot destroy a texture mid-copy any more.
+        std::lock_guard<std::mutex> mapLock(m_textureMapMutex);
+        auto it = m_setByHandle.find(sharedTextureHandle);
+        if (it == m_setByHandle.end()) {
+            return;
+        }
+        set = it->second;
+        for (int i = 0; i < 3; i++) {
+            m_textureHandleMap.erase((vr::SharedTextureHandle_t)set->sharedHandles[i]);
+            m_setByHandle.erase((vr::SharedTextureHandle_t)set->sharedHandles[i]);
+            retired[i] = (uint64_t)(uintptr_t)set->sharedHandles[i];
+        }
+        for (auto& pair : m_swapTextureSets) {
+            for (auto sit = pair.second.begin(); sit != pair.second.end(); ++sit) {
+                if (*sit == set) {
+                    pair.second.erase(sit);
+                    break;
+                }
+            }
+        }
     }
-    std::shared_ptr<SwapTextureSet> set = it->second;
     for (int i = 0; i < 3; i++) {
-        m_textureHandleMap.erase((vr::SharedTextureHandle_t)set->sharedHandles[i]);
-        m_setByHandle.erase((vr::SharedTextureHandle_t)set->sharedHandles[i]);
         if (set->images[i]) {
             set->images[i]->Release();
             set->images[i] = nullptr;
         }
     }
-    for (auto& pair : m_swapTextureSets) {
-        for (auto sit = pair.second.begin(); sit != pair.second.end(); ++sit) {
-            if (*sit == set) {
-                pair.second.erase(sit);
-                return;
-            }
-        }
-    }
+    RetireEyeHandles(retired, 3);
 }
 // Called when a VR app exits; drops every swap-set for unPid and clears any queued frame.
 void HmdDriver::DestroyAllSwapTextureSets(uint32_t unPid)
@@ -160,26 +201,35 @@ void HmdDriver::DestroyAllSwapTextureSets(uint32_t unPid)
         m_frameQueued = false;
         m_pendingFrame = { 0, false };
     }
-    auto it = m_swapTextureSets.find(unPid);
-    if (it != m_swapTextureSets.end()) {
-        for (auto& set : it->second) {
-            for (int i = 0; i < 3; i++) {
-                m_textureHandleMap.erase((vr::SharedTextureHandle_t)set->sharedHandles[i]);
-                m_setByHandle.erase((vr::SharedTextureHandle_t)set->sharedHandles[i]);
-                if (set->images[i]) {
-                    set->images[i]->Release();
-                    set->images[i] = nullptr;
+    std::vector<uint64_t> retired;
+    std::vector<ID3D11Texture2D*> toRelease;
+    {
+        std::lock_guard<std::mutex> mapLock(m_textureMapMutex);
+        auto it = m_swapTextureSets.find(unPid);
+        if (it != m_swapTextureSets.end()) {
+            for (auto& set : it->second) {
+                for (int i = 0; i < 3; i++) {
+                    m_textureHandleMap.erase((vr::SharedTextureHandle_t)set->sharedHandles[i]);
+                    m_setByHandle.erase((vr::SharedTextureHandle_t)set->sharedHandles[i]);
+                    retired.push_back((uint64_t)(uintptr_t)set->sharedHandles[i]);
+                    if (set->images[i]) toRelease.push_back(set->images[i]);
                 }
             }
+            m_swapTextureSets.erase(it);
         }
-        m_swapTextureSets.erase(it);
     }
+    // Releases happen outside the map lock; Present holds AddRefs on any
+    // texture it is still copying from, so this cannot destroy a texture
+    // mid-copy. The encoder already idled above.
+    for (ID3D11Texture2D* tex : toRelease) tex->Release();
+    if (!retired.empty()) RetireEyeHandles(retired.data(), retired.size());
     m_sceneTearingDown = false;
 }
 // Called by the compositor to rotate each eye's triple-buffer index; writes the next index into pIndices.
 void HmdDriver::GetNextSwapTextureSetIndex(vr::SharedTextureHandle_t sharedTextureHandles[2], uint32_t(*pIndices)[2])
 {
     if (!pIndices) return;
+    std::lock_guard<std::mutex> mapLock(m_textureMapMutex);
     for (int eye = 0; eye < 2; eye++) {
         auto it = m_setByHandle.find(sharedTextureHandles[eye]);
         if (it == m_setByHandle.end()) {
@@ -272,25 +322,30 @@ void HmdDriver::Present(vr::SharedTextureHandle_t syncTexture)
     std::vector<std::pair<ID3D11Texture2D*, ID3D11Texture2D*>> resolved;
     validLayers.reserve(submitted.size());
     resolved.reserve(submitted.size());
-    for (const auto& layer : submitted) {
-        ID3D11Texture2D* pL = nullptr;
-        ID3D11Texture2D* pR = nullptr;
-        auto itL = m_textureHandleMap.find(layer.hTextureLeft);
-        if (itL != m_textureHandleMap.end()) pL = itL->second;
-        auto itR = m_textureHandleMap.find(layer.hTextureRight);
-        if (itR != m_textureHandleMap.end()) pR = itR->second;
-        if (pL && pR) {
-            validLayers.push_back(layer);
-            resolved.push_back({ pL, pR });
+    {
+        // Resolve under the map lock and AddRef every texture we hand out:
+        // teardown on another thread may erase + Release concurrently. The
+        // extra COM refs keep the objects alive until we finish copying.
+        std::lock_guard<std::mutex> mapLock(m_textureMapMutex);
+        for (const auto& layer : submitted) {
+            ID3D11Texture2D* pL = nullptr;
+            ID3D11Texture2D* pR = nullptr;
+            auto itL = m_textureHandleMap.find(layer.hTextureLeft);
+            if (itL != m_textureHandleMap.end()) { pL = itL->second; pL->AddRef(); }
+            auto itR = m_textureHandleMap.find(layer.hTextureRight);
+            if (itR != m_textureHandleMap.end()) { pR = itR->second; pR->AddRef(); }
+            if (pL && pR) {
+                validLayers.push_back(layer);
+                resolved.push_back({ pL, pR });
+            } else {
+                if (pL) pL->Release();
+                if (pR) pR->Release();
+            }
         }
     }
     if (resolved.empty()) {
-#ifdef DRIVER_DIAG
-        static int mapFailCount = 0;
-        if (++mapFailCount <= 5 || mapFailCount % 30 == 0)
-            DriverLog("Map lookup FAILED: no valid layers of %zu submitted (map_size=%zu, count=%d)",
-                submitted.size(), m_textureHandleMap.size(), mapFailCount);
-#endif
+        LogThrottled("Present: no submitted layer resolves (submitted=%zu, map_size=%zu) - phone keeps the last frame",
+                     submitted.size(), m_textureHandleMap.size());
         ReleaseSyncTexture();
         return;
     }
@@ -317,44 +372,72 @@ void HmdDriver::Present(vr::SharedTextureHandle_t syncTexture)
             if (++dropCount <= 5 || dropCount % 60 == 0)
                 DriverLog("Present DROPPED: encoder busy (drop=%d)", dropCount);
 #endif
+            for (auto& pr : resolved) { pr.first->Release(); pr.second->Release(); }
             ReleaseSyncTexture();
             return;
         }
     }
-    {
-        if (!EnsureLayerCopies(validLayers)) {
+        // Layers whose copy succeeded this frame (present-thread scope so the
+        // queue phase below can skip the timed-out ones).
+        std::vector<size_t> copied;
+        {
+        if (!EnsureLayerCopies(validLayers, resolved)) {
             DriverLog("Failed to create private eye copies on Present thread");
+            for (auto& pr : resolved) { pr.first->Release(); pr.second->Release(); }
             ReleaseSyncTexture();
             return;
         }
-        for (size_t i = 0; i < resolved.size() && i < m_layerCopies.size(); i++) {
+        // Acquire + copy PER LAYER with a 40 ms mutex bound. WAIT_TIMEOUT and
+        // WAIT_ABANDONED are positive HRESULTs, but do not grant the mutex.
+        // The old all-or-nothing path with 200 ms waits stalled Present for
+        // up to 200 ms x 2 x layers when an app tore down while holding its
+        // mutexes - SteamVR reprojected (purple) and the picture froze for
+        // seconds. One stuck layer now costs at most 80 ms and loses only its
+        // own half of one frame; the other layers still compose.
+        copied.reserve(resolved.size());
+        for (size_t i = 0; i < resolved.size(); i++) {
             LayerCopy& c = m_layerCopies[i];
-            // Keyed handoff: acquire for the copy, release right after the Flush
-            // so the composer can import the copy.
-            if (c.syncLeft && !c.leftSyncHeld) {
-                if (SUCCEEDED(c.syncLeft->AcquireSync(0, 200))) c.leftSyncHeld = true;
-            }
-            if (c.syncRight && !c.rightSyncHeld) {
-                if (SUCCEEDED(c.syncRight->AcquireSync(0, 200))) c.rightSyncHeld = true;
+            HRESULT left = c.syncLeft ? c.syncLeft->AcquireSync(0, 40) : E_FAIL;
+            bool leftHeld = left == S_OK;
+            HRESULT right = leftHeld && c.syncRight ? c.syncRight->AcquireSync(0, 40) : E_FAIL;
+            bool rightHeld = right == S_OK;
+            if (!leftHeld || !rightHeld) {
+                LogThrottled("Eye copy mutex acquisition failed (layer %zu/%zu): left=0x%x right=0x%x - layer skipped",
+                             i, resolved.size(), left, right);
+                // Force the affected copy to be recreated on the next frame if
+                // either keyed mutex reports an abandoned resource.
+                if (left == WAIT_ABANDONED || right == WAIT_ABANDONED) c.width = 0;
+                if (leftHeld && c.syncLeft) c.syncLeft->ReleaseSync(0);
+                continue;
             }
             m_pHostContext->CopySubresourceRegion(c.pLeft, 0, 0, 0, 0,
-                                                       resolved[i].first, 0, nullptr);
+                                                 resolved[i].first, 0, nullptr);
             m_pHostContext->CopySubresourceRegion(c.pRight, 0, 0, 0, 0,
-                                                       resolved[i].second, 0, nullptr);
+                                                 resolved[i].second, 0, nullptr);
+            m_pHostContext->Flush();
+            c.syncLeft->ReleaseSync(0);
+            c.syncRight->ReleaseSync(0);
+            copied.push_back(i);
         }
-        m_pHostContext->Flush();
-        for (size_t i = 0; i < resolved.size() && i < m_layerCopies.size(); i++) {
-            LayerCopy& c = m_layerCopies[i];
-            if (c.leftSyncHeld && c.syncLeft) { c.syncLeft->ReleaseSync(0); c.leftSyncHeld = false; }
-            if (c.rightSyncHeld && c.syncRight) { c.syncRight->ReleaseSync(0); c.rightSyncHeld = false; }
+        if (copied.empty()) {
+            LogThrottled("Present: every layer's copy mutex timed out (%zu layers) - frame dropped",
+                         resolved.size());
+            for (auto& pr : resolved) { pr.first->Release(); pr.second->Release(); }
+            ReleaseSyncTexture();
+            return;
         }
-    }
+        }
     {
         std::lock_guard<std::mutex> lock(m_encodeMutex);
         m_pendingFrame = { m_encoderPts++, true };
         m_pendingFrame.layers.clear();
         for (size_t i = 0; i < resolved.size() && i < m_layerCopies.size(); i++) {
             if (!m_layerCopies[i].hLeft || !m_layerCopies[i].hRight) continue;
+            // Skip layers whose copy mutex timed out above (content not
+            // refreshed this frame; queueing stale content would smear).
+            bool wasCopied = false;
+            for (size_t ci : copied) { if (ci == i) { wasCopied = true; break; } }
+            if (!wasCopied) continue;
             PendingFrame::PendingLayer pl;
             const LayerCopy& c = m_layerCopies[i];
             pl.left.handle = (uint64_t)(uintptr_t)c.hLeft;
@@ -371,13 +454,16 @@ void HmdDriver::Present(vr::SharedTextureHandle_t syncTexture)
             pl.boundsRight = validLayers[i].boundsRight;
             m_pendingFrame.layers.push_back(pl);
         }
+        // Publish busy before waking the worker: it may otherwise finish and
+        // signal completion before Present resets the flag.
+        {
+            std::lock_guard<std::mutex> doneLock(m_encodeDoneMutex);
+            m_encodeDone = false;
+        }
         m_frameQueued = true;
     }
     m_encodeCv.notify_one();
-    {
-        std::lock_guard<std::mutex> lock(m_encodeDoneMutex);
-        m_encodeDone = false;
-    }
+    for (auto& pr : resolved) { pr.first->Release(); pr.second->Release(); }
     ReleaseSyncTexture();
 }
 // Post-present hook (no-op); the compositor calls it after Present returns.
@@ -428,30 +514,38 @@ void HmdDriver::ReleaseSyncTexture()
     }
 }
 // Creates or resizes private per-eye copies matching each submitted layer; lets the encoder hold textures past compositor reuse.
-bool HmdDriver::EnsureLayerCopies(const std::vector<SubmitLayerInfo>& layers)
+bool HmdDriver::EnsureLayerCopies(const std::vector<SubmitLayerInfo>& layers,
+                                  const std::vector<std::pair<ID3D11Texture2D*, ID3D11Texture2D*>>& resolved)
 {
     StallScope stall("EnsureLayerCopies");
     if (m_layerCopies.size() < layers.size()) {
         m_layerCopies.resize(layers.size());
     }
-    for (size_t i = 0; i < layers.size(); i++) {
-        auto itL = m_textureHandleMap.find(layers[i].hTextureLeft);
-        auto itR = m_textureHandleMap.find(layers[i].hTextureRight);
-        if (itL == m_textureHandleMap.end() || itR == m_textureHandleMap.end()) {
-            continue;
-        }
+    for (size_t i = 0; i < layers.size() && i < resolved.size(); i++) {
+        // Present already resolved + AddRef'd these textures under the map
+        // lock; re-reading the map here would be a TOCTOU (the texture could
+        // be erased + released between the two lookups).
+        ID3D11Texture2D* texL = resolved[i].first;
+        ID3D11Texture2D* texR = resolved[i].second;
         D3D11_TEXTURE2D_DESC dL = {}, dR = {};
-        itL->second->GetDesc(&dL);
-        itR->second->GetDesc(&dR);
+        texL->GetDesc(&dL);
+        texR->GetDesc(&dR);
         LayerCopy& c = m_layerCopies[i];
         bool needRecreate = (!c.pLeft || !c.pRight ||
                              c.width != (int)dL.Width || c.height != (int)dL.Height ||
                              c.format != dL.Format);
         if (!needRecreate) continue;
+        // The old private copies die here: retire their KMT handle values so
+        // the encoder's import cache cannot hit them after the kernel reuses
+        // the values for a different texture (stale samples -> black frames).
+        {
+            uint64_t dead[2] = { (uint64_t)(uintptr_t)c.hLeft, (uint64_t)(uintptr_t)c.hRight };
+            RetireEyeHandles(dead, 2);
+        }
         if (c.pLeft) { c.pLeft->Release(); c.pLeft = nullptr; }
         if (c.pRight) { c.pRight->Release(); c.pRight = nullptr; }
-        if (c.hLeft) { CloseHandle(c.hLeft); c.hLeft = nullptr; }
-        if (c.hRight) { CloseHandle(c.hRight); c.hRight = nullptr; }
+        c.hLeft = nullptr; // GetSharedHandle returns a non-owning KMT handle.
+        c.hRight = nullptr; // KMT handles are not closed with CloseHandle.
         if (c.leftSyncHeld && c.syncLeft) c.syncLeft->ReleaseSync(0);
         if (c.rightSyncHeld && c.syncRight) c.syncRight->ReleaseSync(0);
         if (c.syncLeft) { c.syncLeft->Release(); c.syncLeft = nullptr; }
@@ -482,19 +576,20 @@ bool HmdDriver::EnsureLayerCopies(const std::vector<SubmitLayerInfo>& layers)
                 (*ppOut)->Release(); *ppOut = nullptr;
                 return false;
             }
-            // Device starts holding key 0; hand it off so the per-frame copy
-            // can acquire it and Vulkan compose can sync reads.
+            // A newly created keyed-mutex resource starts owned by the creator.
+            // Release it so Present can acquire it for the D3D copy.
             IDXGIKeyedMutex* pMutex = nullptr;
             if (SUCCEEDED((*ppOut)->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&pMutex))) {
                 pMutex->ReleaseSync(0);
+                pMutex->Release();
             }
             *phOut = h;
             return true;
         };
-        if (!makeCopy(itL->second, dL, &c.pLeft, &c.hLeft)) return false;
-        if (!makeCopy(itR->second, dR, &c.pRight, &c.hRight)) {
+        if (!makeCopy(texL, dL, &c.pLeft, &c.hLeft)) return false;
+        if (!makeCopy(texR, dR, &c.pRight, &c.hRight)) {
             if (c.pLeft) { c.pLeft->Release(); c.pLeft = nullptr; }
-            if (c.hLeft) { CloseHandle(c.hLeft); c.hLeft = nullptr; }
+            c.hLeft = nullptr; // GetSharedHandle returns a non-owning KMT handle.
             return false;
         }
         if (c.pLeft) c.pLeft->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&c.syncLeft);
@@ -512,6 +607,24 @@ void HmdDriver::WaitEncoderIdle()
 {
     std::unique_lock<std::mutex> lock(m_encodeDoneMutex);
     m_encodeDoneCv.wait_for(lock, std::chrono::milliseconds(250), [this] { return m_encodeDone; });
+}
+// Records KMT shared-handle values whose backing resources we destroyed. The
+// encode thread drains the queue before each compose (EncodePendingFrame) and
+// evicts matching VulkanCompose eye-cache entries, so a recycled handle value
+// can never be sampled through a stale import.
+void HmdDriver::RetireEyeHandles(const uint64_t* handles, size_t count)
+{
+    if (!handles || count == 0) return;
+    std::lock_guard<std::mutex> lock(m_retiredMutex);
+    for (size_t i = 0; i < count; i++) {
+        if (handles[i] == 0) continue;
+        m_retiredHandles.push_back(handles[i]);
+    }
+    // Bounded: if the encoder thread is not draining (no frames queued -
+    // e.g. stream paused), keep the newest retirements only.
+    if (m_retiredHandles.size() > 256) {
+        m_retiredHandles.erase(m_retiredHandles.begin(), m_retiredHandles.end() - 256);
+    }
 }
 // Frame-timing hook (timing output intentionally left empty); the compositor calls it per frame.
 void HmdDriver::GetFrameTiming(DriverDirectMode_FrameTiming* pFrameTiming)

@@ -17,6 +17,13 @@ public:
     // Converts the composed frame to NV12 in a host-visible buffer, replacing
     // the CPU swscale pass. Returns false when the compute path is unavailable.
     bool ToNv12(const uint8_t** outData, size_t* outSize);
+    // Drops cached eye imports whose KMT/dma handle value appears in the list.
+    // The driver retires every handle whose backing resource it destroyed
+    // (private-copy recreation, swap-set teardown); because the kernel can
+    // recycle a shared-handle VALUE for a different texture, a stale entry
+    // keyed by that value would sample the wrong resource - black/garbage
+    // frames exactly at app-switch time. Called from the encode thread only.
+    void InvalidateEyesByHandles(const uint64_t* handles, size_t count);
     // Copies the composed frame to host-visible memory. This is the source
     // for the software conversion path and for the frame hash diagnostic.
     void CopyToHost();
@@ -86,6 +93,10 @@ private:
 
     uint64_t m_frame = 0;
     uint32_t m_submitFails = 0;
+    // A fence that missed its wait is still pending; the next submit must wait
+    // it out before resetting it rather than resetting an in-flight fence.
+    bool m_fencePending = false;
+    uint32_t m_fenceWaitFails = 0;
 
     // Host-visible copy of the composed frame (software conversion source).
     VkBuffer m_hostBuf = VK_NULL_HANDLE;
