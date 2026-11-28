@@ -271,6 +271,11 @@ jobs:
           -o driver_cardboardplusplus/build/encoder_unit_tests \
           driver_cardboardplusplus/tests/encoder_unit_test.cpp
         ./driver_cardboardplusplus/build/encoder_unit_tests
+        # Compose fence-wait policy: transient timeouts must not kill the stream.
+        g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/fence_wait_policy_tests \
+          driver_cardboardplusplus/tests/fence_wait_policy_test.cpp
+        ./driver_cardboardplusplus/build/fence_wait_policy_tests
 
     - name: Validate driver manifest and profile
       run: |

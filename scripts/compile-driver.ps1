@@ -59,3 +59,20 @@ if ($testCompileExit -ne 0 -or -not (Test-Path $testExe)) {
 & $testExe
 if ($LASTEXITCODE -ne 0) { throw "driver tests failed" }
 Write-Host "Driver tests passed" -ForegroundColor Green
+# Compose fence-wait policy: a transient GPU stall must drop one frame, not
+# disable the pipeline for the rest of the session.
+$policyExe = Join-Path $testObj "fence_wait_policy_tests.exe"
+if (Test-Path $policyExe) { Remove-Item -Force $policyExe }
+$policyCmd = "`"$devCmd`" -arch=x64 >nul && cd /d `"$testObj`" && cl /nologo /EHsc /std:c++17 /I `"$root\driver_cardboardplusplus\include`" /Fe:fence_wait_policy_tests.exe `"$root\driver_cardboardplusplus\tests\fence_wait_policy_test.cpp`""
+$ErrorActionPreference = "Continue"
+$LASTEXITCODE = 0
+$policyBuildLog = cmd /c $policyCmd 2>&1
+$policyCompileExit = $LASTEXITCODE
+$ErrorActionPreference = $nativePref
+$policyBuildLog | ForEach-Object { Write-Host $_ }
+if ($policyCompileExit -ne 0 -or -not (Test-Path $policyExe)) {
+    throw "fence wait policy tests failed to build (cl exit $policyCompileExit)"
+}
+& $policyExe
+if ($LASTEXITCODE -ne 0) { throw "fence wait policy tests failed" }
+Write-Host "Fence wait policy tests passed" -ForegroundColor Green

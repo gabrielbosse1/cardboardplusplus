@@ -1,4 +1,5 @@
 #include "VulkanCompose.h"
+#include "FenceWaitPolicy.h"
 #include "DriverLog.h"
 #include <cstdio>
 #include <vector>
@@ -1313,6 +1314,31 @@ bool VulkanCompose::Compose(const std::vector<GpuImage>& lefts,
 #endif
     si.commandBufferCount = 1;
     si.pCommandBuffers = &m_cmd;
+    // A fence that missed its wait is still in flight. Wait it out before
+    // resetting it; resetting a pending fence is invalid and a second submit
+    // would make the two frames indistinguishable.
+    auto dropFenceWait = [&](VkResult result) {
+        m_fenceWaitFails++;
+        if (FenceWaitDisablesCompose((int)result, m_fenceWaitFails, kMaxTransientFenceTimeouts)) {
+            char why[128];
+            snprintf(why, sizeof(why), "fence wait(compose) res=%d (fail=%u)",
+                     (int)result, m_fenceWaitFails);
+            Fail(why);
+            return;
+        }
+        if (m_fenceWaitFails <= 3 || m_fenceWaitFails % 300 == 0) {
+            DriverLog("VK-COMPOSE: fence wait(compose) failed res=%d (fail=%u), dropping frame",
+                      (int)result, m_fenceWaitFails);
+        }
+    };
+    if (m_fencePending) {
+        VkResult pending = waitFences(m_pCtx->Device(), 1, &m_fence, VK_TRUE, 1000 * 1000000ULL);
+        if (pending != VK_SUCCESS) {
+            dropFenceWait(pending);
+            return false;
+        }
+        m_fencePending = false;
+    }
     resetFences(m_pCtx->Device(), 1, &m_fence);
     VkResult res = submitQ(m_pCtx->Queue(), 1, &si, m_fence);
     if (res != VK_SUCCESS) {
@@ -1330,11 +1356,14 @@ bool VulkanCompose::Compose(const std::vector<GpuImage>& lefts,
     }
     m_submitFails = 0;
     FRAME_LOG("VK-COMPOSE: submitted res=%d", (int)res);
+    m_fencePending = true;
     res = waitFences(m_pCtx->Device(), 1, &m_fence, VK_TRUE, 1000 * 1000000ULL);
     if (res != VK_SUCCESS) {
-        Fail("fence wait(compose) failed");
+        dropFenceWait(res);
         return false;
     }
+    m_fencePending = false;
+    m_fenceWaitFails = 0;
     FRAME_LOG("VK-COMPOSE: fence res=%d", (int)res);
 #ifndef _WIN32
     destroyEyeSems();
