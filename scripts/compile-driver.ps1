@@ -8,6 +8,9 @@ $root = Split-Path -Parent $PSScriptRoot
 $sln = "$root\driver_cardboardplusplus\driver_cardboardplusplus.sln"
 . "$PSScriptRoot\ffmpeg-deps.ps1"
 Ensure-FfmpegDeps "$root\driver_cardboardplusplus\lib\ffmpeg"
+# Compile the Vulkan SPIR-V headers (compose_vs/ps, nv12_cs) before msbuild;
+# the driver sources include them from include/shaders/spirv.
+& "$PSScriptRoot\build-spirv.ps1"
 & "$PSScriptRoot\bake-driver-version.ps1"
 $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vsWhere)) { throw "vswhere.exe not found - install Visual Studio" }
@@ -56,3 +59,38 @@ if ($testCompileExit -ne 0 -or -not (Test-Path $testExe)) {
 & $testExe
 if ($LASTEXITCODE -ne 0) { throw "driver tests failed" }
 Write-Host "Driver tests passed" -ForegroundColor Green
+# Compose fence-wait policy: a transient GPU stall must drop one frame, not
+# disable the pipeline for the rest of the session.
+$policyExe = Join-Path $testObj "fence_wait_policy_tests.exe"
+if (Test-Path $policyExe) { Remove-Item -Force $policyExe }
+$policyCmd = "`"$devCmd`" -arch=x64 >nul && cd /d `"$testObj`" && cl /nologo /EHsc /std:c++17 /I `"$root\driver_cardboardplusplus\include`" /Fe:fence_wait_policy_tests.exe `"$root\driver_cardboardplusplus\tests\fence_wait_policy_test.cpp`""
+$ErrorActionPreference = "Continue"
+$LASTEXITCODE = 0
+$policyBuildLog = cmd /c $policyCmd 2>&1
+$policyCompileExit = $LASTEXITCODE
+$ErrorActionPreference = $nativePref
+$policyBuildLog | ForEach-Object { Write-Host $_ }
+if ($policyCompileExit -ne 0 -or -not (Test-Path $policyExe)) {
+    throw "fence wait policy tests failed to build (cl exit $policyCompileExit)"
+}
+& $policyExe
+if ($LASTEXITCODE -ne 0) { throw "fence wait policy tests failed" }
+Write-Host "Fence wait policy tests passed" -ForegroundColor Green
+# Inverted texture bounds (Media Player) must normalize instead of clearing black.
+$boundsExe = Join-Path $testObj "bounds_normalize_tests.exe"
+if (Test-Path $boundsExe) { Remove-Item -Force $boundsExe }
+$boundsCmd = "`"$devCmd`" -arch=x64 >nul && cd /d `"$testObj`" && cl /nologo /EHsc /std:c++17 /I `"$root\driver_cardboardplusplus\include`" /Fe:bounds_normalize_tests.exe `"$root\driver_cardboardplusplus\tests\bounds_normalize_test.cpp`""
+$ErrorActionPreference = "Continue"
+$LASTEXITCODE = 0
+$boundsBuildLog = cmd /c $boundsCmd 2>&1
+$boundsCompileExit = $LASTEXITCODE
+$ErrorActionPreference = $nativePref
+$boundsBuildLog | ForEach-Object { Write-Host $_ }
+if ($boundsCompileExit -ne 0 -or -not (Test-Path $boundsExe)) {
+    throw "bounds normalize tests failed to build (cl exit $boundsCompileExit)"
+}
+& $boundsExe
+if ($LASTEXITCODE -ne 0) { throw "bounds normalize tests failed" }
+Write-Host "Bounds normalize tests passed" -ForegroundColor Green
+& "$PSScriptRoot\check-driver-wiring.ps1"
+if ($LASTEXITCODE -ne 0) { throw "driver wiring check failed" }

@@ -15,8 +15,26 @@ void HmdDriver::EncodingThreadFunc()
 {
     while (m_encodingRunning) {
         std::unique_lock<std::mutex> lock(m_encodeMutex);
+#ifdef _WIN32
+        // Windows-only idle heartbeat: when SteamVR stops presenting (no app,
+        // dashboard idle), no new frames reach this thread and the UDP stream
+        // freezes on the last picture — a late-joining bridge or phone then
+        // never sees an IDR and shows nothing. Re-encode the last composed
+        // NV12 every 100 ms so the stream stays decodable while idle (the
+        // encoder's short GOP turns every 10th re-send into an IDR). Linux
+        // keeps the original blocking wait (protected baseline).
+        bool queued = m_encodeCv.wait_for(lock, std::chrono::milliseconds(100),
+                                          [this] { return m_frameQueued || !m_encodingRunning; });
+        if (!m_encodingRunning) break;
+        if (!queued) {
+            lock.unlock();
+            HeartbeatEncode();
+            continue;
+        }
+#else
         m_encodeCv.wait(lock, [this] { return m_frameQueued || !m_encodingRunning; });
         if (!m_encodingRunning) break;
+#endif
         m_frameQueued = false;
         PendingFrame frame = m_pendingFrame;
         lock.unlock();
@@ -28,11 +46,37 @@ void HmdDriver::EncodingThreadFunc()
         m_encodeDoneCv.notify_all();
     }
 }
+
+// Re-encodes the last produced frame while SteamVR is idle (see
+// EncodingThreadFunc). Runs on the encoding thread; the encoder lock is the
+// same one EncodePendingFrame holds, so the frame source cannot change under
+// us. Done-flag bookkeeping is deliberately skipped: no Present queued a frame.
+void HmdDriver::HeartbeatEncode()
+{
+    std::lock_guard<std::mutex> lock(m_encoderMutex);
+    if (!m_encoderInitialized || !m_pVideoEncoder) return;
+    if (!m_pVideoEncoder->ReencodeLastFrame(m_lastFramePts + 1)) return;
+    m_lastFramePts++;
+}
 // Runs the full GPU compose + readback + NV12 convert + FFmpeg encode chain for one queued frame.
 void HmdDriver::EncodePendingFrame(const PendingFrame& frame)
 {
     std::lock_guard<std::mutex> lock(m_encoderMutex);
     if (!m_encoderInitialized || !m_pVideoEncoder) return;
+#ifdef _WIN32
+    // Evict eye-import cache entries for shared handles the Present thread
+    // destroyed since the last frame (private-copy recreation, swap-set
+    // teardown). The kernel recycles KMT handle values, so a stale entry would
+    // sample a DIFFERENT texture after an app switch - black/garbage frames.
+    {
+        std::vector<uint64_t> retired;
+        {
+            std::lock_guard<std::mutex> rlock(m_retiredMutex);
+            retired.swap(m_retiredHandles);
+        }
+        if (!retired.empty()) m_pVideoEncoder->InvalidateCachedEyes(retired.data(), retired.size());
+    }
+#endif
     if (frame.layers.empty()) return;
     static bool loggedFirstEncode = false;
     if (!loggedFirstEncode) {
@@ -66,7 +110,14 @@ void HmdDriver::EncodePendingFrame(const PendingFrame& frame)
         lbR.push_back({ l.boundsRight.uMin, l.boundsRight.vMin, l.boundsRight.uMax, l.boundsRight.vMax });
     }
     if (!m_pVideoEncoder->ComposeSBSGPU(lefts, rights, lbL, lbR)) {
-        DriverLog("ComposeSBSGPU failed for pts=%lld", (long long)frame.pts);
+        // While the compose pipeline is down this runs once per queued frame;
+        // an unthrottled line per frame filled vrserver.txt in seconds and
+        // rotated away the app-transition evidence.
+        static unsigned s_composeFailLog = 0;
+        if (++s_composeFailLog <= 5 || s_composeFailLog % 300 == 0) {
+            DriverLog("ComposeSBSGPU failed for pts=%lld (drop=%u)",
+                      (long long)frame.pts, s_composeFailLog);
+        }
         return;
     }
     static bool loggedCompose = false;
@@ -95,6 +146,8 @@ void HmdDriver::EncodePendingFrame(const PendingFrame& frame)
     noteStage("ConvertFrame");
     if (!m_pVideoEncoder->FinishEncode(frame.pts)) {
         DriverLog("FinishEncode failed for pts=%lld", (long long)frame.pts);
+    } else {
+        m_lastFramePts = frame.pts;
     }
     static bool loggedFinish = false;
     if (!loggedFinish) { loggedFinish = true; DriverLog("Encode: finish ok"); }
