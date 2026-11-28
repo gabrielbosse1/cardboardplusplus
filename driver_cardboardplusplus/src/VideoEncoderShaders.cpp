@@ -240,10 +240,18 @@ bool VideoEncoder::ComposeSBSGPU(const std::vector<GpuImage>& lefts,
     {
         static int s_composeDiag = 0;
         if (++s_composeDiag % 120 == 0) {
-            ENCODER_LOG("[DIAG compose] layers=%zu L fmt=0x%x (%ux%u) R fmt=0x%x (%ux%u)",
+            ENCODER_LOG("[DIAG compose] layers=%zu L fmt=0x%x (%ux%u) R fmt=0x%x (%ux%u) boundsL=%.3f,%.3f,%.3f,%.3f boundsR=%.3f,%.3f,%.3f,%.3f",
                 lefts.size(),
                 lefts.front().format, lefts.front().width, lefts.front().height,
-                rights.front().format, rights.front().width, rights.front().height);
+                rights.front().format, rights.front().width, rights.front().height,
+                leftBounds.empty() ? 0.f : leftBounds.front().uMin,
+                leftBounds.empty() ? 0.f : leftBounds.front().vMin,
+                leftBounds.empty() ? 0.f : leftBounds.front().uMax,
+                leftBounds.empty() ? 0.f : leftBounds.front().vMax,
+                rightBounds.empty() ? 0.f : rightBounds.front().uMin,
+                rightBounds.empty() ? 0.f : rightBounds.front().vMin,
+                rightBounds.empty() ? 0.f : rightBounds.front().uMax,
+                rightBounds.empty() ? 0.f : rightBounds.front().vMax);
         }
     }
 #endif

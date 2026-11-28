@@ -110,7 +110,14 @@ void HmdDriver::EncodePendingFrame(const PendingFrame& frame)
         lbR.push_back({ l.boundsRight.uMin, l.boundsRight.vMin, l.boundsRight.uMax, l.boundsRight.vMax });
     }
     if (!m_pVideoEncoder->ComposeSBSGPU(lefts, rights, lbL, lbR)) {
-        DriverLog("ComposeSBSGPU failed for pts=%lld", (long long)frame.pts);
+        // While the compose pipeline is down this runs once per queued frame;
+        // an unthrottled line per frame filled vrserver.txt in seconds and
+        // rotated away the app-transition evidence.
+        static unsigned s_composeFailLog = 0;
+        if (++s_composeFailLog <= 5 || s_composeFailLog % 300 == 0) {
+            DriverLog("ComposeSBSGPU failed for pts=%lld (drop=%u)",
+                      (long long)frame.pts, s_composeFailLog);
+        }
         return;
     }
     static bool loggedCompose = false;

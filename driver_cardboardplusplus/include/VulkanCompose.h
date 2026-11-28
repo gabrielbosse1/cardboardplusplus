@@ -93,6 +93,10 @@ private:
 
     uint64_t m_frame = 0;
     uint32_t m_submitFails = 0;
+    // A fence that missed its wait is still pending; the next submit must wait
+    // it out before resetting it rather than resetting an in-flight fence.
+    bool m_fencePending = false;
+    uint32_t m_fenceWaitFails = 0;
 
     // Host-visible copy of the composed frame (software conversion source).
     VkBuffer m_hostBuf = VK_NULL_HANDLE;

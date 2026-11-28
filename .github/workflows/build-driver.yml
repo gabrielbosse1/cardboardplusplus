@@ -142,3 +142,9 @@ jobs:
         if ($LASTEXITCODE -ne 0) { throw "encoder unit test compile failed (cl exit $LASTEXITCODE)" }
         .\encoder_unit_tests.exe
         if ($LASTEXITCODE -ne 0) { throw "encoder unit tests failed" }
+        # Compose fence-wait policy: a transient timeout must drop one frame,
+        # not disable the pipeline for the rest of the session.
+        cmd /c "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:fence_wait_policy_tests.exe /Fo:fence_wait_policy_tests_ driver_cardboardplusplus\tests\fence_wait_policy_test.cpp"
+        if ($LASTEXITCODE -ne 0) { throw "fence wait policy test compile failed (cl exit $LASTEXITCODE)" }
+        .\fence_wait_policy_tests.exe
+        if ($LASTEXITCODE -ne 0) { throw "fence wait policy tests failed" }
