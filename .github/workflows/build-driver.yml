@@ -51,7 +51,7 @@ jobs:
           exit 1
         }
 
-    - name: SPIR-V facts (TEMP diagnostics)
+    - name: SPIR-V diagnostics
       if: always()
       shell: pwsh
       run: |
@@ -102,8 +102,6 @@ jobs:
           }
           $line = "F $name ver=$ver words=$n " + ($rows -join " ")
           Write-Host $line
-          "::error::$($line.Substring(0, [Math]::Min(230, $line.Length)))"
-          if ($line.Length -gt 230) { "::error::.. $($line.Substring(230, [Math]::Min(230, $line.Length - 230)))" }
         }
 
     - name: Build Driver
