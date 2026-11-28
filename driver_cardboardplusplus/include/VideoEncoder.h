@@ -34,6 +34,9 @@ public:
     bool Initialize(int width, int height, int fps, int bitrate, bool useGpuEncoding,
                     VulkanContext* pVulkan = nullptr, const char* codec = nullptr);
     void Shutdown();
+    // Evicts cached GPU-eye imports for retired shared-handle values (see
+    // VulkanCompose::InvalidateEyesByHandles). No-op without a GPU composer.
+    void InvalidateCachedEyes(const uint64_t* handles, size_t count);
     bool ComposeSBSGPU(const std::vector<GpuImage>& lefts,
                        const std::vector<GpuImage>& rights,
                        const std::vector<LayerBounds>& leftBounds,

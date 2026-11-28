@@ -17,6 +17,13 @@ public:
     // Converts the composed frame to NV12 in a host-visible buffer, replacing
     // the CPU swscale pass. Returns false when the compute path is unavailable.
     bool ToNv12(const uint8_t** outData, size_t* outSize);
+    // Drops cached eye imports whose KMT/dma handle value appears in the list.
+    // The driver retires every handle whose backing resource it destroyed
+    // (private-copy recreation, swap-set teardown); because the kernel can
+    // recycle a shared-handle VALUE for a different texture, a stale entry
+    // keyed by that value would sample the wrong resource - black/garbage
+    // frames exactly at app-switch time. Called from the encode thread only.
+    void InvalidateEyesByHandles(const uint64_t* handles, size_t count);
     // Copies the composed frame to host-visible memory. This is the source
     // for the software conversion path and for the frame hash diagnostic.
     void CopyToHost();
@@ -83,6 +90,12 @@ private:
     // full-resolution GPU image, so an unbounded cache leaks megabytes per
     // layer-copy recreate.
     void PruneAux(const int* used, size_t usedCount);
+    // The driver retires every handle whose backing resource it destroyed
+    // (private-copy recreation, swap-set teardown); because the kernel can
+    // recycle a shared-handle VALUE for a different texture, a stale entry
+    // keyed by that value would sample the wrong resource - black/garbage
+    // frames exactly at app-switch time. Called from the encode thread only.
+    void InvalidateEyesByHandles(const uint64_t* handles, size_t count);
 
     uint64_t m_frame = 0;
     uint32_t m_submitFails = 0;

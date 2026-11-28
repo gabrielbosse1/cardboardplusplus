@@ -140,6 +140,19 @@ private:
     bool m_syncAcquired = false;
 #ifdef _WIN32
     std::map<vr::SharedTextureHandle_t, ID3D11Texture2D*> m_textureHandleMap;
+    // Guards m_textureHandleMap + m_setByHandle. SteamVR tears sets down on a
+    // different thread than Present runs on; without this lock the teardown
+    // erased map entries (and released the textures) mid-copy - use-after-free
+    // on the GPU, device corruption, and a multi-second Present stall
+    // (purple reprojection) exactly at app-switch time.
+    std::mutex m_textureMapMutex;
+    // KMT shared-handle values whose backing resources we destroyed. The
+    // encoder thread drains this before composing so the Vulkan eye-import
+    // cache cannot hit an entry whose handle value the kernel has since
+    // recycled for a DIFFERENT texture (stale samples -> black/garbage frames).
+    std::mutex m_retiredMutex;
+    std::vector<uint64_t> m_retiredHandles;
+    void RetireEyeHandles(const uint64_t* handles, size_t count);
     ID3D11Texture2D* m_pSyncTexture;
     IDXGIKeyedMutex* m_pSyncMutex;
 #else
@@ -189,7 +202,8 @@ private:
         uint32_t format = 0;
     };
     std::vector<LayerCopy> m_layerCopies;
-    bool EnsureLayerCopies(const std::vector<SubmitLayerInfo>& layers);
+    bool EnsureLayerCopies(const std::vector<SubmitLayerInfo>& layers,
+                           const std::vector<std::pair<ID3D11Texture2D*, ID3D11Texture2D*>>& resolved);
 #endif
     std::atomic<bool> m_sceneTearingDown{false};
     std::atomic<int> m_streamEnabled{ 1 };

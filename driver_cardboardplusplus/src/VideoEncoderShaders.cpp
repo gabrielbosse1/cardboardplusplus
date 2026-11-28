@@ -208,6 +208,12 @@ bool VideoEncoder::ReadbackToBuffer()
 
 // Hands the submitted eye layers to the Vulkan composer, which draws them into
 // its own native target.
+void VideoEncoder::InvalidateCachedEyes(const uint64_t* handles, size_t count)
+{
+    if (!m_pVkCompose || !handles || count == 0) return;
+    m_pVkCompose->InvalidateEyesByHandles(handles, count);
+}
+
 bool VideoEncoder::ComposeSBSGPU(const std::vector<GpuImage>& lefts,
                                  const std::vector<GpuImage>& rights,
                                  const std::vector<LayerBounds>& leftBounds,

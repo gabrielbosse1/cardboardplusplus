@@ -646,6 +646,44 @@ int main() {
         cc.compose.Shutdown();
     }
 
+    // ---- C23: retired-handle invalidation (KMT handle-value reuse guard) ----
+    // The driver retires shared-handle values whose backing resources it
+    // destroyed (private-copy recreation, swap-set teardown); the kernel can
+    // recycle a handle VALUE for a different texture, so a stale cache entry
+    // keyed by that value would sample the wrong resource (black frames after
+    // an app switch). The encode side must evict matching entries before
+    // composing. Platform-neutral contract pinned here on the fd path:
+    // invalidation frees the import (fd count drops), the composer stays
+    // ready, and the next compose re-imports on demand (fd back, compose OK).
+    {
+        ComposeCase cc = MakeComposer(512, 256);
+        Check(cc.ready, "C23 composer setup");
+        if (cc.ready) {
+            auto [lb, rb] = fullRects();
+            bool first = cc.compose.Compose({ gRed }, { gGreen }, lb, rb);
+            Check(first, "C23 compose before invalidation");
+            long fdBefore = FdCount();
+            uint64_t retire = (uint64_t)red.fd;
+            cc.compose.InvalidateEyesByHandles(&retire, 1);
+            long fdAfter = FdCount();
+            char msg[160];
+            snprintf(msg, sizeof(msg), "C23 invalidation freed the retired import (fd %ld -> %ld)", fdBefore, fdAfter);
+            Check(fdAfter < fdBefore && cc.compose.IsReady(), msg);
+            bool second = cc.compose.Compose({ gRed }, { gGreen }, lb, rb);
+            Check(second, "C23 compose after invalidation (re-import on demand)");
+            long fdBack = FdCount();
+            snprintf(msg, sizeof(msg), "C23 re-import restored the fd count (%ld -> %ld)", fdAfter, fdBack);
+            Check(fdBack >= fdAfter, msg);
+            // Invalidating a handle that is not cached must be a harmless no-op.
+            uint64_t ghost = 0xdeadbeef12345678ULL;
+            cc.compose.InvalidateEyesByHandles(&ghost, 1);
+            Check(cc.compose.IsReady(), "C23 unknown handle invalidation is a no-op");
+            auto [lb3, rb3] = fullRects();
+            Check(cc.compose.Compose({ gRed }, { gGreen }, lb3, rb3), "C23 compose still works after the no-op");
+            cc.compose.Shutdown();
+        }
+    }
+
     // ---- C21: GPU NV12 vs CPU swscale on the same compose ----
     {
         ComposeCase gpuC = MakeComposer(512, 256);

@@ -63,6 +63,20 @@ void HmdDriver::EncodePendingFrame(const PendingFrame& frame)
 {
     std::lock_guard<std::mutex> lock(m_encoderMutex);
     if (!m_encoderInitialized || !m_pVideoEncoder) return;
+#ifdef _WIN32
+    // Evict eye-import cache entries for shared handles the Present thread
+    // destroyed since the last frame (private-copy recreation, swap-set
+    // teardown). The kernel recycles KMT handle values, so a stale entry would
+    // sample a DIFFERENT texture after an app switch - black/garbage frames.
+    {
+        std::vector<uint64_t> retired;
+        {
+            std::lock_guard<std::mutex> rlock(m_retiredMutex);
+            retired.swap(m_retiredHandles);
+        }
+        if (!retired.empty()) m_pVideoEncoder->InvalidateCachedEyes(retired.data(), retired.size());
+    }
+#endif
     if (frame.layers.empty()) return;
     static bool loggedFirstEncode = false;
     if (!loggedFirstEncode) {
