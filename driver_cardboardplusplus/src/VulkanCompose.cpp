@@ -976,6 +976,31 @@ int VulkanCompose::FindOrImportEye(const GpuImage& src) {
     return (int)(m_aux.size() - 1);
 }
 
+// Evicts aux-cache entries whose handle value was retired by the driver.
+// See InvalidateEyesByHandles in the header. Safe on the encode thread only
+// (no internal locking - mirrors the rest of the compose API).
+void VulkanCompose::InvalidateEyesByHandles(const uint64_t* handles, size_t count)
+{
+    if (!handles || count == 0 || m_aux.empty() || !m_pCtx || !m_pCtx->IsReady()) return;
+    auto destroyImg = (PFN_vkDestroyImageView)m_pCtx->GetDeviceProc("vkDestroyImageView");
+    auto destroyImg2 = (PFN_vkDestroyImage)m_pCtx->GetDeviceProc("vkDestroyImage");
+    auto freeMem = (PFN_vkFreeMemory)m_pCtx->GetDeviceProc("vkFreeMemory");
+    if (!destroyImg || !destroyImg2 || !freeMem) return;
+    for (size_t i = 0; i < m_aux.size();) {
+        bool dead = false;
+        for (size_t k = 0; k < count; k++) {
+            if (handles[k] != 0 && m_aux[i].handle == handles[k]) { dead = true; break; }
+        }
+        if (!dead) { i++; continue; }
+        if (m_aux[i].view && destroyImg) destroyImg(m_pCtx->Device(), m_aux[i].view, nullptr);
+        if (m_aux[i].img && destroyImg2) destroyImg2(m_pCtx->Device(), m_aux[i].img, nullptr);
+        if (m_aux[i].mem && freeMem) freeMem(m_pCtx->Device(), m_aux[i].mem, nullptr);
+        FRAME_LOG("VK-COMPOSE: retired eye import evicted (handle=%llu, aux=%zu)",
+                  (unsigned long long)m_aux[i].handle, m_aux.size() - 1);
+        m_aux.erase(m_aux.begin() + (long)i);
+    }
+}
+
 // Frees imported eye images the last frame did not touch. Their host sources are
 // gone (layer copies get recreated per app/session), so holding the imports
 // would burn a full-res GPU allocation per stale layer pair.
