@@ -11,6 +11,7 @@
 // Build: g++ -std=c++17 -O2 -I driver_cardboardplusplus/include
 //        -o udp_transport_tests driver_cardboardplusplus/tests/udp_transport_test.cpp
 #include "UdpSend.h"
+#include "CardboardWire.h"
 
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -20,6 +21,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <random>
+#include <atomic>
 #include <thread>
 #include <vector>
 
@@ -84,6 +87,21 @@ static long DrainAll(int s, std::vector<uint8_t>& out) {
         total += n;
     }
     return total;
+}
+
+// Counts the datagrams queued on a socket without keeping the bytes.
+static long CountDatagrams(int s, int deadlineMs) {
+    uint8_t tmp[65536];
+    long count = 0;
+    int waited = 0;
+    for (;;) {
+        ssize_t n = recv(s, tmp, sizeof(tmp), 0);
+        if (n > 0) { count++; waited = 0; continue; }
+        if (waited >= deadlineMs) break;
+        usleep(2000);
+        waited += 2;
+    }
+    return count;
 }
 
 // Bridge-pump-shaped reader: drain everything, sleep pumpGapUs, repeat.
@@ -443,6 +461,206 @@ int main() {
         Check(fr.desyncs >= 1, "T9 garbage tail after the corrupt emission desyncs the parser");
     }
 
+
+    // ---- T10/B13: pacing policy (small sends unpaced, big sends within budget) ----
+    {
+        int rx = MakeUdp(4 << 20);
+        sockaddr_in target = TargetOf(rx);
+        int tx = socket(AF_INET, SOCK_DGRAM, 0);
+        cbpp::PlatformSetNonBlocking(tx);
+        int snd = 4 << 20;
+        setsockopt(tx, SOL_SOCKET, SO_SNDBUF, (const char*)&snd, sizeof(snd));
+
+        // 3 datagrams: below kPaceBurstDatagrams, zero pacing sleeps.
+        std::vector<uint8_t> small(3 * 1400 - 10);
+        uint32_t drops = 0;
+        long long t0 = cbpp::PlatformNowUs();
+        bool ok = udp::SendFramedUdp(tx, &target, small.data(), (int)small.size(), &drops);
+        long long usSmall = cbpp::PlatformNowUs() - t0;
+        Check(ok && drops == 0, "T10 small send fully delivered");
+        Check(usSmall < 50 * 1000, "T10 small sends stay unpaced (<50 ms)");
+        Check(CountDatagrams(rx, 200) == 3, "T10 receiver got the 3 small datagrams");
+
+        // 300 datagrams: paced every 12 -> ~25 sleeps of 250us ~= 6 ms plus
+        // loopback copies; the full send must finish inside the 1 s budget
+        // (the frame at 60fps has ~16 ms before it is stale). The reader must
+        // drain CONCURRENTLY: 420 KB into the kernel-clamped ~208 KB receiver
+        // queue would kernel-drop without a live pump (the T2 incident shape).
+        std::vector<uint8_t> big(300 * 1400 - 700);
+        for (size_t i = 0; i < big.size(); i++) big[i] = (uint8_t)(i * 13 + 1);
+        std::atomic<long> counted{0};
+        std::atomic<bool> stopReader{false};
+        std::thread reader([&]() {
+            uint8_t tmp[65536];
+            int quiet = 0;
+            while (!stopReader.load() && quiet < 1500) {
+                ssize_t n = recv(rx, tmp, sizeof(tmp), 0);
+                if (n > 0) { counted++; quiet = 0; continue; }
+                usleep(1000);
+                quiet++;
+            }
+        });
+        t0 = cbpp::PlatformNowUs();
+        ok = udp::SendFramedUdp(tx, &target, big.data(), (int)big.size(), &drops);
+        long long usBig = cbpp::PlatformNowUs() - t0;
+        Check(ok && drops == 0, "T10 paced 300-datagram send fully delivered");
+        Check(usBig < 1000 * 1000, "T10 300-datagram send completes within 1 s (paced)");
+        for (int attempt = 0; attempt < 10 && counted.load() < 300; attempt++) {
+            usleep(50 * 1000);
+        }
+        stopReader.store(true);
+        reader.join();
+        Check(counted.load() == 300, "T10 receiver sees exactly the 300 datagrams");
+        (void)usSmall; (void)usBig;
+        close(rx); close(tx);
+    }
+
+    // ---- T11/B14: discovery dispatch (KEYFRAME_REQ must never be misrouted) ----
+    {
+        // The classifier must mirror the discovery loop's if-chain byte-for-byte.
+        using wire::DiscoveryPacketKind;
+        struct Row { const char* d; int len; DiscoveryPacketKind k; const char* what; };
+        const Row rows[] = {
+            { "KEYFRAME_REQ", 12, DiscoveryPacketKind::KeyframeReq, "T11 exact KEYFRAME_REQ -> keyframe" },
+            { "KEYFRAME_REQ trailing", 20, DiscoveryPacketKind::KeyframeReq, "T11 KEYFRAME_REQ prefix wins over trailing bytes" },
+            { "CARDBOARD_CAP 1920 1080", 22, DiscoveryPacketKind::Cap, "T11 CARDBOARD_CAP -> cap" },
+            { "BRIDGE_HELLO", 12, DiscoveryPacketKind::BridgeHello, "T11 BRIDGE_HELLO -> hello" },
+            { "BRIDGE_PREVIEW 1", 15, DiscoveryPacketKind::BridgePreview, "T11 BRIDGE_PREVIEW -> preview" },
+            { "BRIDGE_CFG 60 20000 h264_nvenc", 30, DiscoveryPacketKind::BridgeCfg, "T11 BRIDGE_CFG -> cfg" },
+            { "CARDBOARD_DISCOVERY", 19, DiscoveryPacketKind::PhoneDiscovery, "T11 phone beacon -> discovery" },
+            { "CARDBOARD_PHONE_HELLO", 21, DiscoveryPacketKind::PhoneDiscovery, "T11 phone hello -> discovery" },
+            { "KEYFRAME", 8, DiscoveryPacketKind::Unknown, "T11 short KEYFRAME fragment is Unknown" },
+            { "KEYFRAME_REQX", 13, DiscoveryPacketKind::KeyframeReq, "T11 12-byte prefix matches (strncmp semantics pinned)" },
+            { "garbage", 7, DiscoveryPacketKind::Unknown, "T11 garbage is Unknown" },
+            { "", 0, DiscoveryPacketKind::Unknown, "T11 empty datagram is Unknown" },
+        };
+        for (const Row& r : rows) {
+            Check(wire::ClassifyDiscoveryPacket(r.d, r.len) == r.k, r.what);
+        }
+        // Wire-level round trip: the request datagram crosses loopback intact.
+        int rx = MakeUdp(0);
+        sockaddr_in target = TargetOf(rx);
+        int tx = socket(AF_INET, SOCK_DGRAM, 0);
+        uint32_t drops = 0;
+        bool ok = udp::SendFramedUdp(tx, &target, (const uint8_t*)wire::kKeyframeReq,
+                                     (int)wire::kKeyframeReqLen, &drops);
+        usleep(100 * 1000);
+        std::vector<uint8_t> got;
+        DrainAll(rx, got);
+        Check(ok && got.size() == wire::kKeyframeReqLen &&
+                  memcmp(got.data(), wire::kKeyframeReq, wire::kKeyframeReqLen) == 0,
+              "T11 KEYFRAME_REQ datagram survives the round trip intact");
+        close(rx); close(tx);
+    }
+
+    // ---- T12/G39: random-loss fuzz (recovery bounded, no permanent desync) ----
+    for (int pct : { 5, 20, 50 }) {
+        int rx = MakeUdp(4 << 20);
+        sockaddr_in target = TargetOf(rx);
+        int tx = socket(AF_INET, SOCK_DGRAM, 0);
+        cbpp::PlatformSetNonBlocking(tx);
+        int snd = 4 << 20;
+        setsockopt(tx, SOL_SOCKET, SO_SNDBUF, (const char*)&snd, sizeof(snd));
+
+        // 40 lossy frames (2-5 datagrams each, seeded) + one final CLEAN frame.
+        std::mt19937 rng((uint32_t)(1000 + pct));
+        std::vector<std::vector<uint8_t>> framed;
+        auto sendFramed = [&](const std::vector<uint8_t>& f) {
+            uint32_t d = 0;
+            return udp::SendFramedUdp(tx, &target, f.data(), (int)f.size(), &d);
+        };
+        for (int i = 0; i < 40; i++) {
+            std::vector<uint8_t> au(2048 + (size_t)(rng() % 4096));
+            au[0] = 0; au[1] = 0; au[2] = 0; au[3] = 1;
+            au[4] = (i == 0) ? 7 : (uint8_t)(1 + (i % 5));
+            for (size_t b = 5; b < au.size(); b++) au[b] = (uint8_t)(b + i);
+            framed.push_back(FrameAU(au));
+        }
+        std::vector<uint8_t> cleanAU(3072);
+        cleanAU[0] = 0; cleanAU[1] = 0; cleanAU[2] = 0; cleanAU[3] = 1; cleanAU[4] = 1;
+        for (size_t b = 5; b < cleanAU.size(); b++) cleanAU[b] = (uint8_t)(b * 3 + 77);
+        std::vector<uint8_t> cleanFrame = FrameAU(cleanAU);
+
+        // Receiver: send one frame, then drain what landed (interleaved so the
+        // clamped ~208 KB receiver queue never kernel-drops on its own - the
+        // only loss here is the seeded drop we apply per datagram), feed the
+        // survivors into the phone-shaped reassembler.
+        LengthFramer framer;
+        std::mt19937 loss((uint32_t)(2000 + pct));
+        long sentDatagrams = 0, droppedDatagrams = 0;
+        std::vector<uint8_t> dgram(65536);
+        auto drainDropFeed = [&]() {
+            for (;;) {
+                ssize_t n = recv(rx, dgram.data(), dgram.size(), 0);
+                if (n <= 0) break;
+                sentDatagrams++;
+                if (((double)(loss() % 100)) < (double)pct) { droppedDatagrams++; continue; }
+                framer.feed(dgram.data(), (size_t)n);
+            }
+        };
+        bool allSent = true;
+        for (const auto& f : framed) { allSent = sendFramed(f) && allSent; drainDropFeed(); usleep(300); }
+        allSent = sendFramed(cleanFrame) && allSent;
+        usleep(50 * 1000);
+        drainDropFeed();
+        Check(allSent, "T12 sender never abandons the lossy burst (send-side stays alive)");
+        const size_t lossyWhole = framer.frames.size();
+        // Sanity per rate.
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+                 "T12 p=%d%% loss actually drops datagrams (%ld/%ld)", pct, droppedDatagrams, sentDatagrams);
+        bool lossSeen = pct == 5 ? droppedDatagrams > 0 : droppedDatagrams > sentDatagrams / 10;
+        Check(lossSeen, msg);
+
+        // Recovery bound, pinned to the production mechanism: a mid-frame hole
+        // stalls the parser silently (T9 truth); production recovers when the
+        // partial-frame backlog crosses kMaxPartialFrameBytes (1 MB) and the
+        // reset fires (one KEYFRAME_REQ per desync), or when a tail loss
+        // completes a stale header into a corrupt frame. Stream clean frames
+        // past the cap and the parser MUST realign - recovery is bounded, never
+        // permanent desync. 400 x ~3 KB > the 1 MB cap with realignment slack.
+        // Recovery bound, pinned to the production mechanism: a mid-frame hole
+        // stalls the parser silently (T9 truth); production recovers when the
+        // partial-frame backlog crosses kMaxPartialFrameBytes (1 MB) and the
+        // reset fires (one KEYFRAME_REQ per desync), or when a tail loss
+        // completes a stale header into a corrupt frame. Stream clean frames
+        // (interleaved with draining) until the parser realigns - recovery is
+        // bounded, never permanent desync.
+        const size_t cleanPayload = cleanFrame.size() - 4;
+        auto cleanParsed = [&]() {
+            return !framer.frames.empty() &&
+                   framer.frames.back().size() == cleanPayload &&
+                   memcmp(framer.frames.back().data(), cleanAU.data(), cleanAU.size()) == 0;
+        };
+        bool recovered = cleanParsed();
+        for (int i = 0; i < 400 && !recovered; i++) {
+            sendFramed(cleanFrame);
+            for (;;) {
+                ssize_t n = recv(rx, dgram.data(), dgram.size(), 0);
+                if (n <= 0) break;
+                framer.feed(dgram.data(), (size_t)n);
+                if (cleanParsed()) { recovered = true; break; }
+            }
+            if (!recovered) usleep(500);
+        }
+        if (!recovered) {
+            usleep(50 * 1000);
+            for (;;) {
+                ssize_t n = recv(rx, dgram.data(), dgram.size(), 0);
+                if (n <= 0) break;
+                framer.feed(dgram.data(), (size_t)n);
+            }
+            recovered = cleanParsed();
+        }
+        Check(recovered, "T12 parser realigns after loss (bounded recovery, no permanent desync)");
+        Check(framer.buf.empty(), "T12 parser ends aligned after recovery");
+        Check(framer.desyncs <= (int)sentDatagrams, "T12 desyncs stay bounded by the datagram count");
+        snprintf(msg, sizeof(msg),
+                 "T12 p=%d%% delivers whole lossy frames before recovery (%zu of 40)", pct, lossyWhole);
+        Check(lossyWhole >= 2, msg);
+        (void)allSent;
+        close(rx); close(tx);
+    }
 
     printf("=== UDP transport tests: %s (%d failures) ===\n", g_failures ? "FAIL" : "PASS", g_failures);
     return g_failures ? 1 : 0;
