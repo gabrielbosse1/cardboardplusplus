@@ -101,6 +101,9 @@ jobs:
       shell: pwsh
     - name: Add MSBuild to PATH
       uses: microsoft/setup-msbuild@v2
+    - name: Compile SPIR-V shaders (dxc)
+      run: ./scripts/build-spirv.ps1
+      shell: pwsh
     - name: Build driver (Release)
       run: msbuild driver_cardboardplusplus\driver_cardboardplusplus.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143
     - name: Upload driver DLL
