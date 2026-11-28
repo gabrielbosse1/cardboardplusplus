@@ -8,6 +8,7 @@
 //       pipeline, a black-screen candidate at app transitions)
 //   C18 per-eye degenerate policy (one broken eye must not smear its half)
 //   C19 subrect bounds (0.25..0.75 windows, SBS seam, clamped edges)
+//   C24 inverted bounds (Media Player's (0,1)-(1,0) full frame must compose)
 //   C20 eye cache (fd-import churn bounded, prune frees stale imports)
 //   C21 GPU NV12 vs CPU swscale content on the same compose
 //   C37 determinism (two composes -> bit-identical NV12)
@@ -547,6 +548,34 @@ int main() {
                 float seamR = (float)nv12[(size_t)64 * 512 + 256];
                 Check(seamL > 12.0f && seamR > 12.0f, "C19 no black bleed at the SBS middle seam");
             }
+            cc.compose.Shutdown();
+        }
+    }
+
+    // ---- C24: inverted full-frame bounds ----
+    // SteamVR Media Player submits (0,1)-(1,0) for a full frame. Without
+    // normalization both eyes look zero-height, the layer is skipped and the
+    // NV12 frame is the black render clear — the phone showed one good frame
+    // then black. Pin the composed result, not just the helper.
+    {
+        ComposeCase cc = MakeComposer(512, 256);
+        Check(cc.ready, "C24 composer setup");
+        if (cc.ready) {
+            std::vector<LayerRect> lb{ LayerRect{ 0.f, 1.f, 1.f, 0.f } };
+            std::vector<LayerRect> rb{ LayerRect{ 0.f, 1.f, 1.f, 0.f } };
+            bool composed = cc.compose.Compose({ gRed }, { gGreen }, lb, rb);
+            Check(composed, "C24 inverted-bounds compose accepted");
+            const uint8_t* nv12 = nullptr;
+            size_t sz = 0;
+            bool got = composed && cc.compose.ToNv12(&nv12, &sz);
+            Check(got, "C24 GPU NV12 produced for inverted bounds");
+            if (got && nv12) {
+                float yL = (float)nv12[(size_t)8 * 512 + 32];
+                float yR = (float)nv12[(size_t)8 * 512 + 480];
+                Check(yL > 60.f && yL < 100.f, "C24 left half is red, not black");
+                Check(yR > 125.f && yR < 165.f, "C24 right half is green, not black");
+            }
+            Check(cc.compose.IsReady(), "C24 composer STAYS ready after inverted bounds");
             cc.compose.Shutdown();
         }
     }

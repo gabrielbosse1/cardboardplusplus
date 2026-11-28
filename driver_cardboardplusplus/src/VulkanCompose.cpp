@@ -1,5 +1,6 @@
 #include "VulkanCompose.h"
 #include "FenceWaitPolicy.h"
+#include "BoundsNormalize.h"
 #include "DriverLog.h"
 #include <cstdio>
 #include <vector>
@@ -1063,14 +1064,16 @@ bool VulkanCompose::Compose(const std::vector<GpuImage>& lefts,
     for (size_t i = 0; i < n; i++) {
         const LayerRect& lb = (i < leftBounds.size()) ? leftBounds[i] : LayerRect{};
         const LayerRect& rb = (i < rightBounds.size()) ? rightBounds[i] : LayerRect{};
-        m_bounds[i].map[0] = lb.uMin;
-        m_bounds[i].map[1] = lb.vMin;
-        m_bounds[i].map[2] = lb.uMax - lb.uMin;
-        m_bounds[i].map[3] = lb.vMax - lb.vMin;
-        m_bounds[i].map[4] = rb.uMin;
-        m_bounds[i].map[5] = rb.vMin;
-        m_bounds[i].map[6] = rb.uMax - rb.uMin;
-        m_bounds[i].map[7] = rb.vMax - rb.vMin;
+        NormalizedBounds l = NormalizeBounds(lb.uMin, lb.vMin, lb.uMax, lb.vMax);
+        NormalizedBounds r = NormalizeBounds(rb.uMin, rb.vMin, rb.uMax, rb.vMax);
+        m_bounds[i].map[0] = l.uMin;
+        m_bounds[i].map[1] = l.vMin;
+        m_bounds[i].map[2] = l.uMax - l.uMin;
+        m_bounds[i].map[3] = l.vMax - l.vMin;
+        m_bounds[i].map[4] = r.uMin;
+        m_bounds[i].map[5] = r.vMin;
+        m_bounds[i].map[6] = r.uMax - r.uMin;
+        m_bounds[i].map[7] = r.vMax - r.vMin;
     }
 
     auto beginCmd = (PFN_vkBeginCommandBuffer)m_pCtx->GetDeviceProc("vkBeginCommandBuffer");
