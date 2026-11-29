@@ -247,7 +247,7 @@ fn settings_export_v2(core: &AppCore) -> Response<std::io::Cursor<Vec<u8>>> {
 /// returns, in "profile" or bare).
 fn settings_import_v2(request: &mut Request, core: &AppCore) -> Response<std::io::Cursor<Vec<u8>>> {
     let body = read_body_bytes(request);
-    let parsed: Result<serde_json::Value, String> = serde_json::from_slice(&body)
+    let parsed: Result<serde_json::Value, String> = serde_json::from_slice::<serde_json::Value>(&body)
         .map_err(|e| format!("body must be JSON: {e}"))
         .and_then(|doc| {
             doc.get("profile").cloned().or(Some(doc)).ok_or_else(|| "missing profile".to_string())
