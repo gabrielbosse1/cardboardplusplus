@@ -18,9 +18,11 @@ namespace cbpp {
 
 class Json {
 public:
-    enum class Kind { Null, Bool, Int, Real, String, Array, Object };
+    // J prefix: X11 (via the vulkan xlib headers) macros Bool/Int/None collide
+    // with bare member names in the full driver build.
+    enum class Kind { JNull, JBool, JInt, JReal, JString, JArray, JObject };
 
-    Kind kind = Kind::Null;
+    Kind kind = Kind::JNull;
     bool boolean = false;
     int64_t integer = 0;
     double real = 0.0;
@@ -31,26 +33,26 @@ public:
 
     Json() = default;
     static Json Null() { return Json(); }
-    static Json Bool(bool v) { Json j; j.kind = Kind::Bool; j.boolean = v; return j; }
-    static Json Int(int64_t v) { Json j; j.kind = Kind::Int; j.integer = v; return j; }
-    static Json Real(double v) { Json j; j.kind = Kind::Real; j.real = v; return j; }
-    static Json Str(std::string v) { Json j; j.kind = Kind::String; j.text = std::move(v); return j; }
-    static Json Arr() { Json j; j.kind = Kind::Array; return j; }
-    static Json Obj() { Json j; j.kind = Kind::Object; return j; }
+    static Json Bool(bool v) { Json j; j.kind = Kind::JBool; j.boolean = v; return j; }
+    static Json Int(int64_t v) { Json j; j.kind = Kind::JInt; j.integer = v; return j; }
+    static Json Real(double v) { Json j; j.kind = Kind::JReal; j.real = v; return j; }
+    static Json Str(std::string v) { Json j; j.kind = Kind::JString; j.text = std::move(v); return j; }
+    static Json Arr() { Json j; j.kind = Kind::JArray; return j; }
+    static Json Obj() { Json j; j.kind = Kind::JObject; return j; }
 
-    bool IsNull() const { return kind == Kind::Null; }
-    bool IsBool() const { return kind == Kind::Bool; }
-    bool IsInt() const { return kind == Kind::Int; }
-    bool IsReal() const { return kind == Kind::Real; }
-    bool IsNumber() const { return kind == Kind::Int || kind == Kind::Real; }
-    bool IsString() const { return kind == Kind::String; }
-    bool IsArray() const { return kind == Kind::Array; }
-    bool IsObject() const { return kind == Kind::Object; }
+    bool IsNull() const { return kind == Kind::JNull; }
+    bool IsBool() const { return kind == Kind::JBool; }
+    bool IsInt() const { return kind == Kind::JInt; }
+    bool IsReal() const { return kind == Kind::JReal; }
+    bool IsNumber() const { return kind == Kind::JInt || kind == Kind::JReal; }
+    bool IsString() const { return kind == Kind::JString; }
+    bool IsArray() const { return kind == Kind::JArray; }
+    bool IsObject() const { return kind == Kind::JObject; }
 
     // First member with this key, or nullptr. Objects rarely exceed a dozen
     // members so a linear scan beats keeping a hash side-table.
     const Json* Find(const char* key) const {
-        if (kind != Kind::Object) return nullptr;
+        if (kind != Kind::JObject) return nullptr;
         for (const auto& kv : object) {
             if (kv.first == key) return &kv.second;
         }
@@ -69,8 +71,8 @@ public:
     // Numeric read that accepts either Int or Real encodings (a peer may send
     // 60 as 60 or 60.0; both are valid settings values).
     bool AsNumber(double& out) const {
-        if (kind == Kind::Int) { out = (double)integer; return true; }
-        if (kind == Kind::Real) { out = real; return true; }
+        if (kind == Kind::JInt) { out = (double)integer; return true; }
+        if (kind == Kind::JReal) { out = real; return true; }
         return false;
     }
 
