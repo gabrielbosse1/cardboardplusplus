@@ -415,9 +415,10 @@ jobs:
             > /tmp/bridge_test.log 2>&1; then
           tail -40 /tmp/bridge_test.log
           grep -aA1 -E "^error\[E" /tmp/bridge_test.log | head -32 | while IFS= read -r line; do echo "::error::bridge: ${line:0:220}"; done
-          # Panic messages carry the assertion detail: emit each with context.
-          grep -a -A7 "panicked at" /tmp/bridge_test.log | head -90 | while IFS= read -r line; do echo "::error::bridge: ${line:0:220}"; done
-          grep -aE "^test .* FAILED" /tmp/bridge_test.log | head -24 | while IFS= read -r line; do echo "::error::bridge: ${line:0:220}"; done
+          # Panic messages carry the assertion detail. One annotation per
+          # panic (name+message pairs) to respect the per-job annotation cap.
+          grep -a -A2 "panicked at" /tmp/bridge_test.log | grep -av "RUST_BACKTRACE" | head -50 | paste -d'|' - - | while IFS= read -r line; do echo "::error::bridge: $(echo "$line" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-300)"; done
+          grep -aE "^test .* FAILED" /tmp/bridge_test.log | head -30 | while IFS= read -r line; do echo "::error::bridge: ${line:0:160}"; done
           # Fall back to raw tail lines so non-standard failures (aborts,
           # kills, harness exits) are visible through annotations too.
           tail -12 /tmp/bridge_test.log | while IFS= read -r line; do echo "::error::tail: ${line:0:220}"; done

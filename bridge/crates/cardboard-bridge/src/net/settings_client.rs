@@ -902,7 +902,14 @@ mod tests {
                 Some("hello") => replies.push(hello_reply(false)),
                 Some("get_capabilities") if !sent_caps => {
                     sent_caps = true;
-                    replies.push(reply.to_string());
+                    // Echo the request id: replies must correlate with `req`
+                    // or the client's wait loop never matches them.
+                    let req = doc.get("req").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let mut doc2 = reply.clone();
+                    if let Some(obj) = doc2.as_object_mut() {
+                        obj.insert("req".into(), json!(req));
+                    }
+                    replies.push(doc2.to_string());
                 }
                 _ => {}
             }
