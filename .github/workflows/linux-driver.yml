@@ -271,8 +271,10 @@ jobs:
         trap 'echo "::error::driver-test step failed at: ${BASH_COMMAND:-unknown}"' ERR
         run_test() {
           local name="$1"; shift
-          "$@" > "/tmp/t_$name.log" 2>&1
-          local rc=$?
+          local rc=0
+          # || rc=$? keeps this exempt from set -e AND from bash's
+          # signal-death fast-exit (a SIGABRT child must reach the handler).
+          "$@" > "/tmp/t_$name.log" 2>&1 || rc=$?
           tail -4 "/tmp/t_$name.log"
           if [ $rc -ne 0 ]; then
             echo "::error::$name exited $rc"
