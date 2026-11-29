@@ -281,6 +281,31 @@ jobs:
           -o driver_cardboardplusplus/build/bounds_normalize_tests \
           driver_cardboardplusplus/tests/bounds_normalize_test.cpp
         ./driver_cardboardplusplus/build/bounds_normalize_tests
+        # JSON strict parser/serializer: round-trips plus hostile-input
+        # rejections (truncation, depth, escapes, number edge shapes).
+        g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/json_tests \
+          driver_cardboardplusplus/tests/json_test.cpp \
+          driver_cardboardplusplus/src/Json.cpp
+        ./driver_cardboardplusplus/build/json_tests
+        # Driver settings store: schema, defaults, validation, apply modes,
+        # persistence, corrupt recovery, migrations, presets, profiles.
+        g++ -std=c++17 -O2 -Wall -Wextra -pthread -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/driver_settings_tests \
+          driver_cardboardplusplus/tests/driver_settings_test.cpp \
+          driver_cardboardplusplus/src/DriverSettings.cpp \
+          driver_cardboardplusplus/src/Json.cpp
+        ./driver_cardboardplusplus/build/driver_settings_tests
+        # Protocol v2 control server over real loopback TCP: handshake,
+        # schema/state/set flows, broadcasts, malformed/oversized/truncated
+        # frames, unknown types/fields, concurrent clients, disconnects.
+        g++ -std=c++17 -O2 -Wall -Wextra -pthread -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/control_protocol_tests \
+          driver_cardboardplusplus/tests/control_protocol_test.cpp \
+          driver_cardboardplusplus/src/ControlServer.cpp \
+          driver_cardboardplusplus/src/DriverSettings.cpp \
+          driver_cardboardplusplus/src/Json.cpp
+        ./driver_cardboardplusplus/build/control_protocol_tests
 
     - name: Validate driver manifest and profile
       run: |

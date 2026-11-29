@@ -23,5 +23,16 @@ GET  /health   {\"ok\":true,\"app_version\":\"...\"}
         encoder: \"gpu\" (driver picks AMF/NVENC/QSV) | \"cpu\" (libx264)
         fields are optional; missing ones keep the currently applied session values.
 
+GET  /settings/state  the driver-owned settings plane (protocol v2 over TCP 42075):
+       status machine (connecting/handshaking/loading_*/ready/offline/incompatible/error),
+       stale flag, restart level, and one row per driver-reported setting
+       (schema metadata + requested/effective/pending).
+POST /settings/set    {\"id\":\"stream.width\",\"value\":2560} -> the driver's ack
+       (requested/effective/pending/restart). Refused while offline (HTTP 503).
+POST /settings/reset  restore driver defaults (authoritative).
+POST /settings/preset {\"name\":\"potato|balanced|quality\"} (authoritative).
+GET  /settings/profile   export the driver's portable profile document.
+POST /settings/profile   import a profile document ({\"profile\":{...}}).
+
 Port: set CARDBOARD_BRIDGE_PORT to override (default 8567).
 ";

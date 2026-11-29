@@ -8,6 +8,8 @@
 #include "VideoEncoder.h"
 #include "VulkanContext.h"
 #include "BridgeServer.h"
+#include "DriverSettings.h"
+#include "ControlServer.h"
 #include <map>
 #include <vector>
 #include <utility>
@@ -128,6 +130,25 @@ private:
 #endif
     VulkanContext m_vulkan;
     bool InitializeVulkan();
+// Driver-owned settings (schema, persistence, protocol v2). Created at the top
+// of Activate so every subsystem below reads persisted values, not hardcodes.
+    std::unique_ptr<cbpp::DriverSettings> m_settings;
+    cbpp::ControlServer m_controlServer;
+    int m_renderW = 960;   // per-eye render target reported to SteamVR
+    int m_renderH = 1080;
+    float m_ipdMeters = 0.064f;
+    std::atomic<bool> m_handsEnabled{true};
+    // Loads/persists settings, installs the apply hook, and caches render/IPD.
+    bool InitializeSettings();
+    void WireSettingsApply();
+    // Pushes current requested stream settings into the encoder (used at init
+    // and whenever a group of settings changed).
+    bool ApplyEncoderFromSettings(const char* reason);
+    void MarkStreamSettingsEffective();
+    // Settings apply hook invoked by DriverSettings (accepts or defers).
+    bool SettingsApplyHook(const std::string& id, const cbpp::Json& value, std::string& err);
+    void BroadcastStreamStats();
+    long long m_lastStatsBroadcastNs = 0;
     std::map<uint32_t, std::vector<std::shared_ptr<SwapTextureSet>>> m_swapTextureSets;
     std::map<vr::SharedTextureHandle_t, std::shared_ptr<SwapTextureSet>> m_setByHandle;
 #ifndef _WIN32
@@ -179,7 +200,10 @@ private:
     int m_encoderFps = 60;
     int m_encoderBitrate = 20000000;
     bool m_encoderUseGpu = false;
-    std::string m_encoderChoice = "cpu";
+    std::string m_encoderChoice = "";
+    std::string m_encoderPreset = "auto";
+    std::string m_encoderRateControl = "cbr";
+    int m_encoderGop = 10;
     int m_pendingCapW = 0;
     int m_pendingCapH = 0;
     std::mutex m_encoderMutex;

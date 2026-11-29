@@ -21,6 +21,35 @@ inline bool SanitizeEncoderDims(int& w, int& h)
     return w >= 320 && h >= 160;
 }
 
+// Scales w/h down so the encoded frame fits inside the phone-reported decoder
+// cap, keeping 16-pixel macroblock alignment. capW/capH <= 0 disables the
+// clamp. Returns false when the cap would clamp to degenerate dimensions and
+// the caller should keep its current size instead of shrinking.
+inline bool ClampDimsToCap(int capW, int capH, int& w, int& h)
+{
+    if (capW <= 0 || capH <= 0) {
+        return true;
+    }
+    double scale = 1.0;
+    double sx = (double)capW / (double)w;
+    double sy = (double)capH / (double)h;
+    if (sx < scale) scale = sx;
+    if (sy < scale) scale = sy;
+    if (scale >= 0.999) {
+        return true;
+    }
+    int newW = (int)(w * scale);
+    int newH = (int)(h * scale);
+    newW = (newW / 16) * 16;
+    newH = (newH / 16) * 16;
+    if (newW < 320 || newH < 160) {
+        return false;
+    }
+    w = newW;
+    h = newH;
+    return true;
+}
+
 // Result of validating one ApplyEncoderSettings request: the values to apply
 // plus which inputs were rejected. Rejected fields keep the live values so a
 // malformed datagram can never touch the running encoder's geometry.

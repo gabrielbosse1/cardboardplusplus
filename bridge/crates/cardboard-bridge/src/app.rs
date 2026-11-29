@@ -22,6 +22,95 @@ pub fn debug_enabled() -> bool {
 pub fn set_debug_enabled(enabled: bool) {
     DEBUG_ENABLED.store(enabled, Ordering::Relaxed);
 }
+/// Connection state machine of the settings v2 supervisor (settings_service).
+/// The UI renders this verbatim; `Ready` is the only state with live values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsConnStatus {
+    Connecting,
+    Handshaking,
+    LoadingCapabilities,
+    LoadingState,
+    Ready,
+    Offline,
+    Incompatible,
+    Error,
+}
+impl SettingsConnStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SettingsConnStatus::Connecting => "connecting",
+            SettingsConnStatus::Handshaking => "handshaking",
+            SettingsConnStatus::LoadingCapabilities => "loading_capabilities",
+            SettingsConnStatus::LoadingState => "loading_state",
+            SettingsConnStatus::Ready => "ready",
+            SettingsConnStatus::Offline => "offline",
+            SettingsConnStatus::Incompatible => "incompatible",
+            SettingsConnStatus::Error => "error",
+        }
+    }
+}
+
+/// One schema-driven settings row: the driver's capability metadata plus the
+/// authoritative requested/effective/pending triple. The bridge keeps no
+/// settings defaults of its own — before the first state load the row list
+/// is empty, never prefilled.
+#[derive(Debug, Clone)]
+pub struct SettingsRow {
+    pub cap: crate::net::settings_client::SettingCap,
+    pub requested: serde_json::Value,
+    pub effective: serde_json::Value,
+    pub pending: bool,
+}
+
+/// The whole settings-plane view of the driver.
+#[derive(Debug, Clone)]
+pub struct SettingsView {
+    pub status: SettingsConnStatus,
+    /// True after a disconnect once rows existed: the values on screen are
+    /// the last known ones and must be presented as stale, not current.
+    pub stale: bool,
+    pub driver_version: String,
+    pub schema_version: u32,
+    pub recovered_from_corrupt: bool,
+    pub error: String,
+    /// Latest restart requirement seen ("stream"/"steamvr"); cleared on the
+    /// next successful full load.
+    pub restart_level: String,
+    /// Outcome of the most recent UI/REST operation (for the status line).
+    pub last_result: Option<SettingsOpResult>,
+    pub rows: Vec<SettingsRow>,
+}
+impl Default for SettingsView {
+    fn default() -> Self {
+        Self {
+            status: SettingsConnStatus::Connecting,
+            stale: false,
+            driver_version: String::new(),
+            schema_version: 0,
+            recovered_from_corrupt: false,
+            error: String::new(),
+            restart_level: String::new(),
+            last_result: None,
+            rows: Vec::new(),
+        }
+    }
+}
+
+/// Result line of one settings operation, kept briefly for the status pill.
+#[derive(Debug, Clone)]
+pub struct SettingsOpResult {
+    pub id: String,
+    pub ok: bool,
+    pub text: String,
+    pub at: Instant,
+}
+impl SettingsOpResult {
+    /// Young enough to still show.
+    pub fn fresh(&self) -> bool {
+        self.at.elapsed() < std::time::Duration::from_secs(10)
+    }
+}
+
 /// The whole bridge UI model in one struct: connection pills, live sensor
 /// readouts, camera/hand state, applied stream settings, installer progress.
 /// Every net thread folds updates in via the note_*/push_log methods below;
@@ -76,6 +165,7 @@ pub struct AppState {
     pub steamvr_running: bool,
     pub driver_present: bool,
     pub steamvr_note: String,
+    pub settings: SettingsView,
     gyro_pulse_count: u64,
     hand_pulse_count: u64,
     camera_pulse_count: u64,
@@ -133,6 +223,7 @@ impl Default for AppState {
             steamvr_running: false,
             driver_present: false,
             steamvr_note: String::new(),
+            settings: SettingsView::default(),
             gyro_pulse_count: 0,
             hand_pulse_count: 0,
             camera_pulse_count: 0,
