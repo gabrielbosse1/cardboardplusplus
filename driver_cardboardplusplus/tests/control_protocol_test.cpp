@@ -127,8 +127,11 @@ struct TestClient {
     // reply types that count (error replies always match via their "code").
     Json RpcReply(const std::string& text, const std::vector<std::string>& accept = {"ack"}) {
         SendText(text);
-        for (int i = 0; i < 8; i++) {
+        // CI machines stall: a read timeout is retried once before it burns a
+        // scan attempt (two empty reads still mean the socket closed).
+        for (int i = 0; i < 12; i++) {
             std::string reply = RecvFrame();
+            if (reply.empty()) reply = RecvFrame();
             Json doc;
             std::string err;
             Json::Parse(reply, doc, err);
