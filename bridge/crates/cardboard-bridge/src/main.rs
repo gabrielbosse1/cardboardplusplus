@@ -36,7 +36,14 @@ fn keep_alive_without_ui() -> ! {
 /// setup.done exists), wires its install/SteamVR buttons, and runs the Slint
 /// event loop. Closing the wizard quits unless the hub is already open.
 fn run_window(core: Arc<AppCore>) {
+    let initial_prefs = bridge_core::paths::load_ui_preferences();
     let wizard = WizardWindow::new().expect("failed to build the setup wizard");
+    wizard
+        .global::<BridgeState>()
+        .set_theme_name(initial_prefs.theme.as_str().into());
+    wizard
+        .global::<BridgeState>()
+        .set_language(initial_prefs.language.as_str().into());
     if bridge_core::paths::is_setup_done() {
         wizard.global::<BridgeState>().set_wizard_step(3);
     }
@@ -69,6 +76,28 @@ fn run_window(core: Arc<AppCore>) {
         let c = core.clone();
         wizard.global::<BridgeState>().on_dismiss_steamvr_running(move || {
             c.clear_steamvr_running();
+        });
+    }
+    {
+        let weak = wizard.as_weak();
+        wizard.global::<BridgeState>().on_set_theme(move |theme| {
+            let norm = bridge_core::paths::normalize_theme(theme.as_str());
+            let mut prefs = bridge_core::paths::load_ui_preferences();
+            prefs.theme = norm.to_string();
+            let _ = bridge_core::paths::save_ui_preferences(&prefs);
+            if let Some(w) = weak.upgrade() {
+                w.global::<BridgeState>().set_theme_name(norm.into());
+            }
+        });
+        let weak = wizard.as_weak();
+        wizard.global::<BridgeState>().on_set_language(move |lang| {
+            let norm = bridge_core::paths::normalize_language(lang.as_str());
+            let mut prefs = bridge_core::paths::load_ui_preferences();
+            prefs.language = norm.to_string();
+            let _ = bridge_core::paths::save_ui_preferences(&prefs);
+            if let Some(w) = weak.upgrade() {
+                w.global::<BridgeState>().set_language(norm.into());
+            }
         });
     }
     {
@@ -145,13 +174,18 @@ fn start_wizard_watcher(core: Arc<AppCore>, reopen: WizardHandle, hub_open: std:
     });
     Box::leak(Box::new(timer));
 }
-/// Builds and shows the main hub window: stamps the version, wires all
-/// callbacks, and starts the state pollers. Leaked like the watcher — the
-/// window outlives this call.
+/// Builds and shows the main hub window: stamps the version, restores UI
+/// preferences, wires all callbacks, and starts the state pollers. Leaked like
+/// the watcher — the window outlives this call.
 fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
+    let prefs = bridge_core::paths::load_ui_preferences();
     let ui = MainWindow::new().expect("failed to build the bridge UI");
     ui.global::<BridgeState>()
         .set_app_version(format!("v{}", core::APP_VERSION).into());
+    ui.global::<BridgeState>()
+        .set_theme_name(prefs.theme.as_str().into());
+    ui.global::<BridgeState>()
+        .set_language(prefs.language.as_str().into());
     wire_callbacks(core, &ui, reopen);
     start_state_poller(core.clone(), ui.as_weak());
     ui.window().on_close_requested(|| {
@@ -162,13 +196,50 @@ fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
     Box::leak(Box::new(ui));
 }
 /// Connects every hub callback to the core: wizard reopen, driver install,
-/// stream settings apply, link test, hand-tracking toggles, and model
-/// retune. One closure per callback, each cloning the core Arc.
+/// stream settings apply, link test, hand-tracking toggles, model retune, and
+/// persisted theme/language preferences. One closure per callback.
 fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &WizardHandle) {
+    {
+        let ui_weak = ui.as_weak();
+        let wiz_handle = reopen.clone();
+        ui.global::<BridgeState>().on_set_theme(move |theme| {
+            let norm = bridge_core::paths::normalize_theme(theme.as_str());
+            let mut prefs = bridge_core::paths::load_ui_preferences();
+            prefs.theme = norm.to_string();
+            let _ = bridge_core::paths::save_ui_preferences(&prefs);
+            if let Some(u) = ui_weak.upgrade() {
+                u.global::<BridgeState>().set_theme_name(norm.into());
+            }
+            if let Some(w) = wiz_handle.weak.upgrade() {
+                w.global::<BridgeState>().set_theme_name(norm.into());
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let wiz_handle = reopen.clone();
+        ui.global::<BridgeState>().on_set_language(move |lang| {
+            let norm = bridge_core::paths::normalize_language(lang.as_str());
+            let mut prefs = bridge_core::paths::load_ui_preferences();
+            prefs.language = norm.to_string();
+            let _ = bridge_core::paths::save_ui_preferences(&prefs);
+            if let Some(u) = ui_weak.upgrade() {
+                u.global::<BridgeState>().set_language(norm.into());
+            }
+            if let Some(w) = wiz_handle.weak.upgrade() {
+                w.global::<BridgeState>().set_language(norm.into());
+            }
+        });
+    }
     {
         let handle = reopen.clone();
         ui.global::<BridgeState>().on_reopen_wizard(move |step| {
             if let Some(w) = handle.weak.upgrade() {
+                let prefs = bridge_core::paths::load_ui_preferences();
+                w.global::<BridgeState>()
+                    .set_theme_name(prefs.theme.as_str().into());
+                w.global::<BridgeState>()
+                    .set_language(prefs.language.as_str().into());
                 w.global::<BridgeState>().set_wizard_step(step);
                 handle.open.set(true);
                 let _ = w.show();
@@ -187,6 +258,13 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
             .on_apply_settings(move |width, height, fps, bitrate, encoder_index| {
                 let encoder = EncoderChoice::from(encoder_index);
                 core.apply_settings(width, height, fps, bitrate, encoder.as_str());
+                let snap = core.status();
+                if snap.settings_status == "ready" {
+                    core.settings_set_text("stream.width", &width.to_string());
+                    core.settings_set_text("stream.height", &height.to_string());
+                    core.settings_set_text("stream.fps", &fps.to_string());
+                    core.settings_set_text("stream.bitrate_kbps", &(bitrate * 1000).to_string());
+                }
             });
     }
     {
@@ -199,6 +277,9 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
         let core = std::sync::Arc::clone(core);
         ui.global::<BridgeState>().on_hand_toggled(move |enabled| {
             core.set_hand_enabled(enabled);
+            if core.status().settings_status == "ready" {
+                core.settings_set_text("hands.enabled", if enabled { "on" } else { "off" });
+            }
         });
     }
     {
@@ -395,11 +476,19 @@ fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>, last_test_res
     if snap.link_test_result_mbps == 0 {
         *last_test_result = 0;
     }
+    if !snap.driver_connected && !snap.encoder_active {
+        global.set_preview_has_frame(false);
+    }
     if let Some(img) = core.take_preview_frame() {
         global.set_preview_frame(img);
+        global.set_preview_has_frame(true);
+    }
+    if !snap.camera_connected {
+        global.set_camera_has_frame(false);
     }
     if let Some(img) = core.take_camera_frame() {
         global.set_camera_frame(img);
+        global.set_camera_has_frame(true);
     }
 }
 
@@ -416,10 +505,14 @@ fn push_settings_snapshot(core: &AppCore, state: &BridgeState) {
     state.set_settings_recovered(snap.settings_recovered_from_corrupt);
     state.set_settings_driver_version(snap.settings_driver_version.clone().into());
     match &snap.settings_last_result {
-        Some((_id, _ok, text)) => {
+        Some((_id, ok, text)) => {
+            state.set_settings_last_ok(*ok);
             state.set_settings_last_note(text.clone().into());
         }
-        None => state.set_settings_last_note("".into()),
+        None => {
+            state.set_settings_last_ok(true);
+            state.set_settings_last_note("".into());
+        }
     }
     let mut fingerprint = String::new();
     let rows: Vec<SettingsRowModel> = snap
@@ -446,7 +539,9 @@ fn push_settings_snapshot(core: &AppCore, state: &BridgeState) {
             SettingsRowModel {
                 id: r.id.clone().into(),
                 label: r.label.clone().into(),
+                label_pt_br: r.label_pt_br.clone().into(),
                 description: r.description.clone().into(),
+                description_pt_br: r.description_pt_br.clone().into(),
                 kind: r.kind.clone().into(),
                 value: r.value_text.clone().into(),
                 effective: r.effective_text.clone().into(),

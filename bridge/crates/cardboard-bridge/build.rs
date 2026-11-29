@@ -2,6 +2,7 @@
 /// structs. Re-runs only when the .slint source or icons change. On Windows
 /// also stamps ui/icons/app.ico into the exe so shortcuts show the logo.
 fn main() {
+    println!("cargo:rerun-if-changed=ui");
     println!("cargo:rerun-if-changed=ui/app.slint");
     println!("cargo:rerun-if-changed=ui/icons");
     slint_build::compile("ui/app.slint").expect("Slint UI compilation failed");

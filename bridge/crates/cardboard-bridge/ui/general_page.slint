@@ -1,0 +1,484 @@
+import { ScrollView } from "std-widgets.slint";
+import { BridgeState } from "state.slint";
+import { Theme } from "tokens.slint";
+import { I18n } from "i18n.slint";
+import {
+    Divider,
+    SectionHeader,
+    DisclosureHeader,
+    StateTag,
+    InlineBanner,
+    ActionButton,
+    SegmentedTrack,
+    SegmentOption,
+    SchemaSettingRow,
+    OfflineSettingRow,
+} from "widgets.slint";
+
+// General Settings tab:
+//   1. Appearance & Language (Theme: Black / White, Language: English / Português (Brasil))
+//   2. Setup & Installation (SteamVR driver installer, Phone QR setup, Guided setup wizard)
+//   3. Driver Profile (relocated Export / Import / Reset defaults)
+//   4. Progressive Disclosure: Diagnostics & Logs (`debug.log_level`, Phone/IMU readout, Event log)
+export component GeneralPage inherits ScrollView {
+    property <bool> schema-loaded: BridgeState.settings-rows.length > 0;
+
+    horizontal-scrollbar-policy: always-off;
+    viewport-width: self.visible-width;
+    viewport-height: outer.preferred-height;
+
+    outer := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.visible-width;
+        padding: 24px;
+        alignment: start;
+
+        HorizontalLayout {
+            alignment: center;
+
+            VerticalLayout {
+                width: Math.min(parent.width, 760px);
+                spacing: 20px;
+
+                // Contextual driver status banners
+                if BridgeState.settings-stale : InlineBanner {
+                    text: I18n.banner-stale;
+                    tone: "warn";
+                }
+                if BridgeState.settings-recovered : InlineBanner {
+                    text: I18n.banner-recovered;
+                    tone: "warn";
+                }
+                if BridgeState.settings-last-note != "" : InlineBanner {
+                    text: BridgeState.settings-last-note;
+                    tone: BridgeState.settings-last-ok ? "ok" : "err";
+                }
+
+                // 1. Appearance & Language
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+
+                        SectionHeader { title: I18n.section-appearance; }
+
+                        // Theme selector: Black / White (instant + persisted)
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                alignment: center;
+                                Text {
+                                    text: I18n.theme-label;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                }
+                                Text {
+                                    text: I18n.theme-desc;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                SegmentedTrack {
+                                    SegmentOption {
+                                        text: I18n.theme-black;
+                                        active: BridgeState.theme-name != "white";
+                                        min-width: 84px;
+                                        clicked => { BridgeState.set-theme("black"); }
+                                    }
+                                    SegmentOption {
+                                        text: I18n.theme-white;
+                                        active: BridgeState.theme-name == "white";
+                                        min-width: 84px;
+                                        clicked => { BridgeState.set-theme("white"); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider {}
+
+                        // Language selector: English / Português (Brasil) (instant + persisted)
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                alignment: center;
+                                Text {
+                                    text: I18n.language-label;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                }
+                                Text {
+                                    text: I18n.language-desc;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                SegmentedTrack {
+                                    SegmentOption {
+                                        text: I18n.lang-en;
+                                        active: BridgeState.language != "pt-BR";
+                                        min-width: 90px;
+                                        clicked => { BridgeState.set-language("en"); }
+                                    }
+                                    SegmentOption {
+                                        text: I18n.lang-pt;
+                                        active: BridgeState.language == "pt-BR";
+                                        min-width: 140px;
+                                        clicked => { BridgeState.set-language("pt-BR"); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Setup & Installation
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+
+                        SectionHeader { title: I18n.section-setup; }
+
+                        if BridgeState.steamvr-running : InlineBanner {
+                            text: I18n.steamvr-open-warn;
+                            tone: "warn";
+                            ActionButton {
+                                text: I18n.wiz-dismiss-btn;
+                                clicked => { BridgeState.dismiss-steamvr-running(); }
+                            }
+                        }
+
+                        // SteamVR Driver install status & reinstall
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: I18n.driver-install-label;
+                                        color: Theme.text-primary;
+                                        font-size: 13px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                    }
+                                    StateTag {
+                                        text: BridgeState.driver-present ? I18n.driver-installed-state : I18n.driver-missing-state;
+                                        tone: BridgeState.driver-present ? "ok" : "warn";
+                                    }
+                                    if BridgeState.settings-driver-version != "" : StateTag {
+                                        text: "v" + BridgeState.settings-driver-version;
+                                        tone: "neutral";
+                                    }
+                                }
+                                if BridgeState.steamvr-note != "" : Text {
+                                    text: BridgeState.steamvr-note;
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    font-family: Theme.font-mono;
+                                    wrap: word-wrap;
+                                }
+                                if BridgeState.install-note != "" : Text {
+                                    text: BridgeState.install-note;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: BridgeState.install-busy ? I18n.installing-driver-btn : I18n.reinstall-driver-btn;
+                                    enabled: !BridgeState.install-busy;
+                                    clicked => { BridgeState.install-driver(); }
+                                }
+                            }
+                        }
+
+                        if BridgeState.install-busy : Rectangle {
+                            height: 4px;
+                            border-radius: 2px;
+                            background: Theme.surface-subtle;
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * BridgeState.install-progress;
+                                height: parent.height;
+                                border-radius: 2px;
+                                background: Theme.accent;
+                            }
+                        }
+
+                        Divider {}
+
+                        // Android companion app QR shortcut
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: I18n.phone-setup-label;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                }
+                                Text {
+                                    text: I18n.phone-setup-desc;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: I18n.phone-setup-btn;
+                                    clicked => { BridgeState.reopen-wizard(2); }
+                                }
+                            }
+                        }
+
+                        Divider {}
+
+                        // Guided setup wizard shortcut
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: I18n.wizard-reopen-label;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                }
+                                Text {
+                                    text: I18n.wizard-reopen-desc;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: I18n.wizard-reopen-btn;
+                                    clicked => { BridgeState.reopen-wizard(0); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Driver Profile (relocated from Driver Settings)
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 12px;
+
+                        SectionHeader {
+                            title: I18n.section-profile;
+                            subtitle: I18n.profile-desc;
+                            if BridgeState.settings-status != "ready" : StateTag {
+                                text: I18n.driver-offline-tag;
+                                tone: "neutral";
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            ActionButton {
+                                text: I18n.export-profile-btn;
+                                enabled: BridgeState.settings-status == "ready";
+                                clicked => { BridgeState.settings-export-profile(); }
+                            }
+                            ActionButton {
+                                text: I18n.import-profile-btn;
+                                enabled: BridgeState.settings-status == "ready";
+                                clicked => { BridgeState.settings-import-profile(); }
+                            }
+                            ActionButton {
+                                text: I18n.reset-defaults-btn;
+                                enabled: BridgeState.settings-status == "ready";
+                                clicked => { BridgeState.settings-reset(); }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Progressive Disclosure: Diagnostics & Logs (relocated `debug.log_level` + IMU + log)
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 12px;
+
+                        DisclosureHeader {
+                            title: I18n.section-diagnostics;
+                            summary: BridgeState.phone-connected ? BridgeState.phone-ip : "";
+                            open <=> BridgeState.diagnostics-open;
+                        }
+
+                        if BridgeState.diagnostics-open : VerticalLayout {
+                            spacing: 12px;
+                            padding-left: 6px;
+                            padding-right: 6px;
+
+                            Divider {}
+
+                            // Relocated `debug.log_level` setting
+                            if root.schema-loaded : VerticalLayout {
+                                spacing: 0px;
+                                for r in BridgeState.settings-rows : VerticalLayout {
+                                    spacing: 0px;
+                                    if r.id == "debug.log_level" : SchemaSettingRow {
+                                        setting: r;
+                                    }
+                                }
+                            }
+                            if !root.schema-loaded : OfflineSettingRow {
+                                label: I18n.log-level-label;
+                                description: I18n.log-level-desc;
+                            }
+
+                            Divider {}
+
+                            // Phone address & latest IMU vector sample (monospace technical telemetry)
+                            HorizontalLayout {
+                                spacing: 16px;
+                                Text {
+                                    text: I18n.phone-uplink-label;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    horizontal-stretch: 1;
+                                }
+                                Text {
+                                    text: BridgeState.phone-ip + " · " + BridgeState.packets-total + " pkts · " + BridgeState.gyro-fps + " Hz";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-family: Theme.font-mono;
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: I18n.imu-sensors-label;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                }
+                                Rectangle {
+                                    border-radius: Theme.radius-md;
+                                    background: Theme.surface-subtle;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    HorizontalLayout {
+                                        padding: 10px;
+                                        spacing: 16px;
+                                        Text {
+                                            text: "gyro  (" + BridgeState.gyro-x + ", " + BridgeState.gyro-y + ", " + BridgeState.gyro-z + ")";
+                                            color: Theme.text-primary;
+                                            font-size: 11px;
+                                            font-family: Theme.font-mono;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: "accel (" + BridgeState.accel-x + ", " + BridgeState.accel-y + ", " + BridgeState.accel-z + ")";
+                                            color: Theme.text-primary;
+                                            font-size: 11px;
+                                            font-family: Theme.font-mono;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: "mag   (" + BridgeState.mag-x + ", " + BridgeState.mag-y + ", " + BridgeState.mag-z + ")";
+                                            color: Theme.text-primary;
+                                            font-size: 11px;
+                                            font-family: Theme.font-mono;
+                                            horizontal-stretch: 1;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Event ring log
+                            VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: I18n.bridge-log-label;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                }
+                                Rectangle {
+                                    height: 180px;
+                                    border-radius: Theme.radius-md;
+                                    background: Theme.surface-subtle;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    ScrollView {
+                                        width: 100%;
+                                        height: 100%;
+                                        viewport-height: log-body.preferred-height + 16px;
+                                        log-body := Text {
+                                            x: 10px;
+                                            y: 8px;
+                                            width: parent.width - 20px;
+                                            text: BridgeState.log-text;
+                                            color: Theme.text-secondary;
+                                            font-size: 11px;
+                                            font-family: Theme.font-mono;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Subtle footer
+                Text {
+                    text: I18n.about-line;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}

@@ -1,2645 +1,312 @@
-import { ScrollView, Slider, LineEdit } from "std-widgets.slint";
+import { SettingsOptionModel, SettingsRowModel, BridgeState } from "state.slint";
+import { Theme } from "tokens.slint";
+import { I18n } from "i18n.slint";
+import { StreamPage } from "stream_page.slint";
+import { HandPage } from "hand_page.slint";
+import { ControlsPage, GestureEditor } from "controls_page.slint";
+import { GeneralPage } from "general_page.slint";
+import { WizardWindow } from "wizard.slint";
 
-// Driver-reported settings schema rows (protocol v2). Struct fields are the
-// render-ready snapshot the Rust poller builds; the schema itself lives in
-// the driver.
-export struct SettingsOptionModel {
-    value: string,
-    supported: bool,
-    reason: string,
-    current: bool,
-}
-export struct SettingsRowModel {
-    id: string,
-    label: string,
-    description: string,
-    kind: string,
-    value: string,
-    effective: string,
-    pending: bool,
-    editable: bool,
-    read-only: bool,
-    apply-mode: string,
-    restart-note: string,
-    depends-note: string,
-    min: string,
-    max: string,
-    step: string,
-    options-note: string,
-    options: [SettingsOptionModel],
-}
-// Product UI: the setup WizardWindow plus the hub MainWindow (top bar, side
-// bar with Stream/Hand/Controls/General pages). BridgeState is the shared
-// contract with main.rs — Rust pollers write properties, callbacks invoke
-// core actions. Compiled by build.rs via slint-build.
-export global Theme {
-    in-out property <color> bg: #000000;
-    in-out property <color> surface: #1C1C1E;
-    in-out property <color> surface2: #2C2C2E;
-    in-out property <color> surface3: #3A3A3C;
-    in-out property <color> border: #2C2C2E;
-    in-out property <color> text-hi: #F5F5F7;
-    in-out property <color> text-mid: #A1A1A6;
-    in-out property <color> text-dim: #6E6E73;
-    in-out property <color> accent: #0A84FF;
-    in-out property <color> accent-dim: #0A84FF2E;
-    in-out property <color> ok: #30D158;
-    in-out property <color> warn: #FFD60A;
-    in-out property <color> err: #FF453A;
-}
-export global BridgeState {
-    // Navigation + install flow state (written by the wizard watcher/hub).
-    in-out property <int> current-tab: 0;
-    in-out property <int> wizard-step: 0;
-    in-out property <bool> install-busy: false;
-    in-out property <string> install-note: "";
-    in-out property <float> install-progress: 0.0;
-    in-out property <bool> driver-present: false;
-    in-out property <string> steamvr-note: "";
-    in-out property <bool> steamvr-running: false;
-    // Connection pills + encoder state for the top bar.
-    in-out property <bool> driver-connected: false;
-    in-out property <bool> phone-connected: false;
-    in-out property <bool> encoder-active: false;
-    in-out property <string> encoder-name: "gpu";
-    in-out property <int> stream-fps: 0;
-    in-out property <int> latency-ms: 0;
-    in-out property <int> packets-total: 0;
-    in-out property <int> gyro-fps: 0;
-    in-out property <int> hand-fps: 0;
-    // Hand-tracking tab state: toggles, thresholds, detection counts.
-    in-out property <int> hands-detected: 0;
-    in-out property <int> landmark-count: 21;
-    in-out property <bool> hand-enabled: false;
-    in-out property <bool> hand-overlay: true;
-    in-out property <int> hand-det: 50;
-    in-out property <int> hand-pres: 50;
-    in-out property <int> hand-track: 50;
-    // Controls tab: input mode plus the six gesture slots per hand. Only one hand is
-    // edited at a time (gesture-hand picks which) and the mirror flag copies it to the
-    // other, which is what the defaults use since a glove is symmetric.
-    in-out property <int> input-mode: 1;
-in-out property <bool> controls-applied: false;
-in-out property <bool> gesture-mirror: true;
-// Whether the gesture editor is open over the page. Pure UI state, so it lives here
-// rather than in Rust: the editor is a submenu beside the row that opened it, not a card in
-// the scroll flow, which is where it used to live and where it fell off the bottom of the page.
-in-out property <bool> editor-open: false;
-    // Where the row that opened the editor sits, in window coordinates. The submenu is
-    // anchored there and clamped back inside the window, so it always lands next to the
-    // row the user clicked instead of across the middle of the screen.
-    in-out property <length> editor-anchor-x: 0px;
-    in-out property <length> editor-anchor-y: 0px;
-    in-out property <length> editor-anchor-w: 0px;
-    // Row being edited: which hand and which target, in GestureTarget wire order.
-    // The gesture table lives in Rust; only the selected row's clauses are loaded here.
-    in-out property <int> sel-hand: 0;
-    in-out property <int> sel-target: 0;
-    // Up to MAX_CONDS_PER_GROUP ANDed clauses, plus one OR alternative. kind -1 leaves
-    // a clause out of the group entirely rather than storing a zero threshold, which
-    // would read as "curl at least 0%" and always be true.
-    in-out property <int> sel-c0-kind: -1;
-    in-out property <int> sel-c0-thresh: 70;
-    in-out property <int> sel-c1-kind: -1;
-    in-out property <int> sel-c1-thresh: 70;
-    in-out property <int> sel-c2-kind: -1;
-    in-out property <int> sel-c2-thresh: 70;
-    in-out property <int> sel-c3-kind: -1;
-    in-out property <int> sel-c3-thresh: 70;
-    in-out property <int> sel-alt-kind: -1;
-    in-out property <int> sel-alt-thresh: 70;
-    // Bumping this forces the row-summary callback to re-evaluate when gesture data changes.
-    in-out property <int> gesture-generation: 0;
-    // Stream settings form (mirrored into apply-settings args).
-    in-out property <int> video-width: 2880;
-    in-out property <int> video-height: 1620;
-    in-out property <int> fps: 60;
-    in-out property <int> bitrate: 20;
-    in-out property <int> encoder-index: 0;
-    in-out property <float> net-decoded-fps: 0.0;
-    in-out property <int> net-stalls: 0;
-    in-out property <bool> link-test-active: false;
-    in-out property <string> link-test-note: "";
-    in-out property <string> phone-ip: "0.0.0.0";
-    in-out property <string> log-text: "";
-    in-out property <string> app-version: "0.1.0";
-    // Preview + camera frames and stream health (fast poller).
-    in-out property <int> preview-driver-fps: 0;
-    in-out property <int> preview-bitrate-kbps: 0;
-    in-out property <int> preview-frames: 0;
-    in-out property <int> preview-drops: 0;
-    in-out property <image> preview-frame: @image-url("icons/stream.svg");
-    in-out property <image> camera-frame: @image-url("icons/hand.svg");
-    in-out property <int> camera-fps: 0;
-    in-out property <bool> camera-connected: false;
-    in-out property <string> gyro-x: "0.00";
-    in-out property <string> gyro-y: "0.00";
-    in-out property <string> gyro-z: "0.00";
-    in-out property <string> accel-x: "0.00";
-    in-out property <string> accel-y: "0.00";
-    in-out property <string> accel-z: "0.00";
-    in-out property <string> mag-x: "0.00";
-    in-out property <string> mag-y: "0.00";
-    in-out property <string> mag-z: "0.00";
-    // Hub actions, each wired in main.rs wire-callbacks to an AppCore method:
-    // apply-settings pushes Stream form (w,h,fps,Mbps,encoder-index),
-    // wizard-done finishes setup, install-driver runs the 6-stage install,
-    // open-steamvr launches via Steam, test-link starts the 10s link test,
-    // hand/overlay toggles flip detection vs skeleton paint, apply-hand-model
-    // retunes thresholds live (det,pres,track 1-100).
-    callback apply-settings(int, int, int, int, int);
-    callback wizard-done();
-    callback install-driver();
-    callback open-steamvr();
-    callback dismiss-steamvr-running();
-    callback reopen-wizard(int);
-    callback test-link();
-    callback hand-toggled(bool);
-    callback overlay-toggled(bool);
-    callback apply-hand-model(int, int, int);
-    // Controls tab actions. apply-controls pushes the whole table (mode plus both
-    // hands) as one BRIDGE_INPUTS datagram; select-gesture-target asks Rust to load a
-    // row into the sel-* properties, set-gesture-target writes the selected row back,
-    // mirror-gestures copies left onto right and keeps both hands identical on every
-    // edit while checked, reset-gestures restores the defaults.
-    // Edits stage locally and only Apply reaches the driver.
-    callback apply-controls();
-    callback select-gesture-target(int, int);
-    callback set-gesture-target(int, int, int, int, int, int, int, int, int, int);
-    callback mirror-gestures(bool);
-    callback reset-gestures();
-    // Per-row lookups back into the gesture table. Rust owns the bindings, and Slint
-    // cannot index a fixed-size array by a runtime value, so the row list asks for
-    // what it should display rather than holding its own copy. Pure so the bindings
-    // that read them can stay in a property expression.
-    pure callback row-summary(int, int, int) -> string;
-    pure callback row-bound(int, int) -> bool;
-    // Display metadata for a GestureTarget index. Pure so the row list and the editor
-    // heading can use them inside property expressions.
-    pure callback target-part(int) -> int;
-    pure callback target-name(int) -> string;
+export { SettingsOptionModel, SettingsRowModel, BridgeState, Theme, I18n, WizardWindow }
 
-    // ===== Driver settings (protocol v2 over TCP 42075) =====
-    // The schema and values come from the driver; the bridge keeps no
-    // defaults and shows nothing until the supervisor reaches Ready. Stale
-    // means the connection dropped after values were loaded: rows stay on
-    // screen read-only until the next successful load.
-    in-out property <string> settings-status: "connecting";
-    in-out property <bool> settings-stale: false;
-    in-out property <string> settings-error: "";
-    in-out property <string> settings-restart-level: "";
-    in-out property <bool> settings-recovered: false;
-    in-out property <string> settings-driver-version: "";
-    in-out property <string> settings-last-note: "";
-    in-out property <[SettingsRowModel]> settings-rows: [];
-    // settings-edit(id, value-text): bool rows send "on"/"off", enum rows send
-    // the option value, int/float rows send raw text; Rust parses against the
-    // driver schema. settings-export-profile/settings-import-profile move the
-    // profile document through cbpp-driver-profile.json in the temp dir.
-    callback settings-edit(string, string);
-    callback settings-reset();
-    callback settings-preset(string);
-    callback settings-export-profile();
-    callback settings-import-profile();
-}
-// Accent-filled action button; clicked fires only when enabled.
-component PrimaryButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> enabled: true;
-    callback clicked;
-    height: 38px;
-    border-radius: 9px;
-    background: root.enabled ? Theme.accent : Theme.surface3;
-    opacity: root.enabled ? 1 : 0.6;
-    TouchArea {
-        width: 100%;
-        height: 100%;
-        mouse-cursor: pointer;
-        clicked => {
-            if root.enabled {
-                root.clicked();
-            }
-        }
-    }
-    Text {
-        width: 100%;
-        height: 100%;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        text: root.text;
-        color: root.enabled ? #FFFFFF : Theme.text-dim;
-        font-size: 13px;
-        font-weight: 600;
-    }
-}
-// Outlined secondary button, same clicked contract as PrimaryButton.
-component SecondaryButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> enabled: true;
-    callback clicked;
-    height: 38px;
-    border-radius: 9px;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: Theme.surface2;
-    TouchArea {
-        width: 100%;
-        height: 100%;
-        mouse-cursor: pointer;
-        clicked => {
-            if root.enabled {
-                root.clicked();
-            }
-        }
-    }
-    Text {
-        width: 100%;
-        height: 100%;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        text: root.text;
-        color: root.enabled ? Theme.text-hi : Theme.text-dim;
-        font-size: 13px;
-        font-weight: 500;
-    }
-}
-// Labeled number stepper bound two-way to value within min..max; used by
-// the Stream form (resolution/fps/bitrate rows).
-component Stepper inherits HorizontalLayout {
+// Inline status indicator in the top bar (dot + label + state — never pill-in-pill).
+component TopStatusItem inherits HorizontalLayout {
     in property <string> label;
-    in-out property <int> value;
-    in property <int> min;
-    in property <int> max;
-    in property <int> step: 1;
-    in property <string> unit: "";
-    callback changed(int);
-    spacing: 10px;
-    height: 36px;
-    cross-axis-alignment: center;
+    in property <string> value;
+    in property <string> tone: "neutral"; // "ok" | "warn" | "err" | "neutral"
+
+    spacing: 6px;
+    Rectangle {
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        y: (parent.height - self.height) / 2;
+        background: root.tone == "ok" ? Theme.ok
+                  : root.tone == "warn" ? Theme.warn
+                  : root.tone == "err" ? Theme.err
+                  : Theme.text-disabled;
+    }
     Text {
         text: root.label;
-        color: Theme.text-mid;
-        font-size: 13px;
+        color: Theme.text-muted;
+        font-size: 12px;
         vertical-alignment: center;
-        horizontal-stretch: 1;
-        wrap: word-wrap;
-    }
-    Rectangle {
-        width: 120px;
-        height: 34px;
-        border-radius: 9px;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.surface;
-        Text {
-            width: 100%;
-            height: 100%;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            text: root.value + root.unit;
-            color: Theme.text-hi;
-            font-size: 14px;
-            font-weight: 600;
-        }
-    }
-    Rectangle {
-        width: 34px;
-        height: 34px;
-        border-radius: 9px;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.surface2;
-        TouchArea {
-            width: 100%;
-            height: 100%;
-            mouse-cursor: pointer;
-            clicked => {
-                if root.value - root.step >= root.min {
-                    root.value -= root.step;
-                    root.changed(root.value);
-                }
-            }
-        }
-        Text {
-            width: 100%;
-            height: 100%;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            text: "-";
-            color: Theme.text-hi;
-            font-size: 15px;
-        }
-    }
-    Rectangle {
-        width: 34px;
-        height: 34px;
-        border-radius: 9px;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.surface2;
-        TouchArea {
-            width: 100%;
-            height: 100%;
-            mouse-cursor: pointer;
-            clicked => {
-                if root.value + root.step <= root.max {
-                    root.value += root.step;
-                    root.changed(root.value);
-                }
-            }
-        }
-        Text {
-            width: 100%;
-            height: 100%;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            text: "+";
-            color: Theme.text-hi;
-            font-size: 15px;
-        }
-    }
-}
-// Labeled on/off switch; changed(bool) drives the hand/overlay toggles.
-component Toggle inherits Rectangle {
-    in property <string> label;
-    in-out property <bool> checked;
-    callback changed(bool);
-    height: 30px;
-    border-radius: 15px;
-    HorizontalLayout {
-        spacing: 12px;
-        cross-axis-alignment: center;
-        Text {
-            text: root.label;
-            color: Theme.text-mid;
-            font-size: 13px;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-        Rectangle {
-            width: 46px;
-            height: 26px;
-            border-radius: 13px;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: root.checked ? Theme.accent : Theme.surface2;
-            Rectangle {
-                width: 19px;
-                height: 19px;
-                y: 2.5px;
-                x: root.checked ? 24px : 2px;
-                border-radius: 9.5px;
-                background: #FFFFFF;
-                animate x {
-                    duration: 150ms;
-                }
-            }
-            TouchArea {
-                width: 100%;
-                height: 100%;
-                mouse-cursor: pointer;
-                clicked => {
-                    root.checked = !root.checked;
-                    root.changed(root.checked);
-                }
-            }
-        }
-    }
-}
-// Selectable chip (encoder picker); active highlights, clicked selects.
-component Pill inherits Rectangle {
-    in property <string> text;
-    in property <bool> active;
-    callback clicked;
-    height: 34px;
-    border-radius: 9px;
-    border-width: 1px;
-    border-color: root.active ? Theme.accent : Theme.border;
-    background: root.active ? Theme.accent-dim : Theme.surface2;
-    TouchArea {
-        width: 100%;
-        height: 100%;
-        mouse-cursor: pointer;
-        clicked => {
-            root.clicked();
-        }
     }
     Text {
-        x: 14px;
-        y: 0;
-        width: 100%;
-        height: 100%;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        text: root.text;
-        color: root.active ? Theme.text-hi : Theme.text-mid;
+        text: root.value;
+        color: Theme.text-primary;
         font-size: 12px;
-        font-weight: root.active ? 600 : 400;
+        font-weight: 600;
+        font-family: Theme.font-mono;
+        vertical-alignment: center;
     }
 }
-// Non-interactive status pill: label plus detail, green when ok. Used for
-// the connection indicators in the top bar.
-component StatusPill inherits Rectangle {
+
+// Application header bar: handmade logo.png (untouched) + brand title + concise link status.
+component TopBar inherits Rectangle {
+    height: 48px;
+    background: Theme.rail-bg;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 20px;
+        spacing: 12px;
+
+        // Brand identity (logo.png preserved 100% unmodified)
+        HorizontalLayout {
+            spacing: 10px;
+            Image {
+                source: @image-url("icons/logo.png");
+                width: 24px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                image-fit: contain;
+            }
+            Text {
+                text: I18n.app-name;
+                color: Theme.text-primary;
+                font-size: 15px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: I18n.app-subtitle;
+                color: Theme.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        // Concise global link indicators (no nested pills)
+        HorizontalLayout {
+            spacing: 16px;
+            TopStatusItem {
+                label: I18n.top-driver;
+                value: BridgeState.driver-connected ? I18n.status-online : I18n.status-offline;
+                tone: BridgeState.driver-connected ? "ok" : "err";
+            }
+            Rectangle {
+                width: 1px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+                background: Theme.border;
+            }
+            TopStatusItem {
+                label: I18n.top-phone;
+                value: BridgeState.phone-connected ? BridgeState.phone-ip : I18n.status-offline;
+                tone: BridgeState.phone-connected ? "ok" : "neutral";
+            }
+            Rectangle {
+                width: 1px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+                background: Theme.border;
+            }
+            TopStatusItem {
+                label: I18n.top-hands;
+                value: !BridgeState.hand-enabled ? I18n.status-off
+                     : BridgeState.hands-detected > 0 ? (BridgeState.hands-detected + "")
+                     : I18n.status-idle;
+                tone: !BridgeState.hand-enabled ? "neutral"
+                    : BridgeState.hands-detected > 0 ? "ok"
+                    : "warn";
+            }
+        }
+    }
+
+    // Bottom hairline divider
+    Rectangle {
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+// Accessible navigation rail item (clean fill highlight — no side-stripe inside a rounded pill).
+component NavItem inherits Rectangle {
     in property <string> label;
-    in property <string> detail: "";
-    in property <bool> ok;
-    height: 26px;
-    border-radius: 13px;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: Theme.surface2;
+    in property <image> icon;
+    in property <bool> active: false;
+    callback selected;
+
+    height: 38px;
+    border-radius: Theme.radius-md;
+    background: root.active ? Theme.accent-subtle
+              : ta.has-hover ? Theme.control-hover
+              : transparent;
+    border-width: fs.has-focus ? 2px : 0px;
+    border-color: Theme.focus-ring;
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-checked: root.active;
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.selected();
+                return accept;
+            }
+            return reject;
+        }
+        ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            clicked => {
+                fs.focus();
+                root.selected();
+            }
+        }
+    }
+
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
-        spacing: 6px;
-        cross-axis-alignment: center;
-        Rectangle {
-            width: 8px;
-            height: 8px;
-            border-radius: 4px;
-            background: root.ok ? Theme.ok : Theme.text-dim;
+        spacing: 10px;
+        Image {
+            source: root.icon;
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            colorize: root.active ? Theme.accent : Theme.text-secondary;
         }
         Text {
-            text: root.detail == "" ? root.label : root.label + " · " + root.detail;
-            color: root.ok ? Theme.text-hi : Theme.text-dim;
-            font-size: 12px;
-            vertical-alignment: center;
-        }
-    }
-}
-// Thin progress fill for driver installs, driven by install-progress.
-component ProgressBar inherits Rectangle {
-    in property <float> progress: 0.0;
-    height: 6px;
-    border-radius: 3px;
-    background: Theme.surface3;
-    clip: true;
-    Rectangle {
-        x: 0;
-        y: 0;
-        height: 100%;
-        width: parent.width * Math.min(Math.max(root.progress, 0.0), 1.0);
-        border-radius: 3px;
-        background: Theme.accent;
-        animate width {
-            duration: 200ms;
-        }
-    }
-}
-// Titled settings card grouping one concern (stream, camera, install).
-component Card inherits Rectangle {
-    in property <string> title;
-    in property <string> hint: "";
-    background: Theme.surface;
-    border-width: 1px;
-    border-color: Theme.border;
-    border-radius: 14px;
-    VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
-        Text {
-            text: root.title;
-            color: Theme.text-hi;
+            text: root.label;
+            color: root.active ? Theme.accent : Theme.text-primary;
             font-size: 13px;
-            font-weight: 600;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
         }
-        if root.hint != "" : Text {
-            text: root.hint;
-            color: Theme.text-dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-        @children
     }
 }
-// Large label/value tile for headline stats (fps, bitrate, hands).
-component Metric inherits Rectangle {
-    in property <string> label;
-    in property <string> value: "";
-    in property <color> value-color: Theme.text-hi;
-    height: 78px;
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: Theme.surface2;
+
+// Left navigation rail — 4 cohesive tabs (Driver Settings tab completely retired).
+component NavRail inherits Rectangle {
+    width: 184px;
+    background: Theme.rail-bg;
+
     VerticalLayout {
         padding: 10px;
         spacing: 4px;
-        alignment: center;
-        Text {
-            text: root.value;
-            color: root.value-color;
-            font-size: 20px;
-            font-weight: 700;
-            horizontal-alignment: center;
-        }
-        Text {
-            text: root.label;
-            color: Theme.text-dim;
-            font-size: 11px;
-            horizontal-alignment: center;
-        }
-    }
-}
-// Compact label/value tile for dense grids (gyro axes, net stats).
-component MiniMetric inherits Rectangle {
-    in property <string> label;
-    in property <string> value: "";
-    in property <color> value-color: Theme.text-hi;
-    height: 52px;
-    border-radius: 10px;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: Theme.surface2;
-    VerticalLayout {
-        padding: 6px;
-        spacing: 0px;
-        alignment: center;
-        Text {
-            text: root.value;
-            color: root.value-color;
-            font-size: 15px;
-            font-weight: 700;
-            horizontal-alignment: center;
-        }
-        Text {
-            text: root.label;
-            color: Theme.text-dim;
-            font-size: 10px;
-            horizontal-alignment: center;
-        }
-    }
-}
-// Sidebar tab with icon; active highlights, clicked sets current-tab.
-component TabButton inherits Rectangle {
-    in property <string> label;
-    in property <image> icon;
-    in property <bool> active;
-    callback clicked;
-    height: 44px;
-    border-radius: 10px;
-    background: root.active ? Theme.surface3 : transparent;
-    Rectangle {
-        x: 0;
-        width: 3px;
-        height: 20px;
-        y: (parent.height - 20px) / 2;
-        border-radius: 2px;
-        background: root.active ? Theme.accent : transparent;
-    }
-    HorizontalLayout {
-        padding: 4px;
-        padding-left: 16px;
-        spacing: 12px;
-        height: 100%;
-        Image {
-            width: 21px;
-            height: 21px;
-            source: root.icon;
-            colorize: root.active ? Theme.text-hi : Theme.text-dim;
-            vertical-alignment: center;
-        }
-        Text {
-            text: root.label;
-            color: root.active ? Theme.text-hi : Theme.text-dim;
-            font-size: 13px;
-            font-weight: root.active ? 600 : 400;
-            vertical-alignment: center;
-        }
-    }
-    TouchArea {
-        width: 100%;
-        height: 100%;
-        mouse-cursor: pointer;
-        clicked => {
-            root.clicked();
-        }
-    }
-}
-// Hub header: title, version, and the driver/phone/encoder StatusPills.
-component TopBar inherits Rectangle {
-    height: 62px;
-    background: Theme.surface;
-    Rectangle {
-        width: 100%;
-        height: 1px;
-        y: parent.height - 1px;
-        background: Theme.border;
-    }
-    HorizontalLayout {
-        padding-left: 18px;
-        padding-right: 18px;
-        spacing: 13px;
-        cross-axis-alignment: center;
-        Image {
-            source: @image-url("icons/logo.png");
-            width: 32px;
-            height: 32px;
-        }
-        VerticalLayout {
-            spacing: 1px;
-            Text {
-                text: "Cardboard++";
-                color: Theme.text-hi;
-                font-size: 15px;
-                font-weight: 700;
-            }
-            Text {
-                text: "Control plane for the streaming driver";
-                color: Theme.text-dim;
-                font-size: 11px;
+
+        NavItem {
+            label: I18n.nav-stream;
+            icon: @image-url("icons/stream.svg");
+            active: BridgeState.current-tab == 0;
+            selected => {
+                BridgeState.editor-open = false;
+                BridgeState.current-tab = 0;
             }
         }
-        Rectangle {
-            horizontal-stretch: 1;
-        }
-        StatusPill {
-            label: "Stream";
-            detail: BridgeState.stream-fps + " fps";
-            ok: BridgeState.driver-connected;
-        }
-        StatusPill {
-            label: "Phone";
-            detail: BridgeState.gyro-fps + "/s";
-            ok: BridgeState.phone-connected;
-        }
-        StatusPill {
-            label: "Hands";
-            detail: BridgeState.hand-fps + " fps";
-            ok: BridgeState.hand-enabled;
-        }
-        StatusPill {
-            label: "Camera";
-            detail: BridgeState.camera-fps + " fps";
-            ok: BridgeState.camera-connected;
-        }
-    }
-}
-// Left tab rail switching current-tab between Stream/Hand/Controls/General.
-component Sidebar inherits Rectangle {
-    width: 216px;
-    background: Theme.surface;
-    Rectangle {
-        width: 1px;
-        x: parent.width - 1px;
-        height: 100%;
-        background: Theme.border;
-    }
-    VerticalLayout {
-        padding: 14px;
-        spacing: 6px;
-        Text {
-            text: "CONTROL PLANE";
-            color: Theme.text-dim;
-            font-size: 10px;
-        }
-        for t in [
-            { index: 0, label: "Stream", icon: @image-url("icons/stream.svg") },
-            { index: 1, label: "Hand Tracking", icon: @image-url("icons/hand.svg") },
-            { index: 2, label: "Controls", icon: @image-url("icons/controls.svg") },
-            { index: 3, label: "General", icon: @image-url("icons/general.svg") },
-            { index: 4, label: "Driver Settings", icon: @image-url("icons/stream.svg") },
-        ] : TabButton {
-            label: t.label;
-            icon: t.icon;
-            active: BridgeState.current-tab == t.index;
-            clicked => {
-                BridgeState.current-tab = t.index;
+
+        NavItem {
+            label: I18n.nav-hands;
+            icon: @image-url("icons/hand.svg");
+            active: BridgeState.current-tab == 1;
+            selected => {
+                BridgeState.editor-open = false;
+                BridgeState.current-tab = 1;
             }
         }
+
+        NavItem {
+            label: I18n.nav-controls;
+            icon: @image-url("icons/controls.svg");
+            active: BridgeState.current-tab == 2;
+            selected => {
+                BridgeState.current-tab = 2;
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
         Rectangle {
             height: 1px;
-            horizontal-stretch: 1;
             background: Theme.border;
         }
-        Text {
-            text: "Video stays direct:\nPC → phone (UDP 42069)";
-            color: Theme.text-dim;
-            font-size: 10px;
-            wrap: word-wrap;
+
+        NavItem {
+            label: I18n.nav-general;
+            icon: @image-url("icons/general.svg");
+            active: BridgeState.current-tab == 3;
+            selected => {
+                BridgeState.editor-open = false;
+                BridgeState.current-tab = 3;
+            }
         }
     }
-}
-// Hub footer: install note plus progress bar during driver installs.
-component BottomBar inherits Rectangle {
-    height: 28px;
-    background: #000000;
+
     Rectangle {
-        width: 100%;
-        height: 1px;
+        x: parent.width - 1px;
+        width: 1px;
+        height: 100%;
         background: Theme.border;
     }
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        spacing: 8px;
-        Text {
-            text: "Cardboard++  ·  v" + BridgeState.app-version;
-            color: Theme.text-dim;
-            font-size: 11px;
-            vertical-alignment: center;
-        }
-        Rectangle {
-            horizontal-stretch: 1;
-        }
-        Text {
-            text: "GPL-3.0 · control plane for the SteamVR driver";
-            color: Theme.text-dim;
-            font-size: 11px;
-            vertical-alignment: center;
-        }
-    }
-}
-// Stream tab: resolution/fps/bitrate steppers, encoder pills, Apply (calls
-// apply-settings), link test row, and the ffmpeg preview image.
-component StreamPage inherits HorizontalLayout {
-    spacing: 14px;
-    padding: 20px;
-    VerticalLayout {
-        horizontal-stretch: 1;
-        spacing: 14px;
-        Text {
-            text: "STATS";
-            color: Theme.text-dim;
-            font-size: 10px;
-        }
-        Rectangle {
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
-            border-radius: 14px;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 10px;
-                HorizontalLayout {
-                    spacing: 10px;
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        height: 46px;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        background: Theme.surface2;
-                        VerticalLayout {
-                            padding: 6px;
-                            spacing: 0px;
-                            alignment: center;
-                            Text {
-                                text: "PC · SteamVR driver";
-                                color: BridgeState.driver-connected ? Theme.text-hi : Theme.text-dim;
-                                font-size: 11px;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                            }
-                            Text {
-                                text: BridgeState.driver-connected ? "encoding & streaming" : "not connected";
-                                color: BridgeState.driver-connected ? Theme.ok : Theme.err;
-                                font-size: 10px;
-                                horizontal-alignment: center;
-                            }
-                        }
-                    }
-                    Text {
-                        text: "→";
-                        color: Theme.text-mid;
-                        font-size: 18px;
-                        vertical-alignment: center;
-                    }
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        height: 46px;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        background: Theme.surface2;
-                        VerticalLayout {
-                            padding: 6px;
-                            spacing: 0px;
-                            alignment: center;
-                            Text {
-                                text: "Phone · MediaCodec";
-                                color: BridgeState.phone-connected ? Theme.text-hi : Theme.text-dim;
-                                font-size: 11px;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                            }
-                            Text {
-                                text: BridgeState.video-width + "×" + BridgeState.video-height + " @ " + BridgeState.fps + " fps";
-                                color: Theme.text-mid;
-                                font-size: 10px;
-                                horizontal-alignment: center;
-                            }
-                        }
-                    }
-                }
-                Text {
-                    text: "UDP 42069 · raw H.264 Annex-B (no length prefix)";
-                    color: Theme.text-dim;
-                    font-size: 10px;
-                    wrap: word-wrap;
-                }
-                GridLayout {
-                    spacing: 8px;
-                    Row {
-                        MiniMetric {
-                            label: "Resolution (SBS)";
-                            value: BridgeState.video-width + "×" + BridgeState.video-height;
-                            horizontal-stretch: 1;
-                        }
-                        MiniMetric {
-                            label: "Target FPS";
-                            value: BridgeState.fps + " fps";
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    Row {
-                        MiniMetric {
-                            label: "Bitrate";
-                            value: BridgeState.bitrate + " Mbps";
-                            horizontal-stretch: 1;
-                        }
-                        MiniMetric {
-                            label: "Latency";
-                            value: BridgeState.latency-ms + " ms";
-                            value-color: BridgeState.latency-ms < 60 ? Theme.ok : (BridgeState.latency-ms < 120 ? Theme.warn : Theme.err);
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    Row {
-                        MiniMetric {
-                            label: "Phone Decode";
-                            value: Math.round(BridgeState.net-decoded-fps) + " fps";
-                            horizontal-stretch: 1;
-                        }
-                        MiniMetric {
-                            label: "Link Stalls";
-                            value: BridgeState.net-stalls + "";
-                            value-color: BridgeState.net-stalls > 0 ? Theme.warn : Theme.text-hi;
-                            horizontal-stretch: 1;
-                        }
-                    }
-                }
-            }
-        }
-        Text {
-            text: "VIEWER · STEAMVR";
-            color: Theme.text-dim;
-            font-size: 10px;
-        }
-        Rectangle {
-            vertical-stretch: 1;
-            min-height: 140px;
-            border-radius: 12px;
-            clip: true;
-            background: #000;
-            border-width: 1px;
-            border-color: Theme.border;
-            Image {
-                source: BridgeState.preview-frame;
-                width: 100%;
-                height: 100%;
-                image-fit: cover;
-            }
-        }
-    }
-    ScrollView {
-        width: 380px;
-        horizontal-scrollbar-policy: always-off;
-        viewport-height: right-col.preferred-height;
-        right-col := VerticalLayout {
-            spacing: 14px;
-            width: parent.width;
-    Text {
-        text: "OPTIONS";
-        color: Theme.text-dim;
-        font-size: 10px;
-    }
-    Card {
-        title: "Preview";
-        hint: "The driver's localhost copy (UDP 127.0.0.1:42069), decoded live inside the bridge. The phone stream is unaffected.";
-        Text {
-            text: BridgeState.preview-frames > 0 ? "Local preview: streaming" : "Local preview: waiting for the driver…";
-            color: BridgeState.preview-frames > 0 ? Theme.ok : Theme.text-dim;
-            font-size: 13px;
-            font-weight: 600;
-            wrap: word-wrap;
-        }
-        GridLayout {
-            spacing: 12px;
-            Row {
-                Metric {
-                    label: "Driver FPS";
-                    value: BridgeState.preview-driver-fps + "";
-                    horizontal-stretch: 1;
-                }
-                Metric {
-                    label: "Bitrate";
-                    value: BridgeState.preview-bitrate-kbps + " kbps";
-                    horizontal-stretch: 1;
-                }
-            }
-            Row {
-                Metric {
-                    label: "Frames sent";
-                    value: BridgeState.preview-frames + "";
-                    horizontal-stretch: 1;
-                }
-                Metric {
-                    label: "Dropped";
-                    value: BridgeState.preview-drops + "";
-                    value-color: BridgeState.preview-drops > 0 ? Theme.warn : Theme.text-hi;
-                    horizontal-stretch: 1;
-                }
-            }
-        }
-    }
-    Card {
-        title: "Encoder";
-        hint: "GPU lets the driver pick the hardware backend for your card (AMF → NVENC → QSV, libx264 fallback). CPU forces software encoding.";
-        HorizontalLayout {
-            spacing: 10px;
-            Pill {
-                text: "GPU";
-                active: BridgeState.encoder-index == 0;
-                horizontal-stretch: 1;
-                clicked => {
-                    BridgeState.encoder-index = 0;
-                }
-            }
-            Pill {
-                text: "CPU";
-                active: BridgeState.encoder-index == 1;
-                horizontal-stretch: 1;
-                clicked => {
-                    BridgeState.encoder-index = 1;
-                }
-            }
-        }
-    }
-    Card {
-        title: "Picture";
-        hint: "Resolution is clamped by the phone's hardware decoder cap. Settings push to the driver over UDP 42070 when you apply.";
-        VerticalLayout {
-            spacing: 12px;
-            Stepper {
-                label: "Resolution width (SBS)";
-                value: BridgeState.video-width;
-                min: 1280;
-                max: 5760;
-                step: 160;
-                changed(v) => {
-                    BridgeState.video-width = v;
-                }
-            }
-            Stepper {
-                label: "Resolution height";
-                value: BridgeState.video-height;
-                min: 720;
-                max: 3240;
-                step: 90;
-                changed(v) => {
-                    BridgeState.video-height = v;
-                }
-            }
-            Stepper {
-                label: "Target FPS";
-                value: BridgeState.fps;
-                min: 15;
-                max: 120;
-                step: 5;
-                changed(v) => {
-                    BridgeState.fps = v;
-                }
-            }
-            HorizontalLayout {
-                spacing: 10px;
-                height: 36px;
-                cross-axis-alignment: center;
-                Text {
-                    text: "Bitrate (Mbps)";
-                    color: Theme.text-mid;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    wrap: word-wrap;
-                }
-                Slider {
-                    minimum: 2;
-                    maximum: 40;
-                    value: BridgeState.bitrate;
-                    horizontal-stretch: 2;
-                    changed(v) => {
-                        BridgeState.bitrate = Math.round(v);
-                    }
-                }
-                Text {
-                    text: BridgeState.bitrate + " Mbps";
-                    color: Theme.text-hi;
-                    font-size: 14px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    width: 76px;
-                    horizontal-alignment: right;
-                }
-            }
-        }
-    }
-    HorizontalLayout {
-        spacing: 10px;
-        SecondaryButton {
-            text: BridgeState.link-test-active ? "Testing Link… (≈10s)" : "Test Link";
-            enabled: BridgeState.driver-connected && BridgeState.phone-connected && !BridgeState.link-test-active;
-            horizontal-stretch: 1;
-            clicked => {
-                BridgeState.test-link();
-            }
-        }
-        PrimaryButton {
-            text: "Apply to Driver";
-            enabled: BridgeState.driver-connected;
-            horizontal-stretch: 1;
-            clicked => {
-                BridgeState.apply-settings(BridgeState.video-width, BridgeState.video-height, BridgeState.fps, BridgeState.bitrate, BridgeState.encoder-index);
-            }
-        }
-    }
-    Text {
-        text: BridgeState.link-test-note;
-        color: Theme.text-mid;
-        font-size: 12px;
-        wrap: word-wrap;
-        visible: BridgeState.link-test-note != "";
-    }
-        }
-    }
-}
-// Hand tab: detection/overlay toggles, threshold sliders (call
-// apply-hand-model), hand count metric, and the camera frame with skeleton.
-component HandPage inherits HorizontalLayout {
-    spacing: 14px;
-    padding: 20px;
-    VerticalLayout {
-        horizontal-stretch: 1;
-        spacing: 14px;
-        Text {
-            text: "STATS";
-            color: Theme.text-dim;
-            font-size: 10px;
-        }
-        Rectangle {
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
-            border-radius: 14px;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 10px;
-                HorizontalLayout {
-                    spacing: 10px;
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        height: 46px;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        background: Theme.surface2;
-                        VerticalLayout {
-                            padding: 6px;
-                            spacing: 0px;
-                            alignment: center;
-                            Text {
-                                text: "Phone · Camera";
-                                color: BridgeState.camera-connected ? Theme.text-hi : Theme.text-dim;
-                                font-size: 11px;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                            }
-                            Text {
-                                text: BridgeState.camera-connected ? "sending JPEG frames" : "not connected";
-                                color: BridgeState.camera-connected ? Theme.ok : Theme.err;
-                                font-size: 10px;
-                                horizontal-alignment: center;
-                            }
-                        }
-                    }
-                    Text {
-                        text: "→";
-                        color: Theme.text-mid;
-                        font-size: 18px;
-                        vertical-alignment: center;
-                    }
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        height: 46px;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        background: Theme.surface2;
-                        VerticalLayout {
-                            padding: 6px;
-                            spacing: 0px;
-                            alignment: center;
-                            Text {
-                                text: "Bridge · MediaPipe";
-                                color: BridgeState.hand-enabled ? Theme.text-hi : Theme.text-dim;
-                                font-size: 11px;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                            }
-                            Text {
-                                text: BridgeState.hand-enabled ? "detecting hands" : "disabled";
-                                color: BridgeState.hand-enabled ? Theme.ok : Theme.err;
-                                font-size: 10px;
-                                horizontal-alignment: center;
-                            }
-                        }
-                    }
-                }
-                Text {
-                    text: "Camera UDP 42072 · landmarks TCP 42073";
-                    color: Theme.text-dim;
-                    font-size: 10px;
-                    wrap: word-wrap;
-                }
-                GridLayout {
-                    spacing: 8px;
-                    Row {
-                        MiniMetric {
-                            label: "Camera FPS";
-                            value: BridgeState.camera-fps + " fps";
-                            horizontal-stretch: 1;
-                        }
-                        MiniMetric {
-                            label: "Hands Detected";
-                            value: BridgeState.hands-detected + "";
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    Row {
-                        MiniMetric {
-                            label: "Landmarks / Hand";
-                            value: BridgeState.landmark-count + "";
-                            horizontal-stretch: 1;
-                        }
-                        MiniMetric {
-                            label: "Hand FPS";
-                            value: BridgeState.hand-fps + " fps";
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    Row {
-                        MiniMetric {
-                            label: "Detection Conf";
-                            value: BridgeState.hand-det + "%";
-                            horizontal-stretch: 1;
-                        }
-                        MiniMetric {
-                            label: "Presence Conf";
-                            value: BridgeState.hand-pres + "%";
-                            horizontal-stretch: 1;
-                        }
-                    }
-                }
-            }
-        }
-        Text {
-            text: "VIEWER · PHONE CAMERA";
-            color: Theme.text-dim;
-            font-size: 10px;
-        }
-        Rectangle {
-            vertical-stretch: 1;
-            min-height: 140px;
-            border-radius: 12px;
-            clip: true;
-            background: #000;
-            border-width: 1px;
-            border-color: Theme.border;
-            Image {
-                source: BridgeState.camera-frame;
-                width: 100%;
-                height: 100%;
-                image-fit: contain;
-            }
-        }
-    }
-    ScrollView {
-        width: 380px;
-        horizontal-scrollbar-policy: always-off;
-        viewport-height: hand-right-col.preferred-height;
-        hand-right-col := VerticalLayout {
-            spacing: 14px;
-            width: parent.width;
-            Text {
-                text: "OPTIONS";
-                color: Theme.text-dim;
-                font-size: 10px;
-            }
-            Card {
-                title: "Status";
-                if !BridgeState.hand-enabled : Text {
-                    text: "Hand tracking is disabled. Frames are not being requested from the phone.";
-                    color: Theme.text-dim;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                if BridgeState.hand-enabled && BridgeState.hands-detected == 0 : Text {
-                    text: "No hands detected yet. Keep your hands in the phone camera frustum.";
-                    color: Theme.warn;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                if BridgeState.hand-enabled && BridgeState.hands-detected > 0 : Text {
-                    text: "Tracking active.";
-                    color: Theme.ok;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-            }
-            Card {
-                title: "Detection Model";
-                hint: "MediaPipe Hand Landmarker runs in a Python sidecar (TCP 42073). Applying pushes the new thresholds live — no restart, no dropped frames.";
-                Toggle {
-                    label: "Enable hand tracking";
-                    checked: BridgeState.hand-enabled;
-                    changed(b) => {
-                        BridgeState.hand-toggled(b);
-                    }
-                }
-                Toggle {
-                    label: "Draw skeleton overlay on the camera feed";
-                    checked: BridgeState.hand-overlay;
-                    changed(b) => {
-                        BridgeState.overlay-toggled(b);
-                    }
-                }
-                Stepper {
-                    label: "Detection confidence";
-                    value: BridgeState.hand-det;
-                    min: 1;
-                    max: 100;
-                    step: 5;
-                    unit: "%";
-                    changed(v) => {
-                        BridgeState.hand-det = v;
-                    }
-                }
-                Stepper {
-                    label: "Presence confidence";
-                    value: BridgeState.hand-pres;
-                    min: 1;
-                    max: 100;
-                    step: 5;
-                    unit: "%";
-                    changed(v) => {
-                        BridgeState.hand-pres = v;
-                    }
-                }
-                Stepper {
-                    label: "Tracking confidence";
-                    value: BridgeState.hand-track;
-                    min: 1;
-                    max: 100;
-                    step: 5;
-                    unit: "%";
-                    changed(v) => {
-                        BridgeState.hand-track = v;
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    Metric {
-                        label: "Hands Detected";
-                        value: BridgeState.hands-detected + "";
-                        horizontal-stretch: 1;
-                    }
-                    Metric {
-                        label: "Landmarks / Hand";
-                        value: BridgeState.landmark-count + "";
-                        horizontal-stretch: 1;
-                    }
-                    Metric {
-                        label: "Hand FPS";
-                        value: BridgeState.hand-fps + " fps";
-                        horizontal-stretch: 1;
-                    }
-                }
-            }
-            PrimaryButton {
-                text: "Apply Model Settings";
-                clicked => {
-                    BridgeState.apply-hand-model(BridgeState.hand-det, BridgeState.hand-pres, BridgeState.hand-track);
-                }
-            }
-        }
-    }
-}
-// General tab: live stream/sensor metrics, the phone link, driver + app
-// installers, the latest IMU sample, the bridge log, and the wizard shortcut.
-component GeneralPage inherits VerticalLayout {
-    spacing: 14px;
-    padding: 20px;
-    Text {
-        text: "General";
-        color: Theme.text-hi;
-        font-size: 22px;
-        font-weight: 700;
-    }
-    HorizontalLayout {
-        spacing: 12px;
-        Metric {
-            label: "Stream FPS";
-            value: BridgeState.stream-fps + "";
-            horizontal-stretch: 1;
-        }
-        Metric {
-            label: "Encoder";
-            value: BridgeState.encoder-name;
-            horizontal-stretch: 1;
-        }
-        Metric {
-            label: "Latency";
-            value: BridgeState.latency-ms + " ms";
-            horizontal-stretch: 1;
-        }
-        Metric {
-            label: "Gyro Rate";
-            value: BridgeState.gyro-fps + "/s";
-            horizontal-stretch: 1;
-        }
-    }
-    HorizontalLayout {
-        spacing: 12px;
-        Metric {
-            label: "Hand Tracking FPS";
-            value: BridgeState.hand-fps + " fps";
-            horizontal-stretch: 1;
-        }
-        Metric {
-            label: "Camera FPS";
-            value: BridgeState.camera-fps + " fps";
-            horizontal-stretch: 1;
-        }
-        Metric {
-            label: "Telemetry Packets";
-            value: BridgeState.packets-total + "";
-            horizontal-stretch: 1;
-        }
-        Metric {
-            label: "Phone Address";
-            value: BridgeState.phone-ip;
-            horizontal-stretch: 1;
-        }
-    }
-    Card {
-        title: "Phone Link";
-        HorizontalLayout {
-            spacing: 10px;
-            cross-axis-alignment: center;
-            Text {
-                text: "Telemetry uplink:";
-                color: Theme.text-mid;
-                font-size: 13px;
-                vertical-alignment: center;
-            }
-            Text {
-                text: BridgeState.phone-ip;
-                color: BridgeState.phone-connected ? Theme.text-hi : Theme.text-dim;
-                font-size: 13px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-            StatusPill {
-                label: "reachable";
-                ok: BridgeState.phone-connected;
-            }
-        }
-        Text {
-            text: "Bridge listens on UDP 42071 for gyro, hand-tracking and ping frames. The video stream never enters the bridge.";
-            color: Theme.text-dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-    }
-    Card {
-        title: "Installers";
-        hint: "Re-install the SteamVR driver (pinned FFmpeg runtimes included) or revisit phone setup.";
-        VerticalLayout {
-            spacing: 8px;
-            HorizontalLayout {
-                spacing: 10px;
-                cross-axis-alignment: center;
-                PrimaryButton {
-                    width: 170px;
-                    text: BridgeState.install-busy ? "Installing…" : "Re-install driver";
-                    enabled: !BridgeState.install-busy;
-                    clicked => {
-                        BridgeState.install-driver();
-                    }
-                }
-                SecondaryButton {
-                    width: 170px;
-                    text: "Reinstall phone app";
-                    clicked => {
-                        BridgeState.reopen-wizard(2);
-                    }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                StatusPill {
-                    label: "driver present";
-                    ok: BridgeState.driver-present;
-                }
-            }
-            if BridgeState.install-note != "" : Text {
-                text: BridgeState.install-note;
-                color: Theme.text-mid;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            if BridgeState.install-busy || BridgeState.install-progress > 0.0 : ProgressBar {
-                progress: BridgeState.install-progress;
-            }
-            if BridgeState.steamvr-running : Text {
-                text: "SteamVR is still open — close it (status window → menu → Quit SteamVR) before installing or reopening.";
-                color: Theme.warn;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-        }
-    }
-    Card {
-        title: "Sensors";
-        hint: "Latest phone IMU sample from the telemetry uplink (UDP 42071).";
-        VerticalLayout {
-            spacing: 8px;
-            Text {
-                text: "Gyro  " + BridgeState.gyro-x + "  " + BridgeState.gyro-y + "  " + BridgeState.gyro-z + " rad/s";
-                color: Theme.text-mid;
-                font-size: 12px;
-                font-family: "Consolas";
-            }
-            Text {
-                text: "Accel " + BridgeState.accel-x + "  " + BridgeState.accel-y + "  " + BridgeState.accel-z + " m/s²";
-                color: Theme.text-mid;
-                font-size: 12px;
-                font-family: "Consolas";
-            }
-            Text {
-                text: "Mag   " + BridgeState.mag-x + "  " + BridgeState.mag-y + "  " + BridgeState.mag-z + " µT";
-                color: Theme.text-mid;
-                font-size: 12px;
-                font-family: "Consolas";
-            }
-        }
-    }
-    Card {
-        title: "Setup wizard";
-        HorizontalLayout {
-            spacing: 10px;
-            cross-axis-alignment: center;
-            Text {
-                text: "Re-run the guided setup (driver install, phone app, SteamVR).";
-                color: Theme.text-mid;
-                font-size: 12px;
-                wrap: word-wrap;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-            SecondaryButton {
-                width: 190px;
-                text: "Back to setup wizard";
-                clicked => {
-                    BridgeState.reopen-wizard(0);
-                }
-            }
-        }
-    }
-    Card {
-        title: "Bridge log";
-        hint: "Newest entries on top.";
-        Rectangle {
-            width: 100%;
-            height: 240px;
-            border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: #000000;
-            Flickable {
-                width: 100%;
-                height: 100%;
-                Text {
-                    x: 12px;
-                    y: 8px;
-                    width: parent.width - 24px;
-                    wrap: word-wrap;
-                    text: BridgeState.log-text;
-                    color: Theme.text-mid;
-                    font-size: 12px;
-                    font-family: "Consolas";
-                }
-            }
-        }
-    }
-    Card {
-        title: "About";
-        Text {
-            text: "Bridge v" + BridgeState.app-version + " · control plane for the SteamVR driver · GPL-3.0";
-            color: Theme.text-mid;
-            font-size: 12px;
-            wrap: word-wrap;
-        }
-    }
-}
-// One gesture condition: which signal (pinch or a finger) and the curl percent it
-// must reach. Pinch has no threshold, so the stepper is hidden for it rather than
-// shown disabled - a dead control reads as a bug.
-// Human label for a condition kind, or "Off" when the clause is not in the group.
-// Human label for a condition kind, or Off when the clause is not in the group.
-component ConditionRow inherits Rectangle {
-    in property <int> kind;
-    in property <int> thresh;
-    callback changed(int, int);
-    height: 40px;
-    background: Theme.surface2;
-    border-width: 1px;
-    border-color: Theme.border;
-    border-radius: 10px;
-    HorizontalLayout {
-        padding: 10px;
-        spacing: 8px;
-        cross-axis-alignment: center;
-        Text {
-            text: root.kind == 0 ? "Pinch" : root.kind == 1 ? "Index" : root.kind == 2 ? "Middle" : root.kind == 3 ? "Ring" : root.kind == 4 ? "Pinky" : "Off";
-            color: root.kind >= 0 ? Theme.text-hi : Theme.text-dim;
-            font-size: 12px;
-            font-weight: 600;
-            horizontal-stretch: 1;
-            vertical-alignment: center;
-        }
-        // Cycles Off -> Pinch -> Index -> Middle -> Ring -> Pinky -> Off. The step back
-        // to Off is what removes the clause from the AND list entirely.
-        Pill {
-            text: "<";
-            active: false;
-            clicked => {
-                root.changed(root.kind <= 0 ? 4 : root.kind - 1, root.thresh);
-            }
-        }
-        Pill {
-            text: ">";
-            active: false;
-            clicked => {
-                root.changed(root.kind < 0 ? 0 : Math.mod(root.kind + 1, 5), root.thresh);
-            }
-        }
-        if root.kind >= 1 : Stepper {
-            label: "min curl";
-            value: root.thresh;
-            min: 5;
-            max: 100;
-            step: 5;
-            unit: "%";
-            horizontal-stretch: 1;
-            changed(v) => {
-                root.changed(root.kind, v);
-            }
-        }
-        if root.kind == 0 : Text {
-            text: "no threshold";
-            color: Theme.text-dim;
-            font-size: 11px;
-            horizontal-stretch: 1;
-        }
-    }
 }
 
-// Part ids (0 none, 1 trigger, 2 palm, 3 a, 4 b, 5 trackpad, 6 thumbstick, 7 system) and the
-// target-to-part mapping live on BridgeState as pure callbacks, next to target-name,
-// so the row list, the editor heading and the controller highlight all read from one
-// place. They mirror TARGET_PART in gen_knuckles_svg.py.
-
-// One controller, drawn from Valve's own render-model geometry.
-//
-// The sources arrive as properties rather than a `hand == 0 ? @image-url(a) :
-// @image-url(b)` ternary: slint-build only collects @image-url() that it can see as a
-// literal at compile time, so a ternary leaves the path unresolved and the image never
-// gets embedded. Passing them in keeps every URL a literal at the call site.
-//
-// Each highlight is a separate transparent overlay stacked on the base, because Slint
-// cannot recolour part of an image and swapping the whole one per hover would stutter.
-//
-// Part ids are the ones BridgeState.target-part() returns. Every id has its own
-// overlay image stacked below; only the active one is visible. See DRAWN and
-// TARGET_PART in gen_knuckles_svg.py.
-component HandView inherits Rectangle {
-    in property <image> base-source;
-    in property <image> trigger-source;
-    in property <image> palm-source;
-    in property <image> trackpad-source;
-    in property <image> thumbstick-source;
-    in property <image> a-source;
-    in property <image> b-source;
-    in property <image> system-source;
-    in property <int> part;      // part id to highlight, 0 for none
-    background: #00000000;
-    Image { source: root.base-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; }
-    Image { source: root.trigger-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 1; }
-    Image { source: root.palm-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 2; }
-    Image { source: root.a-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 3; }
-    Image { source: root.b-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 4; }
-    Image { source: root.trackpad-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 5; }
-    Image { source: root.thumbstick-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 6; }
-    Image { source: root.system-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 7; }
-}
-
-// One input-source row, the same shape SteamVR's own binding editor uses. Hovering a
-// row lights the matching part on the model; clicking selects the row for editing.
-component TargetRow inherits Rectangle {
-    in property <int> hand;
-    in property <int> target;
-    in property <string> name;
-    in property <string> summary;
-    in property <bool> selected;
-in property <bool> bound;
-    in property <int> part: 0;
-    callback highlight(int);
-    height: 44px;
-background: root.selected ? Theme.surface3 : hover-area.has_hover ? Theme.surface2 : Theme.bg;
-    border-width: 1px;
-    border-color: root.selected ? Theme.accent : Theme.border;
-    border-radius: 9px;
-    HorizontalLayout {
-        padding: 10px;
-        spacing: 8px;
-        cross-axis-alignment: center;
-        Text {
-            text: root.name;
-            color: root.bound ? Theme.text-hi : Theme.text-dim;
-            font-size: 12px;
-            font-weight: root.bound ? 600 : 400;
-            horizontal-stretch: 1;
-            vertical-alignment: center;
-        }
-        Rectangle {
-            width: 150px;
-            height: 24px;
-            background: root.bound ? Theme.accent-dim : Theme.surface;
-            border-width: 1px;
-            border-color: root.bound ? Theme.accent : Theme.border;
-            border-radius: 6px;
-            Text {
-                text: root.summary;
-                color: root.bound ? Theme.text-hi : Theme.text-dim;
-                font-size: 10px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                width: 100%;
-                height: 100%;
-                wrap: word-wrap;
-            }
-        }
-    }
-// Slint 1.17's TouchArea has no mouse-enter/mouse-leave and PointerEventKind has no
-    // hover kind, so hover is carried by `move`: this row lights its part whenever the
-    // pointer is over it, and ControllerPair clears the highlight when it moves over the
-    // model instead. That covers every path between two rows without a global tracker.
-    hover-area := TouchArea {
-        width: 100%;
-        height: 100%;
-        mouse-cursor: pointer;
-        pointer-event(pe) => {
-            if pe.kind == PointerEventKind.move { root.highlight(root.part); }
-        }
-        clicked => {
-            BridgeState.sel-hand = root.hand;
-            BridgeState.sel-target = root.target;
-            BridgeState.select-gesture-target(root.hand, root.target);
-            // Anchor the submenu to this row, in window coordinates, before opening.
-            BridgeState.editor-anchor-x = self.absolute-position.x;
-            BridgeState.editor-anchor-y = self.absolute-position.y;
-            BridgeState.editor-anchor-w = self.width;
-            BridgeState.editor-open = true;
-        }
-    }
-}
-
-// Editor for the selected row. Group 1's clauses are ANDed; the single alternative is
-// ORed against the whole group, which covers "all of these, or a pinch".
-//
-// A submenu, not a modal: it sits beside the row that opened it and closes on its own
-// button as well as on a click outside.
-component GestureEditor inherits Card {
-    title: "";
-    in property <int> hand;
-    in property <string> name;
-    in property <bool> bound;
-    VerticalLayout {
-        padding: 16px;
-        spacing: 8px;
-        HorizontalLayout {
-            spacing: 8px;
-            cross-axis-alignment: center;
-            Text {
-                text: (root.hand == 0 ? "Left hand" : "Right hand") + " - " + root.name + (root.bound ? "" : " - unbound");
-                color: Theme.text-hi;
-                font-size: 13px;
-                font-weight: 600;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-            Rectangle {
-                width: 28px;
-                height: 28px;
-                border-radius: 6px;
-                border-width: 2px;
-                border-color: close-ta.has-hover ? Theme.accent : Theme.text-dim;
-                background: close-ta.has-hover ? Theme.accent : Theme.surface3;
-                Text {
-                    x: 0; y: 0;
-                    width: 100%;
-                    height: 100%;
-                    text: "✕";
-                    color: Theme.text-hi;
-                    font-size: 14px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                close-ta := TouchArea {
-                    width: 100%;
-                    height: 100%;
-                    mouse-cursor: pointer;
-                    clicked => { BridgeState.editor-open = false; }
-                }
-            }
-        }
-        Text {
-            text: "All of these must hold";
-            color: Theme.text-mid;
-            font-size: 12px;
-            font-weight: 600;
-        }
-        ConditionRow {
-            kind: BridgeState.sel-c0-kind; thresh: BridgeState.sel-c0-thresh;
-            changed(k, t) => {
-                BridgeState.sel-c0-kind = k; BridgeState.sel-c0-thresh = t;
-                BridgeState.set-gesture-target(BridgeState.sel-c0-kind, BridgeState.sel-c0-thresh, BridgeState.sel-c1-kind, BridgeState.sel-c1-thresh, BridgeState.sel-c2-kind, BridgeState.sel-c2-thresh, BridgeState.sel-c3-kind, BridgeState.sel-c3-thresh, BridgeState.sel-alt-kind, BridgeState.sel-alt-thresh);
-            }
-        }
-        ConditionRow {
-            kind: BridgeState.sel-c1-kind; thresh: BridgeState.sel-c1-thresh;
-            changed(k, t) => {
-                BridgeState.sel-c1-kind = k; BridgeState.sel-c1-thresh = t;
-                BridgeState.set-gesture-target(BridgeState.sel-c0-kind, BridgeState.sel-c0-thresh, BridgeState.sel-c1-kind, BridgeState.sel-c1-thresh, BridgeState.sel-c2-kind, BridgeState.sel-c2-thresh, BridgeState.sel-c3-kind, BridgeState.sel-c3-thresh, BridgeState.sel-alt-kind, BridgeState.sel-alt-thresh);
-            }
-        }
-        ConditionRow {
-            kind: BridgeState.sel-c2-kind; thresh: BridgeState.sel-c2-thresh;
-            changed(k, t) => {
-                BridgeState.sel-c2-kind = k; BridgeState.sel-c2-thresh = t;
-                BridgeState.set-gesture-target(BridgeState.sel-c0-kind, BridgeState.sel-c0-thresh, BridgeState.sel-c1-kind, BridgeState.sel-c1-thresh, BridgeState.sel-c2-kind, BridgeState.sel-c2-thresh, BridgeState.sel-c3-kind, BridgeState.sel-c3-thresh, BridgeState.sel-alt-kind, BridgeState.sel-alt-thresh);
-            }
-        }
-        ConditionRow {
-            kind: BridgeState.sel-c3-kind; thresh: BridgeState.sel-c3-thresh;
-            changed(k, t) => {
-                BridgeState.sel-c3-kind = k; BridgeState.sel-c3-thresh = t;
-                BridgeState.set-gesture-target(BridgeState.sel-c0-kind, BridgeState.sel-c0-thresh, BridgeState.sel-c1-kind, BridgeState.sel-c1-thresh, BridgeState.sel-c2-kind, BridgeState.sel-c2-thresh, BridgeState.sel-c3-kind, BridgeState.sel-c3-thresh, BridgeState.sel-alt-kind, BridgeState.sel-alt-thresh);
-            }
-        }
-        Text {
-            text: "Or, as an alternative to all of them";
-            color: Theme.text-mid;
-            font-size: 12px;
-            font-weight: 600;
-        }
-        ConditionRow {
-            kind: BridgeState.sel-alt-kind; thresh: BridgeState.sel-alt-thresh;
-            changed(k, t) => {
-                BridgeState.sel-alt-kind = k; BridgeState.sel-alt-thresh = t;
-                BridgeState.set-gesture-target(BridgeState.sel-c0-kind, BridgeState.sel-c0-thresh, BridgeState.sel-c1-kind, BridgeState.sel-c1-thresh, BridgeState.sel-c2-kind, BridgeState.sel-c2-thresh, BridgeState.sel-c3-kind, BridgeState.sel-c3-thresh, BridgeState.sel-alt-kind, BridgeState.sel-alt-thresh);
-            }
-        }
-    }
-}
-
-// One hand's column of input-source rows. Summaries are fetched from Rust by
-// (hand, target) because Slint cannot index a fixed-size array by a runtime value.
-component HandColumn inherits VerticalLayout {
-    in property <int> hand;
-    in property <string> heading;
-    callback highlight(int, int);
-    spacing: 5px;
-    Text {
-        text: root.heading;
-        color: Theme.text-mid;
-        font-size: 13px;
-        font-weight: 600;
-    }
-    for r[i] in 12 : TargetRow {
-        hand: root.hand;
-        target: i;
-        name: i == 0 ? "Trigger" : i == 1 ? "Grip" : i == 2 ? "A Button" : i == 3 ? "B Button" : i == 4 ? "Trackpad" : i == 5 ? "Thumb Stick" : i == 6 ? "Trackpad X" : i == 7 ? "Trackpad Y" : i == 8 ? "Stick X" : i == 9 ? "Stick Y" : i == 10 ? "Grip Force" : "Trigger Value";
-summary: BridgeState.row-summary(root.hand, i, BridgeState.gesture-generation);
-        bound: BridgeState.row-bound(root.hand, i);
-        selected: BridgeState.sel-hand == root.hand && BridgeState.sel-target == i;
-        part: BridgeState.target-part(i);
-        highlight(p) => { root.highlight(root.hand, p); }
-    }
-}
-
-// The two controllers between the binding columns, as in SteamVR's editor. Both share
-// one viewBox so they render at the same scale and stay aligned without layout maths.
-component ControllerPair inherits Rectangle {
-    in property <int> left-part;
-    in property <int> right-part;
-    callback highlight(int, int);
-    // Tall enough to sit against the whole binding column: the images are portrait and
-    // centred in the box, so a short box left a gap the row panel did not have.
-    height: 620px;
-    // Fixed width, not a stretch: both neighbouring columns stretch too, so with three
-    // flexible columns this one collapsed and the images had no box to lay out in.
-    preferred-width: 500px;
-    HorizontalLayout {
-        x: 0; y: 0;
-        width: 100%;
-        height: 100%;
-        alignment: center;
-        // The reference editor leaves air between the two controllers, and more between
-        // the columns and the models than between the models themselves.
-        spacing: 14px;
-        HandView {
-            base-source: @image-url("icons/knu_left.png");
-            trigger-source: @image-url("icons/knu_left_trigger_hl.png");
-            palm-source: @image-url("icons/knu_left_palm_hl.png");
-            a-source: @image-url("icons/knu_left_a_hl.png");
-            b-source: @image-url("icons/knu_left_b_hl.png");
-            trackpad-source: @image-url("icons/knu_left_trackpad_hl.png");
-            thumbstick-source: @image-url("icons/knu_left_thumbstick_hl.png");
-            system-source: @image-url("icons/knu_left_system_hl.png");
-            part: root.left-part;
-            horizontal-stretch: 1;
-            height: 100%;
-        }
-        HandView {
-            base-source: @image-url("icons/knu_right.png");
-            trigger-source: @image-url("icons/knu_right_trigger_hl.png");
-            palm-source: @image-url("icons/knu_right_palm_hl.png");
-            a-source: @image-url("icons/knu_right_a_hl.png");
-            b-source: @image-url("icons/knu_right_b_hl.png");
-            trackpad-source: @image-url("icons/knu_right_trackpad_hl.png");
-            thumbstick-source: @image-url("icons/knu_right_thumbstick_hl.png");
-            system-source: @image-url("icons/knu_right_system_hl.png");
-            part: root.right-part;
-            horizontal-stretch: 1;
-            height: 100%;
-        }
-    }
-    // Clearing layer, absolutely positioned so it does not fight the layout for
-    // geometry. A row only reports hover while the pointer is over it, so moving onto
-    // the model would otherwise leave the last row's part lit.
-    TouchArea {
-        x: 0; y: 0;
-        width: 100%;
-        height: 100%;
-        pointer-event(pe) => {
-            // Hand -1 means "no hand is hovering", which clears both models.
-            if pe.kind == PointerEventKind.move { root.highlight(-1, 0); }
-        }
-    }
-}
-
-// Component matrix: what each mode actually publishes. This is the part of Full Finger
-// Tracking that Controller and Hybrid have nothing to say about, and it is the reason
-// the mode cannot be changed without rebuilding the hands.
-component SkeletalPanel inherits Card {
-    title: "Skeletal Output";
-    hint: "A skeleton's tracking level is fixed when its component is created, so this table is decided by the mode rather than switched at runtime.";
-    VerticalLayout {
-        spacing: 8px;
-        for r[m] in 3 : Rectangle {
-            height: 46px;
-            background: Theme.bg;
-            border-width: 1px;
-            border-color: BridgeState.input-mode == m ? Theme.accent : Theme.border;
-            border-radius: 9px;
-            HorizontalLayout {
-                padding: 10px;
-                spacing: 8px;
-                cross-axis-alignment: center;
-                Text {
-                    text: m == 0 ? "Controller" : m == 1 ? "Hybrid" : "Full Finger";
-                    color: Theme.text-hi;
-                    font-size: 12px;
-                    font-weight: 600;
-                    width: 110px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: m == 0 ? "no curl, no skeleton" : m == 1 ? "curl scalars, no skeleton" : "curl scalars + 31-bone skeleton";
-                    color: BridgeState.input-mode == m ? Theme.accent : Theme.text-dim;
-                    font-size: 11px;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: BridgeState.input-mode == m ? "active" : "";
-                    color: Theme.ok;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
-            }
-        }
-        Text {
-            text: "SteamVR reads a skeleton's tracking level as Full, which is what lets apps animate a hand from it. There is no runtime knob for it: the driver rebuilds the hands on a mode change, and falls back to the next SteamVR start if SteamVR declines to re-register them.";
-            color: Theme.text-dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-    }
-}
-
-// Controls tab.
-//
-// Controller and Hybrid share one layout: both publish gesture-mapped buttons and
-// differ only in what sits alongside them, so a binding editor that behaved differently
-// between them would be lying. Full Finger Tracking gets its own layout, led by the
-// skeletal panel, because there the skeleton is the product and the buttons are the
-// override.
-// TODO(UI-REDESIGN): Replace this settings component during the dedicated UI
-// redesign phase. It is deliberately rough: flat cards, plain text badges,
-// no styling beyond the shared theme. The contract is what matters — the
-// schema drives the rows, nothing is editable before the driver state loads,
-// unsupported options are disabled with the driver's reason, and pending
-// restarts are visible.
-component SettingsRowCard inherits Rectangle {
-    in property <SettingsRowModel> setting;
-    background: Theme.surface;
-    border-width: 1px;
-    border-color: Theme.border;
-    border-radius: 10px;
-    VerticalLayout {
-        padding: 12px;
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: root.setting.label;
-                color: Theme.text-hi;
-                font-size: 13px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            Text {
-                text: root.setting.id;
-                color: Theme.text-dim;
-                font-size: 10px;
-                vertical-alignment: center;
-            }
-            if root.setting.pending : Rectangle {
-                height: 20px;
-                border-radius: 10px;
-                background: Theme.warn;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    Text {
-                        text: "pending";
-                        color: #202020;
-                        font-size: 10px;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-            if root.setting.restart-note != "" : Rectangle {
-                height: 20px;
-                border-radius: 10px;
-                background: Theme.surface3;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    Text {
-                        text: root.setting.restart-note;
-                        color: Theme.text-mid;
-                        font-size: 10px;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-            if root.setting.read-only : Rectangle {
-                height: 20px;
-                border-radius: 10px;
-                background: Theme.surface3;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    Text {
-                        text: "read-only";
-                        color: Theme.text-mid;
-                        font-size: 10px;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            Text {
-                text: root.setting.apply-mode;
-                color: Theme.text-dim;
-                font-size: 10px;
-                vertical-alignment: center;
-            }
-        }
-        if root.setting.description != "" : Text {
-            text: root.setting.description;
-            color: Theme.text-dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-        if root.setting.depends-note != "" : Text {
-            text: root.setting.depends-note;
-            color: Theme.warn;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            // Bool: two-state pill pair.
-            if root.setting.kind == "bool" : HorizontalLayout {
-                spacing: 8px;
-                PrimaryButton {
-                    text: "On";
-                    enabled: root.setting.editable;
-                    clicked => { BridgeState.settings-edit(root.setting.id, "on"); }
-                }
-                SecondaryButton {
-                    text: "Off";
-                    enabled: root.setting.editable;
-                    clicked => { BridgeState.settings-edit(root.setting.id, "off"); }
-                }
-            }
-            // Enum: one pill per driver-offered option; unsupported ones are
-            // disabled and carry the driver's reason in their text.
-            if root.setting.kind == "enum" : HorizontalLayout {
-                spacing: 8px;
-                for opt in root.setting.options : SecondaryButton {
-                    text: opt.value + (opt.supported ? "" : " ✗");
-                    enabled: root.setting.editable && opt.supported;
-                    clicked => { BridgeState.settings-edit(root.setting.id, opt.value); }
-                }
-            }
-            // Int/float: free text + Set. The driver validates ranges.
-            if root.setting.kind != "bool" && root.setting.kind != "enum" : HorizontalLayout {
-                spacing: 8px;
-                LineEdit {
-                    enabled: root.setting.editable;
-                    text: root.setting.value;
-                    placeholder-text: root.setting.min == "" ? "" : root.setting.min + " .. " + root.setting.max;
-                    edited(t) => { staged-value = t; }
-                    width: 160px;
-                }
-                property <string> staged-value: root.setting.value;
-                PrimaryButton {
-                    text: "Set";
-                    enabled: root.setting.editable;
-                    clicked => { BridgeState.settings-edit(root.setting.id, parent.staged-value); }
-                }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            VerticalLayout {
-                spacing: 2px;
-                Text {
-                    text: "now: " + root.setting.effective;
-                    color: Theme.text-mid;
-                    font-size: 11px;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                }
-                if root.setting.pending : Text {
-                    text: "requested: " + root.setting.value;
-                    color: Theme.warn;
-                    font-size: 11px;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                }
-            }
-        }
-        if root.setting.kind == "enum" && root.setting.options-note != "" : Text {
-            text: root.setting.options-note;
-            color: Theme.text-dim;
-            font-size: 10px;
-            wrap: word-wrap;
-        }
-    }
-}
-component SettingsPage inherits VerticalLayout {
-    spacing: 12px;
-    padding: 20px;
-    // Connection banner: the state machine verbatim plus stale/error/restart.
-    Rectangle {
-        height: 64px;
-        border-radius: 10px;
-        background: BridgeState.settings-status == "ready" ? Theme.surface : Theme.warn;
-        VerticalLayout {
-            padding: 10px;
-            spacing: 2px;
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: "driver settings: " + BridgeState.settings-status
-                        + (BridgeState.settings-driver-version == "" ? "" : " · driver v" + BridgeState.settings-driver-version);
-                    color: BridgeState.settings-status == "ready" ? Theme.text-hi : #202020;
-                    font-size: 13px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                if BridgeState.settings-stale : Text {
-                    text: "STALE — values below are the last known ones";
-                    color: #7A2020;
-                    font-size: 12px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                Text {
-                    text: BridgeState.settings-last-note;
-                    color: BridgeState.settings-status == "ready" ? Theme.text-mid : #202020;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
-            }
-            Text {
-                text: BridgeState.settings-status == "ready" ? "" : (BridgeState.settings-error == "" ? "waiting for the driver control server (tcp 42075)" : BridgeState.settings-error);
-                color: BridgeState.settings-status == "ready" ? Theme.text-dim : #402020;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
-        }
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        Text {
-            text: "presets (driver-owned):";
-            color: Theme.text-dim;
-            font-size: 11px;
-            vertical-alignment: center;
-        }
-        SecondaryButton { text: "Potato"; width: 90px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-preset("potato"); } }
-        SecondaryButton { text: "Balanced"; width: 90px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-preset("balanced"); } }
-        SecondaryButton { text: "Quality"; width: 90px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-preset("quality"); } }
-        Rectangle { width: 12px; }
-        SecondaryButton { text: "Reset to defaults"; width: 150px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-reset(); } }
-        SecondaryButton { text: "Export profile"; width: 130px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-export-profile(); } }
-        SecondaryButton { text: "Import profile"; width: 130px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-import-profile(); } }
-    }
-    if BridgeState.settings-recovered : Text {
-        text: "The driver recovered its persisted settings from a corrupt file; values below are the recovered ones.";
-        color: Theme.warn;
-        font-size: 12px;
-        wrap: word-wrap;
-    }
-    if BridgeState.settings-restart-level != "" : Text {
-        text: "Restart required (" + BridgeState.settings-restart-level + ") for pending changes to take effect.";
-        color: Theme.warn;
-        font-size: 12px;
-        wrap: word-wrap;
-    }
-    for r in BridgeState.settings-rows : SettingsRowCard {
-        setting: r;
-    }
-    Rectangle { height: 8px; }
-}
-component ControlsPage inherits VerticalLayout {
-    in-out property <int> hover-part: 0;
-    in-out property <int> hover-hand: 0;
-    spacing: 16px;
-    Card {
-        title: "Input Mode";
-        hint: "What the driver hands SteamVR. The mode fixes the hand's input components when they are created, so switching rebuilds the hands; the driver also stores the choice and reuses it on the next SteamVR start.";
-        HorizontalLayout {
-            spacing: 10px;
-            Pill {
-                text: "Controller";
-                active: BridgeState.input-mode == 0;
-                horizontal-stretch: 1;
-                clicked => { BridgeState.input-mode = 0; }
-            }
-            Pill {
-                text: "Hybrid";
-                active: BridgeState.input-mode == 1;
-                horizontal-stretch: 1;
-                clicked => { BridgeState.input-mode = 1; }
-            }
-            Pill {
-                text: "Full Finger Tracking";
-                active: BridgeState.input-mode == 2;
-                horizontal-stretch: 1;
-                clicked => { BridgeState.input-mode = 2; }
-            }
-        }
-        Text {
-            text: BridgeState.input-mode == 0 ? "Buttons only. No finger curl scalars and no skeleton, so games asking for hand tracking get nothing." : BridgeState.input-mode == 1 ? "Finger curl on the knuckles finger paths, skeleton suppressed. Good default for games that read curl but not skeletons." : "Finger curl plus the full 31-bone skeleton. Apps that animate hands themselves pick this up.";
-            color: Theme.text-dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-    }
-
-    if BridgeState.input-mode == 2 : SkeletalPanel {}
-
-if BridgeState.input-mode == 2 : Card {
-        title: "Gesture Overrides";
-        hint: "Most apps draw their own hands from the skeleton and derive their own gestures, so an extra press from the driver can read as a double click. Trigger and grip are bound by default; A, B and the sticks are deliberately left unbound for that reason.";
-        // No controller artwork here on purpose: with the skeleton live, the hand is what
-        // the user is looking at, and the per-button rows belong to the Controller and
-        // Hybrid views below. Mirror mode stays, since it applies to every mode.
-        Toggle {
-            label: "Mirror Mode - copy left onto right";
-            checked: BridgeState.gesture-mirror;
-            changed(b) => { BridgeState.gesture-mirror = b; BridgeState.mirror-gestures(b); }
-        }
-        SecondaryButton {
-            text: "Reset to glove defaults";
-            clicked => { BridgeState.reset-gestures(); }
-        }
-    }
-
-    if BridgeState.input-mode != 2 : Card {
-        title: "Binding Sources";
-        hint: "One row per input the driver creates, laid out like SteamVR's own binding editor. Hover a row to light the part on the controller; click it to edit the gesture.";
-        HorizontalLayout {
-            // Air between the row panel and the controllers is wider than the air between
-            // the two controllers, the way the editor this is modelled on lays it out.
-            spacing: 26px;
-            cross-axis-alignment: start;
-            VerticalLayout {
-                spacing: 10px;
-                horizontal-stretch: 1;
-                HandColumn { hand: 0; heading: "Left Hand Controller"; highlight(h, p) => { root.hover-hand = h; root.hover-part = p; } }
-                Toggle {
-                    label: "Mirror Mode - copy left onto right";
-                    checked: BridgeState.gesture-mirror;
-                    changed(b) => { BridgeState.gesture-mirror = b; BridgeState.mirror-gestures(b); }
-                }
-            }
-            Rectangle {
-                horizontal-stretch: 0;
-                preferred-width: 500px;
-                preferred-height: 620px;
-                ControllerPair {
-                    x: 0; y: 0;
-                    width: 100%;
-                    height: 100%;
-                    left-part: root.hover-hand == 0 ? root.hover-part : 0;
-                    right-part: root.hover-hand == 1 ? root.hover-part : 0;
-                    highlight(h, p) => { root.hover-hand = h; root.hover-part = p; }
-                }
-            }
-            VerticalLayout {
-                spacing: 10px;
-                horizontal-stretch: 1;
-                HandColumn { hand: 1; heading: "Right Hand Controller"; highlight(h, p) => { root.hover-hand = h; root.hover-part = p; } }
-                SecondaryButton {
-                    text: "Reset to glove defaults";
-                    clicked => { BridgeState.reset-gestures(); }
-                }
-            }
-        }
-    }
-
-
-    PrimaryButton {
-        text: BridgeState.controls-applied ? "Apply to Driver" : "Apply to Driver (not sent yet)";
-        horizontal-stretch: 1;
-        clicked => { BridgeState.apply-controls(); }
-    }
-}
-// Card's own.
-// First-run wizard: stepped driver/phone/SteamVR checklist ending in
-// wizard-done. Shown when setup.done is missing; reopen-wizard brings it back.
-export component WizardWindow inherits Window {
-    title: "Cardboard++ setup";
-    preferred-width: 560px;
-    preferred-height: 600px;
-    min-width: 480px;
-    min-height: 540px;
-    background: Theme.surface;
-    VerticalLayout {
-        padding: 28px;
-        spacing: 14px;
-                    HorizontalLayout {
-                        spacing: 12px;
-                        cross-axis-alignment: center;
-                        Image {
-                            source: @image-url("icons/logo.png");
-                            width: 36px;
-                            height: 36px;
-                        }
-                        VerticalLayout {
-                            spacing: 2px;
-                            horizontal-stretch: 1;
-                            Text {
-                                text: "Cardboard++ setup";
-                                color: Theme.text-hi;
-                                font-size: 17px;
-                                font-weight: 700;
-                            }
-                            Text {
-                                text: "Step " + (BridgeState.wizard-step + 1) + " of 4 · skip anytime";
-                                color: Theme.text-dim;
-                                font-size: 11px;
-                            }
-                        }
-                        SecondaryButton {
-                            text: "Skip";
-                            width: 72px;
-                            clicked => {
-                                BridgeState.wizard-done();
-                            }
-                        }
-                    }
-                    Rectangle {
-                        min-height: 262px;
-                    if BridgeState.wizard-step == 0 : VerticalLayout {
-                        alignment: start;
-                        spacing: 10px;
-                        Text {
-                            text: "Get started";
-                            color: Theme.text-hi;
-                            font-size: 15px;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: "Cardboard++ turns a cheap Cardboard headset and an Android phone into a full SteamVR system — video and hand tracking together. You need a gaming PC with SteamVR, a Cardboard viewer, and an Android phone on the same Wi-Fi.";
-                            color: Theme.text-mid;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    if BridgeState.wizard-step == 1 : VerticalLayout {
-                        alignment: start;
-                        spacing: 10px;
-                        Text {
-                            text: "Install the SteamVR driver";
-                            color: Theme.text-hi;
-                            font-size: 15px;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: BridgeState.driver-present ? "Driver detected inside SteamVR. You can re-install to update, then open SteamVR so it loads." : "One click copies the driver into SteamVR. Then open SteamVR so it loads, and allow the Cardboard++ addon under Settings → Startup/Shutdown → Add-ons.";
-                            color: Theme.text-mid;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
-                        PrimaryButton {
-                            text: BridgeState.install-busy ? "Installing…" : (BridgeState.driver-present ? "Re-install driver" : "Install driver");
-                            enabled: !BridgeState.install-busy;
-                            clicked => {
-                                BridgeState.install-driver();
-                            }
-                        }
-                        if BridgeState.install-note != "" : Text {
-                            text: BridgeState.install-note;
-                            color: Theme.text-mid;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                        if BridgeState.install-busy || BridgeState.install-progress > 0.0 : ProgressBar {
-                            progress: BridgeState.install-progress;
-                        }
-                        if BridgeState.steamvr-running : Rectangle {
-                            border-width: 1px;
-                            border-color: Theme.warn;
-                            border-radius: 10px;
-                            background: #FFD60A1F;
-                            VerticalLayout {
-                                padding: 10px;
-                                spacing: 8px;
-                                Text {
-                                    text: "SteamVR is still open — close it first (status window → menu → Quit SteamVR), then click the button again.";
-                                    color: Theme.warn;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
-                                }
-                                SecondaryButton {
-                                    text: "Dismiss";
-                                    clicked => {
-                                        BridgeState.dismiss-steamvr-running();
-                                    }
-                                }
-                            }
-                        }
-                        SecondaryButton {
-                            text: "Open SteamVR";
-                            clicked => {
-                                BridgeState.open-steamvr();
-                            }
-                        }
-                        if BridgeState.steamvr-note != "" : Text {
-                            text: BridgeState.steamvr-note;
-                            color: Theme.text-mid;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    if BridgeState.wizard-step == 2 : VerticalLayout {
-                        alignment: start;
-                        spacing: 10px;
-                        Text {
-                            text: "Get the phone app";
-                            color: Theme.text-hi;
-                            font-size: 15px;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                        }
-                        HorizontalLayout {
-                            spacing: 14px;
-                            Image {
-                                source: @image-url("icons/qr-releases.png");
-                                width: 150px;
-                                height: 150px;
-                            }
-                            VerticalLayout {
-                                spacing: 8px;
-                                horizontal-stretch: 1;
-                                Text {
-                                    text: "1 · Scan the code — it opens the GitHub releases page. Download the APK from there.";
-                                    color: Theme.text-mid;
-                                    font-size: 13px;
-                                    wrap: word-wrap;
-                                }
-                                Text {
-                                    text: "2 · Android blocks installs at first: when asked, allow “Install unknown apps” for your browser, then open the APK to install it.";
-                                    color: Theme.text-mid;
-                                    font-size: 13px;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-                    }
-                    if BridgeState.wizard-step == 3 : VerticalLayout {
-                        alignment: start;
-                        spacing: 10px;
-                        Text {
-                            text: "Connect your phone";
-                            color: Theme.text-hi;
-                            font-size: 15px;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: "Open the Cardboard++ app on your phone now (same Wi-Fi as this PC). The hub opens by itself once the phone connects.";
-                            color: Theme.text-mid;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: BridgeState.phone-connected ? "Phone connected: " + BridgeState.phone-ip + " — opening hub…" : "Waiting for phone…";
-                            color: BridgeState.phone-connected ? Theme.ok : Theme.text-dim;
-                            font-size: 13px;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                        }
-                    }
-                    }
-                    Rectangle {
-                        vertical-stretch: 1;
-                    }
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 6px;
-                        for i in [0, 1, 2, 3] : Rectangle {
-                            width: i == BridgeState.wizard-step ? 22px : 8px;
-                            height: 8px;
-                            border-radius: 4px;
-                            background: i == BridgeState.wizard-step ? Theme.accent : Theme.surface3;
-                            animate width {
-                                duration: 150ms;
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        SecondaryButton {
-                            text: "Back";
-                            enabled: BridgeState.wizard-step > 0;
-                            horizontal-stretch: 1;
-                            clicked => {
-                                if BridgeState.wizard-step > 0 {
-                                    BridgeState.wizard-step -= 1;
-                                }
-                            }
-                        }
-                        PrimaryButton {
-                            text: BridgeState.wizard-step < 3 ? "Next" : "Open hub";
-                            horizontal-stretch: 1;
-                            clicked => {
-                                if BridgeState.wizard-step < 3 {
-                                    BridgeState.wizard-step += 1;
-                                } else {
-                                    BridgeState.wizard-done();
-                                }
-                            }
-                        }
-                    }
-    }
-}
-// Hub root: TopBar, Sidebar + tab pages, BottomBar. Fast/slow pollers in
-// main.rs keep every bound property fresh; see BridgeState above.
+// Primary Cardboard++ desktop window.
 export component MainWindow inherits Window {
-    title: "Cardboard++";
-    preferred-width: 1160px;
-    preferred-height: 720px;
-    min-width: 940px;
-    min-height: 560px;
+    title: I18n.app-name;
+    icon: @image-url("icons/logo.png");
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    min-width: 900px;
+    min-height: 600px;
     background: Theme.bg;
+
     VerticalLayout {
         TopBar {}
+
         HorizontalLayout {
-            horizontal-stretch: 1;
             vertical-stretch: 1;
-            Sidebar {}
+            NavRail {}
+
             Rectangle {
                 horizontal-stretch: 1;
-                vertical-stretch: 1;
                 background: Theme.bg;
+                clip: true;
+
                 if BridgeState.current-tab == 0 : StreamPage {
-                    x: 0; y: 0;
-                    width: parent.width;
-                    height: parent.height;
+                    width: 100%;
+                    height: 100%;
                 }
                 if BridgeState.current-tab == 1 : HandPage {
-                    x: 0; y: 0;
-                    width: parent.width;
-                    height: parent.height;
+                    width: 100%;
+                    height: 100%;
                 }
-                if BridgeState.current-tab == 2 : ScrollView {
-                    x: 0; y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    horizontal-scrollbar-policy: always-off;
-                    s2 := ControlsPage {}
-                    viewport-height: s2.preferred-height;
+                if BridgeState.current-tab == 2 : ControlsPage {
+                    width: 100%;
+                    height: 100%;
                 }
-                if BridgeState.current-tab == 3 : ScrollView {
-                    x: 0; y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    horizontal-scrollbar-policy: always-off;
-                    s3 := GeneralPage {}
-                    viewport-height: s3.preferred-height;
-                }
-                if BridgeState.current-tab == 4 : ScrollView {
-                    x: 0; y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    horizontal-scrollbar-policy: always-off;
-                    s4 := SettingsPage {}
-                    viewport-height: s4.preferred-height;
-                }
-
-                // Gesture editor as a submenu beside the row that opened it, rather than a
-                // modal across the page. The binding columns are taller than the window, so
-                // a centred popup sits far from the row it edits and hides the rest of the
-                // column under a scrim. Anchoring it to the row keeps that row next to it
-                // while it is edited, which is what a submenu is for. The catcher is
-                // transparent: clicking outside still dismisses it, the way a submenu does,
-                // but nothing else is dimmed or blocked.
-                if BridgeState.editor-open && BridgeState.current-tab == 2 : Rectangle {
-                    x: 0; y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        clicked => { BridgeState.editor-open = false; }
-                    }
-                    editor := GestureEditor {
-                        width: 430px;
-                        height: self.preferred-height;
-                        hand: BridgeState.sel-hand;
-                        name: BridgeState.target-name(BridgeState.sel-target);
-                        bound: BridgeState.row-bound(BridgeState.sel-hand, BridgeState.sel-target);
-                        // Anchor is window-relative; the page starts at x=216 (sidebar) + y≈40 (topbar).
-                        // Convert to page-relative: anchor - (216, 40).
-                        // Left hand (0): open to the RIGHT of the row (towards center).
-                        // Right hand (1): open to the LEFT of the row (towards center).
-                        x: Math.max(8px, Math.min(parent.width - self.width - 8px,
-                            (BridgeState.sel-hand == 0 ?
-                                BridgeState.editor-anchor-x - 216px + BridgeState.editor-anchor-w + 8px :
-                                BridgeState.editor-anchor-x - 216px - self.width - 8px)));
-                        y: Math.max(8px, Math.min(parent.height - self.height - 8px,
-                            BridgeState.editor-anchor-y - 40px - 8px));
-                    }
+                if BridgeState.current-tab >= 3 : GeneralPage {
+                    width: 100%;
+                    height: 100%;
                 }
             }
         }
-        BottomBar {}
+    }
+
+    // Gesture Editor overlay + backdrop dismissal when open on Controls tab
+    if BridgeState.current-tab == 2 && BridgeState.editor-open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim;
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { BridgeState.editor-open = false; }
+        }
+
+        editor := GestureEditor {
+            x: Math.clamp(BridgeState.editor-anchor-x, 24px, root.width - self.width - 24px);
+            y: Math.clamp(BridgeState.editor-anchor-y + 6px, 56px, root.height - self.height - 20px);
+        }
     }
 }
