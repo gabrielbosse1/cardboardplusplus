@@ -539,7 +539,7 @@ pub struct AppCore {
 impl Drop for AppCore {
     fn drop(&mut self) {
         if let Ok(mut slot) = self.mediapipe_proc.lock() {
-            if let Some(child) = slot.take() {
+            if let Some(mut child) = slot.take() {
                 let _ = child.kill();
                 let _ = child.wait();
             }
