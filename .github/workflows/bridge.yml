@@ -40,6 +40,10 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    - name: Install Slint system deps
+      # Slint's fontconfig backend needs pkg-config + fontconfig headers.
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev
+
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
 
