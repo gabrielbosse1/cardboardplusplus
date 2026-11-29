@@ -119,62 +119,29 @@ jobs:
 
 
     - name: Driver unit tests
-      shell: pwsh
+      shell: cmd
       run: |
-        # cl is not on PATH in a bare pwsh shell; enter the VS dev environment first,
-        # same as scripts/compile-driver.ps1 does locally.
-        function Run-Checked([string]$what, [string]$cmdline) {
-          # GitHub's pwsh wrapper sets ErrorActionPreference=stop, which turns
-          # any redirected stderr line into a terminating error before the
-          # exit-code check runs. Continue locally, restore after.
-          $ErrorActionPreference = 'Continue'
-          $out = cmd /c $cmdline 2>&1
-          $ErrorActionPreference = 'Stop'
-          $LASTEXITCODE = $global:LASTEXITCODE
-          $out | ForEach-Object { "$_" } | Select-Object -Last 30 | ForEach-Object { Write-Host $_ }
-          if ($LASTEXITCODE -ne 0) {
-            $out | ForEach-Object { "$_" } | Select-Object -Last 40 | ForEach-Object { Write-Host "::error::$($_.Substring(0, [Math]::Min(200, $_.Length)))" }
-            throw "$what failed (exit $LASTEXITCODE)"
-          }
-        }
-
-        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-        $vsRoot = & $vswhere -latest -property installationPath
-        $devCmd = Join-Path $vsRoot "Common7\Tools\VsDevCmd.bat"
-        Run-Checked "driver tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++14 /I driver_cardboardplusplus\include /Fe:driver_tests.exe /Fo:driver_tests_ driver_cardboardplusplus\tests\test_wire_protocol.cpp"
-        if ($LASTEXITCODE -ne 0) { throw "driver test compile failed (cl exit $LASTEXITCODE)" }
-        .\driver_tests.exe
-        if ($LASTEXITCODE -ne 0) { throw "driver tests failed" }
-        Run-Checked "eye format tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++14 /I driver_cardboardplusplus\include /Fe:eye_format_tests.exe /Fo:eye_format_tests_ driver_cardboardplusplus\tests\test_eye_format.cpp"
-        if ($LASTEXITCODE -ne 0) { throw "eye format test compile failed (cl exit $LASTEXITCODE)" }
-        .\eye_format_tests.exe
-        if ($LASTEXITCODE -ne 0) { throw "eye format tests failed" }
-        # Pure encoder unit tests (H.264 helper matrix + settings validation):
-        # no FFmpeg/Vulkan needed; the lavapipe-linked phases run on Linux CI.
-        Run-Checked "encoder unit tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:encoder_unit_tests.exe /Fo:encoder_unit_tests_ driver_cardboardplusplus\tests\encoder_unit_test.cpp"
-        if ($LASTEXITCODE -ne 0) { throw "encoder unit test compile failed (cl exit $LASTEXITCODE)" }
-        .\encoder_unit_tests.exe
-        if ($LASTEXITCODE -ne 0) { throw "encoder unit tests failed" }
-        # Compose fence-wait policy: a transient timeout must drop one frame,
-        # not disable the pipeline for the rest of the session.
-        Run-Checked "fence wait policy tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:fence_wait_policy_tests.exe /Fo:fence_wait_policy_tests_ driver_cardboardplusplus\tests\fence_wait_policy_test.cpp"
-        if ($LASTEXITCODE -ne 0) { throw "fence wait policy test compile failed (cl exit $LASTEXITCODE)" }
-        .\fence_wait_policy_tests.exe
-        if ($LASTEXITCODE -ne 0) { throw "fence wait policy tests failed" }
-        Run-Checked "bounds normalize tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:bounds_normalize_tests.exe /Fo:bounds_normalize_tests_ driver_cardboardplusplus\tests\bounds_normalize_test.cpp"
-        if ($LASTEXITCODE -ne 0) { throw "bounds normalize test compile failed (cl exit $LASTEXITCODE)" }
-        .\bounds_normalize_tests.exe
-        if ($LASTEXITCODE -ne 0) { throw "bounds normalize tests failed" }
-        # M5.3 Windows parity for the settings plane: JSON store, settings
-        # store, and protocol v2 control server over real loopback sockets.
-        # The control server links Winsock; Platform.h selects it on _WIN32.
-        Run-Checked "json tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:json_tests.exe driver_cardboardplusplus\tests\json_test.cpp driver_cardboardplusplus\src\Json.cpp /link /MACHINE:X64"
-        Run-Checked "json tests run" ".\json_tests.exe"
-        Run-Checked "driver settings tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:driver_settings_tests.exe driver_cardboardplusplus\tests\driver_settings_test.cpp driver_cardboardplusplus\src\DriverSettings.cpp driver_cardboardplusplus\src\Json.cpp /link /MACHINE:X64"
-        Run-Checked "driver settings tests run" ".\driver_settings_tests.exe"
-        Run-Checked "control protocol tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:control_protocol_tests.exe driver_cardboardplusplus\tests\control_protocol_test.cpp driver_cardboardplusplus\src\ControlServer.cpp driver_cardboardplusplus\src\DriverSettings.cpp driver_cardboardplusplus\src\Json.cpp ws2_32.lib /link /MACHINE:X64"
-        Run-Checked "control protocol tests run" ".\control_protocol_tests.exe"
-        # Pin the production call sites: the pure helpers can pass even when a
-        # later edit deletes their use in VulkanCompose/EncodingThread.
-        ./scripts/check-driver-wiring.ps1
-        if ($LASTEXITCODE -ne 0) { throw "driver wiring check failed" }
+        for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VSPATH=%%i
+        call "%VSPATH%\Common7\Tools\VsDevCmd.bat" -arch=x64 >nul
+        cl /nologo /EHsc /std:c++14 /I driver_cardboardplusplus\include /Fe:driver_tests.exe /Fo:driver_tests_ driver_cardboardplusplus\tests\test_wire_protocol.cpp > out.txt 2>&1 || (type out.txt & for /f "usebackq delims=" %%L in (`findstr /i "error" out.txt`) do @echo ::error::%%L & exit /b 1)
+        .\driver_tests.exe > out.txt 2>&1 || (type out.txt & echo ::error::driver tests failed & exit /b 1)
+        cl /nologo /EHsc /std:c++14 /I driver_cardboardplusplus\include /Fe:eye_format_tests.exe /Fo:eye_format_tests_ driver_cardboardplusplus\tests\test_eye_format.cpp > out.txt 2>&1 || (type out.txt & for /f "usebackq delims=" %%L in (`findstr /i "error" out.txt`) do @echo ::error::%%L & exit /b 1)
+        .\eye_format_tests.exe > out.txt 2>&1 || (type out.txt & echo ::error::eye format tests failed & exit /b 1)
+        cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:encoder_unit_tests.exe /Fo:encoder_unit_tests_ driver_cardboardplusplus\tests\encoder_unit_test.cpp > out.txt 2>&1 || (type out.txt & for /f "usebackq delims=" %%L in (`findstr /i "error" out.txt`) do @echo ::error::%%L & exit /b 1)
+        .\encoder_unit_tests.exe > out.txt 2>&1 || (type out.txt & echo ::error::encoder unit tests failed & exit /b 1)
+        cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:fence_wait_policy_tests.exe /Fo:fence_wait_policy_tests_ driver_cardboardplusplus\tests\fence_wait_policy_test.cpp > out.txt 2>&1 || (type out.txt & for /f "usebackq delims=" %%L in (`findstr /i "error" out.txt`) do @echo ::error::%%L & exit /b 1)
+        .\fence_wait_policy_tests.exe > out.txt 2>&1 || (type out.txt & echo ::error::fence wait policy tests failed & exit /b 1)
+        cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:bounds_normalize_tests.exe /Fo:bounds_normalize_tests_ driver_cardboardplusplus\tests\bounds_normalize_test.cpp > out.txt 2>&1 || (type out.txt & for /f "usebackq delims=" %%L in (`findstr /i "error" out.txt`) do @echo ::error::%%L & exit /b 1)
+        .\bounds_normalize_tests.exe > out.txt 2>&1 || (type out.txt & echo ::error::bounds normalize tests failed & exit /b 1)
+        rem M5.3 Windows parity for the settings plane: JSON store, settings
+        rem store, and protocol v2 control server over real loopback sockets.
+        cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:json_tests.exe driver_cardboardplusplus\tests\json_test.cpp driver_cardboardplusplus\src\Json.cpp /link /MACHINE:X64 > out.txt 2>&1 || (type out.txt & for /f "usebackq delims=" %%L in (`findstr /i "error" out.txt`) do @echo ::error::%%L & exit /b 1)
+        .\json_tests.exe > out.txt 2>&1 || (type out.txt & echo ::error::json tests failed & exit /b 1)
+        cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:driver_settings_tests.exe driver_cardboardplusplus\tests\driver_settings_test.cpp driver_cardboardplusplus\src\DriverSettings.cpp driver_cardboardplusplus\src\Json.cpp /link /MACHINE:X64 > out.txt 2>&1 || (type out.txt & for /f "usebackq delims=" %%L in (`findstr /i "error" out.txt`) do @echo ::error::%%L & exit /b 1)
+        .\driver_settings_tests.exe > out.txt 2>&1 || (type out.txt & echo ::error::driver settings tests failed & exit /b 1)
+        cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:control_protocol_tests.exe driver_cardboardplusplus\tests\control_protocol_test.cpp driver_cardboardplusplus\src\ControlServer.cpp driver_cardboardplusplus\src\DriverSettings.cpp driver_cardboardplusplus\src\Json.cpp ws2_32.lib /link /MACHINE:X64 > out.txt 2>&1 || (type out.txt & for /f "usebackq delims=" %%L in (`findstr /i "error" out.txt`) do @echo ::error::%%L & exit /b 1)
+        .\control_protocol_tests.exe > out.txt 2>&1 || (type out.txt & echo ::error::control protocol tests failed & exit /b 1)
+        rem Pin the production call sites: the pure helpers can pass even when a
+        rem later edit deletes their use in VulkanCompose/EncodingThread.
+        powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check-driver-wiring.ps1
+        if errorlevel 1 exit /b 1
