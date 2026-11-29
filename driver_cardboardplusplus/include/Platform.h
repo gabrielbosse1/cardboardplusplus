@@ -55,6 +55,23 @@ static const PlatformSocket kInvalidSocket = INVALID_SOCKET;
 using PlatformModule = HMODULE;
 
 // Winsock needs an explicit startup/teardown; POSIX sockets do not.
+struct PlatformPollFd {
+    PlatformSocket fd;
+    short events;
+    short revents;
+};
+inline int PlatformPollRead(PlatformPollFd* pfd, int timeout_ms) {
+    WSAPOLLFD p{pfd->fd, POLLRDNORM, 0};
+    int r = WSAPoll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+}
+inline int PlatformPollWrite(PlatformPollFd* pfd, int timeout_ms) {
+    WSAPOLLFD p{pfd->fd, POLLWRNORM, 0};
+    int r = WSAPoll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+}
 inline bool PlatformStartupNetworking() {
     WSADATA wsaData;
     return WSAStartup(MAKEWORD(2, 2), &wsaData) == 0;
