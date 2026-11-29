@@ -1,0 +1,70 @@
+import { BridgeState } from "state.slint";
+
+// Centralized semantic design tokens for Black ("black") and White ("white") themes.
+// Both palettes are independently composed for WCAG AA contrast and optical clarity.
+export global Theme {
+    out property <bool> is-light: BridgeState.theme-name == "white";
+
+    // Surfaces & shell layers
+    out property <color> bg: root.is-light ? #F5F6F8 : #0B0C0E;
+    out property <color> rail-bg: root.is-light ? #EBEEF3 : #101216;
+    out property <color> surface: root.is-light ? #FFFFFF : #15181E;
+    out property <color> surface-subtle: root.is-light ? #EEF1F6 : #111419;
+    out property <color> popover-bg: root.is-light ? #FFFFFF : #181C24;
+    out property <color> scrim: root.is-light ? #0F141E40 : #00000078;
+
+    // Interactive control fills
+    out property <color> control-bg: root.is-light ? #FFFFFF : #1B1F27;
+    out property <color> control-hover: root.is-light ? #E6EAF2 : #242A35;
+    out property <color> control-active: root.is-light ? #DAE0EC : #2E3543;
+    out property <color> control-disabled: root.is-light ? #ECEFF4 : #13161C;
+
+    // Optical video / camera viewport well (stays dark like a physical viewfinder)
+    out property <color> viewport-bg: root.is-light ? #0E1116 : #07080A;
+    out property <color> viewport-surface: #1A1E26;
+    out property <color> viewport-border: root.is-light ? #C6CCD8 : #262B36;
+    out property <color> viewport-text: #E8ECF4;
+    out property <color> viewport-text-dim: #949EB0;
+
+    // Controller diagram well (preserves contrast for slate wireframe renders in both themes)
+    out property <color> diagram-bg: root.is-light ? #181C24 : #0E1015;
+
+    // Borders & focus
+    out property <color> border: root.is-light ? #DCE0E8 : #232832;
+    out property <color> border-strong: root.is-light ? #BEC5D2 : #343B49;
+    out property <color> focus-ring: root.is-light ? #005FCC : #3B9EFF;
+
+    // Typography hierarchy (all body/secondary pairs >= 4.5:1 WCAG AA)
+    out property <color> text-primary: root.is-light ? #111318 : #F2F4F8;
+    out property <color> text-secondary: root.is-light ? #454D5E : #9DA5B4;
+    out property <color> text-muted: root.is-light ? #646D80 : #747D8E;
+    out property <color> text-disabled: root.is-light ? #8A93A4 : #565E6E;
+
+    // Brand optical blue accent & selection
+    out property <color> accent: root.is-light ? #0062D6 : #0A84FF;
+    out property <color> accent-hover: root.is-light ? #0052B5 : #2994FF;
+    out property <color> accent-active: root.is-light ? #004499 : #006EE6;
+    out property <color> accent-subtle: root.is-light ? #0062D618 : #0A84FF26;
+    out property <color> on-accent: #FFFFFF;
+
+    // Semantic state tokens
+    out property <color> ok: root.is-light ? #15803D : #2AC769;
+    out property <color> ok-subtle: root.is-light ? #15803D18 : #2AC76922;
+    out property <color> warn: root.is-light ? #B45309 : #F5A623;
+    out property <color> warn-subtle: root.is-light ? #B4530918 : #F5A62322;
+    out property <color> err: root.is-light ? #DC2626 : #F04438;
+    out property <color> err-subtle: root.is-light ? #DC262616 : #F0443822;
+
+    // Spacing & radius scale
+    out property <length> space-xs: 4px;
+    out property <length> space-sm: 8px;
+    out property <length> space-md: 12px;
+    out property <length> space-lg: 16px;
+    out property <length> space-xl: 24px;
+    out property <length> radius-sm: 4px;
+    out property <length> radius-md: 6px;
+    out property <length> radius-lg: 8px;
+
+    // Monospace font family for telemetry, IP addresses, IMU vectors, and logs
+    out property <string> font-mono: "Consolas";
+}

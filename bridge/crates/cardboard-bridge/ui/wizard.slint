@@ -1,0 +1,331 @@
+import { BridgeState } from "state.slint";
+import { Theme } from "tokens.slint";
+import { I18n } from "i18n.slint";
+import {
+    Divider,
+    StateTag,
+    InlineBanner,
+    ActionButton,
+    SegmentedTrack,
+    SegmentOption,
+} from "widgets.slint";
+
+// First-run 4-step Setup Wizard window.
+// Shares centralized Black/White Theme tokens and EN/PT-BR localization, while
+// preserving the handmade `icons/logo.png` application emblem untouched.
+export component WizardWindow inherits Window {
+    title: I18n.wiz-window-title;
+    icon: @image-url("icons/logo.png");
+    preferred-width: 680px;
+    preferred-height: 500px;
+    min-width: 560px;
+    min-height: 440px;
+    background: Theme.bg;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 18px;
+
+        // Header: app mark + step indicator + quick language/theme switch + Skip
+        HorizontalLayout {
+            spacing: 12px;
+            Image {
+                source: @image-url("icons/logo.png");
+                width: 24px;
+                height: 24px;
+                image-fit: contain;
+                vertical-alignment: center;
+            }
+            Text {
+                text: I18n.app-name;
+                color: Theme.text-primary;
+                font-size: 14px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            StateTag {
+                text: I18n.wiz-step-of;
+                tone: "neutral";
+            }
+            Rectangle { horizontal-stretch: 1; }
+            SegmentedTrack {
+                SegmentOption {
+                    text: "EN";
+                    active: BridgeState.language != "pt-BR";
+                    min-width: 38px;
+                    clicked => { BridgeState.set-language("en"); }
+                }
+                SegmentOption {
+                    text: "PT";
+                    active: BridgeState.language == "pt-BR";
+                    min-width: 38px;
+                    clicked => { BridgeState.set-language("pt-BR"); }
+                }
+            }
+            ActionButton {
+                text: I18n.wiz-skip;
+                clicked => { BridgeState.wizard-done(); }
+            }
+        }
+
+        // Clean 4-segment progress bar
+        HorizontalLayout {
+            spacing: 6px;
+            for step-idx in [0, 1, 2, 3] : Rectangle {
+                height: 4px;
+                horizontal-stretch: 1;
+                border-radius: 2px;
+                background: step-idx <= BridgeState.wizard-step ? Theme.accent : Theme.border;
+            }
+        }
+
+        // Step content panel
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            // Step 0 — Welcome
+            if BridgeState.wizard-step == 0 : VerticalLayout {
+                padding: 28px;
+                spacing: 14px;
+                alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("icons/logo.png");
+                        width: 68px;
+                        height: 68px;
+                        image-fit: contain;
+                    }
+                }
+                Text {
+                    text: I18n.wiz-s0-title;
+                    color: Theme.text-primary;
+                    font-size: 20px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: I18n.wiz-s0-body;
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            // Step 1 — Install SteamVR Driver
+            if BridgeState.wizard-step == 1 : VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                alignment: center;
+
+                Text {
+                    text: I18n.wiz-s1-title;
+                    color: Theme.text-primary;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: I18n.wiz-s1-body;
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+
+                if BridgeState.steamvr-note != "" : Text {
+                    text: BridgeState.steamvr-note;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-family: Theme.font-mono;
+                    wrap: word-wrap;
+                }
+
+                if BridgeState.steamvr-running : InlineBanner {
+                    text: I18n.steamvr-open-warn;
+                    tone: "warn";
+                    ActionButton {
+                        text: I18n.wiz-dismiss-btn;
+                        clicked => { BridgeState.dismiss-steamvr-running(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    ActionButton {
+                        text: BridgeState.install-busy ? I18n.installing-driver-btn
+                            : (BridgeState.driver-present ? I18n.reinstall-driver-btn : I18n.wiz-install-btn);
+                        primary: !BridgeState.driver-present;
+                        enabled: !BridgeState.install-busy;
+                        clicked => { BridgeState.install-driver(); }
+                    }
+                    StateTag {
+                        text: BridgeState.driver-present ? I18n.driver-installed-state : I18n.driver-missing-state;
+                        tone: BridgeState.driver-present ? "ok" : "warn";
+                    }
+                }
+
+                if BridgeState.install-busy : Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.surface-subtle;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * BridgeState.install-progress;
+                        height: parent.height;
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+                }
+
+                if BridgeState.install-note != "" : Text {
+                    text: BridgeState.install-note;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+
+            // Step 2 — Android APK QR Code
+            if BridgeState.wizard-step == 2 : HorizontalLayout {
+                padding: 24px;
+                spacing: 24px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 12px;
+                    alignment: center;
+                    Text {
+                        text: I18n.wiz-s2-title;
+                        color: Theme.text-primary;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: I18n.wiz-s2-body;
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "github.com/gabrielbosse1/cardboardplusplus/releases";
+                        color: Theme.accent;
+                        font-size: 12px;
+                        font-family: Theme.font-mono;
+                    }
+                }
+
+                // Crisp white pad around QR code so phone cameras scan reliably in both themes
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 172px;
+                        height: 172px;
+                        border-radius: Theme.radius-lg;
+                        background: #FFFFFF;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        Image {
+                            source: @image-url("icons/qr-releases.png");
+                            width: 152px;
+                            height: 152px;
+                            x: 10px;
+                            y: 10px;
+                            image-fit: contain;
+                        }
+                    }
+                }
+            }
+
+            // Step 3 — Launch SteamVR & Connect
+            if BridgeState.wizard-step == 3 : VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                alignment: center;
+
+                Text {
+                    text: I18n.wiz-s3-title;
+                    color: Theme.text-primary;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: I18n.wiz-s3-body;
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    ActionButton {
+                        text: I18n.wiz-open-steamvr;
+                        primary: true;
+                        clicked => { BridgeState.open-steamvr(); }
+                    }
+                }
+
+                Divider {}
+
+                HorizontalLayout {
+                    spacing: 16px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            y: (parent.height - self.height) / 2;
+                            background: BridgeState.driver-connected ? Theme.ok : Theme.warn;
+                        }
+                        Text {
+                            text: I18n.top-driver + ": " + (BridgeState.driver-connected ? I18n.status-online : I18n.status-offline);
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            y: (parent.height - self.height) / 2;
+                            background: BridgeState.phone-connected ? Theme.ok : Theme.warn;
+                        }
+                        Text {
+                            text: BridgeState.phone-connected ? I18n.wiz-phone-connected : I18n.wiz-phone-waiting;
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Wizard navigation footer
+        HorizontalLayout {
+            spacing: 10px;
+            if BridgeState.wizard-step > 0 : ActionButton {
+                text: I18n.wiz-back;
+                clicked => { BridgeState.wizard-step -= 1; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if BridgeState.wizard-step < 3 : ActionButton {
+                text: I18n.wiz-next;
+                primary: true;
+                clicked => { BridgeState.wizard-step += 1; }
+            }
+            if BridgeState.wizard-step >= 3 : ActionButton {
+                text: I18n.wiz-finish;
+                primary: true;
+                clicked => { BridgeState.wizard-done(); }
+            }
+        }
+    }
+}
