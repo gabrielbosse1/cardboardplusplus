@@ -96,7 +96,7 @@ void ControlServer::Stop() {
     if (listen_sock_ != kInvalidSocket) {
         // shutdown() wakes a blocking accept(); close() alone leaves the accept
         // thread stuck on POSIX.
-        shutdown(listen_sock_, SHUT_RDWR);
+        PlatformShutdownSocket(listen_sock_);
         PlatformCloseSocket(listen_sock_);
         listen_sock_ = kInvalidSocket;
     }
@@ -110,7 +110,7 @@ void ControlServer::Stop() {
     for (Client* c : snapshot) {
         // shutdown() wakes a recv() blocked on another thread; close() alone
         // leaves the blocked read stuck on POSIX.
-        if (c->sock != kInvalidSocket) shutdown(c->sock, SHUT_RDWR);
+        if (c->sock != kInvalidSocket) PlatformShutdownSocket(c->sock);
         PlatformCloseSocket(c->sock);
         c->sock = kInvalidSocket;
     }
@@ -300,7 +300,7 @@ void ControlServer::HandleHello(Client* client, const Json& doc, const Json* req
         SendJsonLocked(client, e);
         // Wake the client loop out of its blocked recv so it can flag itself
         // dead and be reaped.
-        if (client->sock != kInvalidSocket) shutdown(client->sock, SHUT_RDWR);
+        if (client->sock != kInvalidSocket) PlatformShutdownSocket(client->sock);
         PlatformCloseSocket(client->sock);
         client->sock = kInvalidSocket;
         return;

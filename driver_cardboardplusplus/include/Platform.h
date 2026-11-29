@@ -57,6 +57,9 @@ inline bool PlatformStartupNetworking() {
 }
 inline void PlatformShutdownNetworking() { WSACleanup(); }
 inline void PlatformCloseSocket(PlatformSocket s) { closesocket(s); }
+// Both directions: wakes a peer thread blocked in recv()/accept() before
+// close (close alone leaves the blocked call stuck).
+inline int PlatformShutdownSocket(PlatformSocket s) { return shutdown(s, SD_BOTH); }
 inline int PlatformSocketError() { return WSAGetLastError(); }
 inline bool PlatformWouldBlock(int err) { return err == WSAEWOULDBLOCK; }
 inline bool PlatformTimedOut(int err) { return err == WSAETIMEDOUT; }
@@ -86,6 +89,7 @@ static const uint64_t kDrmFormatModInvalid = UINT64_MAX;
 inline bool PlatformStartupNetworking() { return true; }
 inline void PlatformShutdownNetworking() {}
 inline void PlatformCloseSocket(PlatformSocket s) { ::close(s); }
+inline int PlatformShutdownSocket(PlatformSocket s) { return shutdown(s, SHUT_RDWR); }
 inline int PlatformSocketError() { return errno; }
 inline bool PlatformWouldBlock(int err) { return err == EAGAIN || err == EWOULDBLOCK; }
 inline bool PlatformTimedOut(int err) { return err == EAGAIN || err == EWOULDBLOCK; }

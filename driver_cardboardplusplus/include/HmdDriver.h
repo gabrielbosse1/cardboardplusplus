@@ -119,6 +119,9 @@ private:
     void EncodingThreadFunc();
     void EncodePendingFrame(const PendingFrame& frame);
     void HeartbeatEncode();
+    // One-shot runtime hardware->software encoder fallback through the
+    // settings store; runs on the encoding thread with no lock held.
+    void ApplyRuntimeEncoderFallback();
     bool AcquireSyncTexture(vr::SharedTextureHandle_t syncTexture);
     void ReleaseSyncTexture();
     void WaitEncoderIdle();
@@ -189,6 +192,9 @@ private:
     bool m_frameQueued;
     PendingFrame m_pendingFrame;
     long long m_lastFramePts = 0; // pts of the last successfully encoded frame
+    // Runtime hardware->software fallback (encoder-stage failures only).
+    std::atomic<unsigned> m_encodeFailStreak{0};
+    std::atomic<bool> m_encoderFallbackPending{false};
     std::mutex m_encodeDoneMutex;
     std::condition_variable m_encodeDoneCv;
     bool m_encodeDone;
