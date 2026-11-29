@@ -1,4 +1,33 @@
-import { ScrollView, Slider } from "std-widgets.slint";
+import { ScrollView, Slider, LineEdit } from "std-widgets.slint";
+
+// Driver-reported settings schema rows (protocol v2). Struct fields are the
+// render-ready snapshot the Rust poller builds; the schema itself lives in
+// the driver.
+export struct SettingsOptionModel {
+    value: string,
+    supported: bool,
+    reason: string,
+    current: bool,
+}
+export struct SettingsRowModel {
+    id: string,
+    label: string,
+    description: string,
+    kind: string,
+    value: string,
+    effective: string,
+    pending: bool,
+    editable: bool,
+    read-only: bool,
+    apply-mode: string,
+    restart-note: string,
+    depends-note: string,
+    min: string,
+    max: string,
+    step: string,
+    options-note: string,
+    options: [SettingsOptionModel],
+}
 // Product UI: the setup WizardWindow plus the hub MainWindow (top bar, side
 // bar with Stream/Hand/Controls/General pages). BridgeState is the shared
 // contract with main.rs — Rust pollers write properties, callbacks invoke
@@ -149,6 +178,29 @@ in-out property <bool> editor-open: false;
     // heading can use them inside property expressions.
     pure callback target-part(int) -> int;
     pure callback target-name(int) -> string;
+
+    // ===== Driver settings (protocol v2 over TCP 42075) =====
+    // The schema and values come from the driver; the bridge keeps no
+    // defaults and shows nothing until the supervisor reaches Ready. Stale
+    // means the connection dropped after values were loaded: rows stay on
+    // screen read-only until the next successful load.
+    in-out property <string> settings-status: "connecting";
+    in-out property <bool> settings-stale: false;
+    in-out property <string> settings-error: "";
+    in-out property <string> settings-restart-level: "";
+    in-out property <bool> settings-recovered: false;
+    in-out property <string> settings-driver-version: "";
+    in-out property <string> settings-last-note: "";
+    in-out property <[SettingsRowModel]> settings-rows: [];
+    // settings-edit(id, value-text): bool rows send "on"/"off", enum rows send
+    // the option value, int/float rows send raw text; Rust parses against the
+    // driver schema. settings-export-profile/settings-import-profile move the
+    // profile document through cbpp-driver-profile.json in the temp dir.
+    callback settings-edit(string, string);
+    callback settings-reset();
+    callback settings-preset(string);
+    callback settings-export-profile();
+    callback settings-import-profile();
 }
 // Accent-filled action button; clicked fires only when enabled.
 component PrimaryButton inherits Rectangle {
@@ -646,6 +698,7 @@ component Sidebar inherits Rectangle {
             { index: 1, label: "Hand Tracking", icon: @image-url("icons/hand.svg") },
             { index: 2, label: "Controls", icon: @image-url("icons/controls.svg") },
             { index: 3, label: "General", icon: @image-url("icons/general.svg") },
+            { index: 4, label: "Driver Settings", icon: @image-url("icons/stream.svg") },
         ] : TabButton {
             label: t.label;
             icon: t.icon;
@@ -1918,6 +1971,248 @@ component SkeletalPanel inherits Card {
 // between them would be lying. Full Finger Tracking gets its own layout, led by the
 // skeletal panel, because there the skeleton is the product and the buttons are the
 // override.
+// TODO(UI-REDESIGN): Replace this settings component during the dedicated UI
+// redesign phase. It is deliberately rough: flat cards, plain text badges,
+// no styling beyond the shared theme. The contract is what matters — the
+// schema drives the rows, nothing is editable before the driver state loads,
+// unsupported options are disabled with the driver's reason, and pending
+// restarts are visible.
+component SettingsRowCard inherits Rectangle {
+    in property <SettingsRowModel> setting;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 10px;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.setting.label;
+                color: Theme.text-hi;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.setting.id;
+                color: Theme.text-dim;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+            if root.setting.pending : Rectangle {
+                height: 20px;
+                border-radius: 10px;
+                background: Theme.warn;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text {
+                        text: "pending";
+                        color: #202020;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if root.setting.restart-note != "" : Rectangle {
+                height: 20px;
+                border-radius: 10px;
+                background: Theme.surface3;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text {
+                        text: root.setting.restart-note;
+                        color: Theme.text-mid;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if root.setting.read-only : Rectangle {
+                height: 20px;
+                border-radius: 10px;
+                background: Theme.surface3;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text {
+                        text: "read-only";
+                        color: Theme.text-mid;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.setting.apply-mode;
+                color: Theme.text-dim;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+        }
+        if root.setting.description != "" : Text {
+            text: root.setting.description;
+            color: Theme.text-dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        if root.setting.depends-note != "" : Text {
+            text: root.setting.depends-note;
+            color: Theme.warn;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            // Bool: two-state pill pair.
+            if root.setting.kind == "bool" : HorizontalLayout {
+                spacing: 8px;
+                PrimaryButton {
+                    text: "On";
+                    enabled: root.setting.editable;
+                    clicked => { BridgeState.settings-edit(root.setting.id, "on"); }
+                }
+                SecondaryButton {
+                    text: "Off";
+                    enabled: root.setting.editable;
+                    clicked => { BridgeState.settings-edit(root.setting.id, "off"); }
+                }
+            }
+            // Enum: one pill per driver-offered option; unsupported ones are
+            // disabled and carry the driver's reason in their text.
+            if root.setting.kind == "enum" : HorizontalLayout {
+                spacing: 8px;
+                for opt in root.setting.options : SecondaryButton {
+                    text: opt.value + (opt.supported ? "" : " ✗");
+                    enabled: root.setting.editable && opt.supported;
+                    clicked => { BridgeState.settings-edit(root.setting.id, opt.value); }
+                }
+            }
+            // Int/float: free text + Set. The driver validates ranges.
+            if root.setting.kind != "bool" && root.setting.kind != "enum" : HorizontalLayout {
+                spacing: 8px;
+                LineEdit {
+                    enabled: root.setting.editable;
+                    text: root.setting.value;
+                    placeholder-text: root.setting.min == "" ? "" : root.setting.min + " .. " + root.setting.max;
+                    edited(t) => { staged-value = t; }
+                    width: 160px;
+                }
+                property <string> staged-value: root.setting.value;
+                PrimaryButton {
+                    text: "Set";
+                    enabled: root.setting.editable;
+                    clicked => { BridgeState.settings-edit(root.setting.id, parent.staged-value); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: "now: " + root.setting.effective;
+                    color: Theme.text-mid;
+                    font-size: 11px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                if root.setting.pending : Text {
+                    text: "requested: " + root.setting.value;
+                    color: Theme.warn;
+                    font-size: 11px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if root.setting.kind == "enum" && root.setting.options-note != "" : Text {
+            text: root.setting.options-note;
+            color: Theme.text-dim;
+            font-size: 10px;
+            wrap: word-wrap;
+        }
+    }
+}
+component SettingsPage inherits VerticalLayout {
+    spacing: 12px;
+    padding: 20px;
+    // Connection banner: the state machine verbatim plus stale/error/restart.
+    Rectangle {
+        height: 64px;
+        border-radius: 10px;
+        background: BridgeState.settings-status == "ready" ? Theme.surface : Theme.warn;
+        VerticalLayout {
+            padding: 10px;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "driver settings: " + BridgeState.settings-status
+                        + (BridgeState.settings-driver-version == "" ? "" : " · driver v" + BridgeState.settings-driver-version);
+                    color: BridgeState.settings-status == "ready" ? Theme.text-hi : #202020;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                if BridgeState.settings-stale : Text {
+                    text: "STALE — values below are the last known ones";
+                    color: #7A2020;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: BridgeState.settings-last-note;
+                    color: BridgeState.settings-status == "ready" ? Theme.text-mid : #202020;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: BridgeState.settings-status == "ready" ? "" : (BridgeState.settings-error == "" ? "waiting for the driver control server (tcp 42075)" : BridgeState.settings-error);
+                color: BridgeState.settings-status == "ready" ? Theme.text-dim : #402020;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: "presets (driver-owned):";
+            color: Theme.text-dim;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        SecondaryButton { text: "Potato"; width: 90px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-preset("potato"); } }
+        SecondaryButton { text: "Balanced"; width: 90px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-preset("balanced"); } }
+        SecondaryButton { text: "Quality"; width: 90px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-preset("quality"); } }
+        Rectangle { width: 12px; }
+        SecondaryButton { text: "Reset to defaults"; width: 150px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-reset(); } }
+        SecondaryButton { text: "Export profile"; width: 130px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-export-profile(); } }
+        SecondaryButton { text: "Import profile"; width: 130px; enabled: BridgeState.settings-status == "ready"; clicked => { BridgeState.settings-import-profile(); } }
+    }
+    if BridgeState.settings-recovered : Text {
+        text: "The driver recovered its persisted settings from a corrupt file; values below are the recovered ones.";
+        color: Theme.warn;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if BridgeState.settings-restart-level != "" : Text {
+        text: "Restart required (" + BridgeState.settings-restart-level + ") for pending changes to take effect.";
+        color: Theme.warn;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    for r in BridgeState.settings-rows : SettingsRowCard {
+        setting: r;
+    }
+    Rectangle { height: 8px; }
+}
 component ControlsPage inherits VerticalLayout {
     in-out property <int> hover-part: 0;
     in-out property <int> hover-hand: 0;
@@ -2299,6 +2594,14 @@ export component MainWindow inherits Window {
                     horizontal-scrollbar-policy: always-off;
                     s3 := GeneralPage {}
                     viewport-height: s3.preferred-height;
+                }
+                if BridgeState.current-tab == 4 : ScrollView {
+                    x: 0; y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-scrollbar-policy: always-off;
+                    s4 := SettingsPage {}
+                    viewport-height: s4.preferred-height;
                 }
 
                 // Gesture editor as a submenu beside the row that opened it, rather than a

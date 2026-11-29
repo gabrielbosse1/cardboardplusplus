@@ -34,6 +34,9 @@
     <ClInclude Include="include\SpirvCompiler.h" />
     <ClInclude Include="include\BridgeServer.h" />
     <ClInclude Include="include\BridgeProtocol.h" />
+    <ClInclude Include="include\Json.h" />
+    <ClInclude Include="include\DriverSettings.h" />
+    <ClInclude Include="include\ControlServer.h" />
     <ClInclude Include="include\DriverVersion.h" />
     <ClInclude Include="include\openvr.h" />
     <ClInclude Include="include\openvr_capi.h" />
@@ -49,6 +52,7 @@
     </ClCompile>
     <ClCompile Include="src\DriverLog.cpp" />
     <ClCompile Include="src\EncoderSetup.cpp" />
+    <ClCompile Include="src\EncoderProbe.cpp" />
     <ClCompile Include="src\EncodingThread.cpp" />
     <ClCompile Include="src\HmdDriver.cpp" />
     <ClCompile Include="src\HandDriver.cpp" />
@@ -59,6 +63,9 @@
     <ClCompile Include="src\VulkanContext.cpp" />
     <ClCompile Include="src\VulkanCompose.cpp" />
     <ClCompile Include="src\BridgeServer.cpp" />
+    <ClCompile Include="src\Json.cpp" />
+    <ClCompile Include="src\DriverSettings.cpp" />
+    <ClCompile Include="src\ControlServer.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="include\openvr_api.cs" />
@@ -144,6 +151,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_DEBUG;OPENVRDRIVEREXAMPLE_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -161,6 +169,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <WarningLevel>Level3</WarningLevel>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
@@ -180,6 +189,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <!-- The vendored dxil-spirv libs are release-only (/MD, _ITERATOR_DEBUG_LEVEL=0),
@@ -206,6 +216,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <WarningLevel>Level3</WarningLevel>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>

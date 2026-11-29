@@ -1,16 +1,25 @@
 #pragma once
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include "openvr_driver.h"
 #include "Platform.h"
-// Gated verbose logging; enabled in debug builds and in release only via CARDBOARD_DEBUG=1.
+// Gated verbose logging; enabled in debug builds and in release only via CARDBOARD_DEBUG=1
+// or the driver-owned debug.log_level setting (set_runtime_verbose).
 namespace cbpp_debug {
+// Runtime override driven by the settings system (debug.log_level = verbose).
+inline std::atomic<bool>& runtime_verbose() {
+    static std::atomic<bool> v{false};
+    return v;
+}
+// Applies the settings-system log level at runtime.
+inline void set_runtime_verbose(bool on) { runtime_verbose().store(on, std::memory_order_relaxed); }
 // Reads CARDBOARD_DEBUG once per process in release; always true in debug builds.
 inline bool debug_enabled() {
 #ifdef NDEBUG
-    static const bool enabled = cbpp::PlatformDebugEnv();
-    return enabled;
+    static const bool envEnabled = cbpp::PlatformDebugEnv();
+    return envEnabled || runtime_verbose().load(std::memory_order_relaxed);
 #else
     return true;
 #endif

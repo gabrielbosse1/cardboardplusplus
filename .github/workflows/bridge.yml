@@ -16,21 +16,98 @@ jobs:
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
 
+    - name: Sidecar rebind guard
+      # Own step, before the suite: cargo stops the whole invocation at the
+      # first failing test binary, so a failing e2e would otherwise prevent
+      # this guard from ever running.
+      shell: pwsh
+      run: cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
+
     - name: Run bridge tests
       shell: pwsh
       run: |
-        # Tee the output so failures reach the annotation budget (job logs
-        # themselves are not retrievable from this setup).
-        cargo test --manifest-path bridge/Cargo.toml 2>&1 | Tee-Object -FilePath cargo-test.log
+        # --test-threads=1: the e2e fixtures bind fixed machine-wide wire ports
+        # (the suites serialize through harness::serial regardless).
+        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
+        exit $LASTEXITCODE
+    - name: Bridge tests (second back-to-back run)
+      # The fixed wire ports must rebind immediately after a full suite exit;
+      # this step is the standing proof (no manual pkill between runs).
+      shell: pwsh
+      run: |
+        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
         exit $LASTEXITCODE
     - name: Bridge failure annotations
+      # Fatal lines live at the END of the log (warnings precede them and
+      # their ` --> ` spans would exhaust the 10-annotation cap if matched
+      # first — that is exactly how the real failure went unseen). Prefer
+      # error/panic lines; fall back to spans only when no fatal line exists.
       if: failure()
       shell: pwsh
       run: |
-        Get-Content cargo-test.log -ErrorAction SilentlyContinue |
-          Select-String -Pattern 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' |
-          Select-Object -First 8 |
-          ForEach-Object { $m = $_.ToString().Trim(); if ($m.Length -gt 220) { $m = $m.Substring(0, 220) }; "::error::$m" }
+        $log = Get-Content cargo-test.log -ErrorAction SilentlyContinue
+        $out = @()
+        foreach ($p in ($log | Select-String -Pattern 'panicked at')) {
+          $i = [int]$p.LineNumber
+          # Panic line plus its message lines (assert text follows on the next lines)
+          $out += $log[$i - 1]; $out += $log[$i]; $out += $log[$i + 1]
+        }
+        $out += ($log | Select-String -Pattern 'error\[E\d+\]|^error:|error LNK|LNK\d{4}|test result: FAILED|^failures:' | Select-Object -Last 6 | ForEach-Object { $_.ToString() })
+        if (-not $out) { $out = ($log | Select-String -Pattern ' --> ' | Select-Object -Last 10 | ForEach-Object { $_.ToString() }) }
+        $out | Select-Object -Last 12 | ForEach-Object { $m = "$_".Trim(); if ($m.Length -gt 500) { $m = $m.Substring(0, 500) }; "::error::$m" }
+    - name: Upload bridge test log
+      # The log-redirect endpoint is unreachable from this setup; the artifact
+      # API is the only way to retrieve the full output after the fact.
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: cargo-test-windows
+        path: cargo-test.log
+
+  test-linux:
+    # Same suite on Linux: the bridge must build and pass its tests on both
+    # first-class platforms (headless -- the e2e suite drives the REST plane
+    # and never opens a window).
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Install Slint system deps
+      # Slint's fontconfig backend needs pkg-config + fontconfig headers.
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev
+
+    - name: Set up Rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Sidecar rebind guard
+      # Own step, before the suite: cargo stops the whole invocation at the
+      # first failing test binary, so a failing e2e would otherwise prevent
+      # this guard from ever running.
+      run: cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
+
+    - name: cargo check (short-format diagnostics)
+      run: |
+        cargo check --manifest-path bridge/Cargo.toml --all-targets --message-format=short 2> check.log || true
+        sed 's/\x1b\[[0-9;]*m//g' check.log | grep -E "^[^ ].*error" | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+        if grep -qE "error(\[|:)" check.log; then exit 1; fi
+
+    - name: Run bridge tests
+      run: |
+        # --test-threads=1: the e2e fixtures bind fixed wire-contract ports,
+        # so the suite is serialized by design (see harness::serial).
+        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
+        exit ${PIPESTATUS[0]}
+    - name: Bridge tests (second back-to-back run)
+      # The fixed wire ports must rebind immediately after a full suite exit;
+      # this step is the standing proof (no manual pkill between runs).
+      run: |
+        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
+        exit ${PIPESTATUS[0]}
+    - name: Bridge failure annotations
+      if: failure()
+      run: |
+        grep -a -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true
+        while IFS= read -r line; do echo "::error::${line:0:220}"; done < <(grep -a -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true)
 
   installer:
     # Web Setup.exe compiles offline (payload downloads at install time),

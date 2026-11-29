@@ -41,19 +41,26 @@ bool VideoEncoder::InitializeFFmpeg()
         m_pCodecContext->height = m_height;
         m_pCodecContext->time_base = { 1, m_fps };
         m_pCodecContext->framerate = { m_fps, 1 };
-        m_pCodecContext->gop_size = 10;
+        m_pCodecContext->gop_size = m_gop > 0 ? m_gop : 10;
         m_pCodecContext->max_b_frames = 0;
         m_pCodecContext->delay = 0;
         m_pCodecContext->pix_fmt = AV_PIX_FMT_NV12;
         m_pCodecContext->bit_rate = m_bitrate;
-        m_pCodecContext->rc_min_rate = m_bitrate;
-        m_pCodecContext->rc_max_rate = m_bitrate;
+        const bool isCbr = (m_rateControl != "vbr");
+        if (isCbr) {
+            m_pCodecContext->rc_min_rate = m_bitrate;
+            m_pCodecContext->rc_max_rate = m_bitrate;
+        } else {
+            // VBR: same average, tolerates short peaks up to the ceiling.
+            m_pCodecContext->rc_min_rate = m_bitrate * 3 / 4;
+            m_pCodecContext->rc_max_rate = m_bitrate;
+        }
         // Keep single-frame peaks well under the UDP send buffer: the stream is
         // chunked into datagrams, and a burst bigger than the socket buffer
         // forces mid-frame abandonment (lost trailing slices -> decoder
         // concealment smears). bitrate/6 caps a peak frame around ~420 KB at
         // the default 20 Mbps instead of the former 1.25 MB.
-        m_pCodecContext->rc_buffer_size = m_bitrate / 6;
+        m_pCodecContext->rc_buffer_size = isCbr ? m_bitrate / 6 : m_bitrate / 3;
         m_pCodecContext->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
         bool isLibx264 = (strcmp(name, "libx264") == 0);
         bool isAmf     = (strcmp(name, "h264_amf") == 0);
@@ -88,8 +95,9 @@ bool VideoEncoder::InitializeFFmpeg()
                 if (hwdev) av_buffer_unref(&hwdev);
                 if (hostDevice) hostDevice->Release();
             }
-            av_opt_set(m_pCodecContext->priv_data, "usage", "ultralowlatency", 0);
-            av_opt_set(m_pCodecContext->priv_data, "rc", "cbr", 0);
+            av_opt_set(m_pCodecContext->priv_data, "usage",
+                       (m_preset == "quality") ? "quality" : "ultralowlatency", 0);
+            av_opt_set(m_pCodecContext->priv_data, "rc", isCbr ? "cbr" : "vbr", 0);
             av_opt_set(m_pCodecContext->priv_data, "profile", "baseline", 0);
         } else
 #else
@@ -127,16 +135,27 @@ bool VideoEncoder::InitializeFFmpeg()
             m_pCodecContext->hw_device_ctx = av_buffer_ref(hwdev);
             m_pCodecContext->hw_frames_ctx = frames;
             m_pCodecContext->pix_fmt = AV_PIX_FMT_VAAPI;
-            av_opt_set(m_pCodecContext->priv_data, "rc_mode", "CBR", 0);
+            av_opt_set(m_pCodecContext->priv_data, "rc_mode", isCbr ? "CBR" : "VBR", 0);
             av_opt_set(m_pCodecContext->priv_data, "profile", "constrained_baseline", 0);
         } else
 #endif
         if (isLibx264) {
-            av_opt_set(m_pCodecContext->priv_data, "preset", "ultrafast", 0);
+            // speed/ultrafast keeps the encode inside the frame budget on CPU;
+            // quality steps up only when the user accepts the cost.
+            const char* preset = (m_preset == "quality") ? "faster"
+                                 : (m_preset == "balanced") ? "veryfast"
+                                                            : "ultrafast";
+            av_opt_set(m_pCodecContext->priv_data, "preset", preset, 0);
             av_opt_set(m_pCodecContext->priv_data, "tune", "zerolatency", 0);
             av_opt_set(m_pCodecContext->priv_data, "profile", "baseline", 0);
+        } else if (strcmp(name, "h264_amf") == 0) {
+            // AMF has no x264-style preset; its usage option above carries the trade-off.
+            av_opt_set(m_pCodecContext->priv_data, "profile", "baseline", 0);
         } else {
-            const char* hwPreset = (strcmp(name, "h264_nvenc") == 0) ? "fast" : "veryfast";
+            // Hardware presets: quality prefers detail, everything else keeps
+            // the low-latency default the stream was tuned around.
+            const char* hwPreset = (strcmp(name, "h264_nvenc") == 0) ? (m_preset == "quality" ? "slow" : "fast")
+                                     : (m_preset == "quality") ? "faster" : "veryfast";
             av_opt_set(m_pCodecContext->priv_data, "preset", hwPreset, 0);
             av_opt_set(m_pCodecContext->priv_data, "profile", "baseline", 0);
         }

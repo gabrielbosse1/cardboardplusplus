@@ -22,10 +22,14 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+// POSIX flag that Windows send() does not need (no SIGPIPE concept);
+// defined so shared tests code compile unchanged.
+static constexpr int MSG_NOSIGNAL = 0;
 #else
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <poll.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/mman.h>
@@ -51,12 +55,32 @@ static const PlatformSocket kInvalidSocket = INVALID_SOCKET;
 using PlatformModule = HMODULE;
 
 // Winsock needs an explicit startup/teardown; POSIX sockets do not.
+struct PlatformPollFd {
+    PlatformSocket fd;
+    short events;
+    short revents;
+};
+inline int PlatformPollRead(PlatformPollFd* pfd, int timeout_ms) {
+    WSAPOLLFD p{pfd->fd, POLLRDNORM, 0};
+    int r = WSAPoll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+}
+inline int PlatformPollWrite(PlatformPollFd* pfd, int timeout_ms) {
+    WSAPOLLFD p{pfd->fd, POLLWRNORM, 0};
+    int r = WSAPoll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+}
 inline bool PlatformStartupNetworking() {
     WSADATA wsaData;
     return WSAStartup(MAKEWORD(2, 2), &wsaData) == 0;
 }
 inline void PlatformShutdownNetworking() { WSACleanup(); }
 inline void PlatformCloseSocket(PlatformSocket s) { closesocket(s); }
+// Both directions: wakes a peer thread blocked in recv()/accept() before
+// close (close alone leaves the blocked call stuck).
+inline int PlatformShutdownSocket(PlatformSocket s) { return shutdown(s, SD_BOTH); }
 inline int PlatformSocketError() { return WSAGetLastError(); }
 inline bool PlatformWouldBlock(int err) { return err == WSAEWOULDBLOCK; }
 inline bool PlatformTimedOut(int err) { return err == WSAETIMEDOUT; }
@@ -83,9 +107,46 @@ using PlatformModule = void*;
 static const uint64_t kDrmFormatModInvalid = UINT64_MAX;
 #endif
 
+// Single-fd readiness wait (read or write), timeout in ms; returns 1 when
+// ready, 0 on timeout, -1 on error. poll()/WSAPoll is used instead of
+// select(): select's FD_SETSIZE (1024) is a hard abort under glibc hardening
+// once a process accumulates enough descriptors.
+struct PlatformPollFd {
+    PlatformSocket fd;
+    short events;
+    short revents;
+};
+inline int PlatformPollRead(PlatformPollFd* pfd, int timeout_ms) {
+#ifdef _WIN32
+    WSAPOLLFD p{pfd->fd, POLLRDNORM, 0};
+    int r = WSAPoll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+#else
+    pollfd p{pfd->fd, POLLRDNORM, 0};
+    int r = poll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+#endif
+}
+inline int PlatformPollWrite(PlatformPollFd* pfd, int timeout_ms) {
+#ifdef _WIN32
+    WSAPOLLFD p{pfd->fd, POLLWRNORM, 0};
+    int r = WSAPoll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+#else
+    pollfd p{pfd->fd, POLLWRNORM, 0};
+    int r = poll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+#endif
+}
+
 inline bool PlatformStartupNetworking() { return true; }
 inline void PlatformShutdownNetworking() {}
 inline void PlatformCloseSocket(PlatformSocket s) { ::close(s); }
+inline int PlatformShutdownSocket(PlatformSocket s) { return shutdown(s, SHUT_RDWR); }
 inline int PlatformSocketError() { return errno; }
 inline bool PlatformWouldBlock(int err) { return err == EAGAIN || err == EWOULDBLOCK; }
 inline bool PlatformTimedOut(int err) { return err == EAGAIN || err == EWOULDBLOCK; }

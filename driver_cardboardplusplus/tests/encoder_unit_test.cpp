@@ -252,6 +252,20 @@ static void TestEncoderSettingsMatrix() {
     }
 }
 
+// Phase P: compose recovery policy --------------------------------------------
+// The compose pipeline is built once per encoder build; the frame path
+// re-attempts setup on a dropped-readiness cadence instead of writing the
+// composer off for the encoder's whole lifetime.
+static void TestComposeRecoveryPolicy() {
+    printf("--- P: compose recovery policy ---\n");
+    Check(!cbpp::ShouldAttemptComposeReinit(0) &&
+              !cbpp::ShouldAttemptComposeReinit(cbpp::kComposeReinitDrops - 1),
+          "P compose re-init stays quiet before the drop threshold");
+    Check(cbpp::ShouldAttemptComposeReinit(cbpp::kComposeReinitDrops) &&
+              cbpp::ShouldAttemptComposeReinit(cbpp::kComposeReinitDrops + 5000),
+          "P compose re-init fires from the drop threshold onward");
+}
+
 // ===== Phase E: real VideoEncoder internals (CBPP_ENCODER_E2E_TEST) =========
 // Links the production encoder sources on top of lavapipe (VulkanContext +
 // VulkanCompose compose the frame; libx264 encodes it), exactly like the
@@ -791,6 +805,7 @@ int main() {
     TestFindIdrInsertionPoint();
     TestBuildLengthPrefixedPacket();
     TestEncoderSettingsMatrix();
+    TestComposeRecoveryPolicy();
 #ifdef CBPP_ENCODER_E2E_TEST
     RunEncoderE2EPhase();
 #endif

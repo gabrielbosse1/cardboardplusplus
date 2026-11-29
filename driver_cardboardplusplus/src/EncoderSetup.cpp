@@ -4,7 +4,8 @@
 #include "EncoderSettings.h"
 #include <cstring>
 using namespace vr;
-// Creates VideoEncoder at the default 1920x1080@60 with stored caps applied; called from HmdDriver::Activate.
+// Creates VideoEncoder from the driver-owned settings store (never from
+// bridge-side defaults); called from HmdDriver::Activate after settings load.
 bool HmdDriver::InitializeVideoEncoder()
 {
     DriverLog("========================================");
@@ -14,17 +15,60 @@ bool HmdDriver::InitializeVideoEncoder()
         DriverLog("Cannot initialize encoder: no Vulkan device!");
         return false;
     }
+    if (!m_settings) {
+        DriverLog("Cannot initialize encoder: settings store missing!");
+        return false;
+    }
     m_pVideoEncoder = new VideoEncoder();
     if (!m_pVideoEncoder) {
         DriverLog("Failed to allocate VideoEncoder!");
         return false;
     }
-    m_encoderW = 1920;
-    m_encoderH = 1080;
-    m_encoderFps = 60;
-    m_encoderBitrate = 20000000;
-    m_encoderUseGpu = false;
-    m_encoderChoice = "cpu";
+    double w, h, fpsD, kbps, gop;
+    m_settings->GetRequested("stream.width").AsNumber(w);
+    m_settings->GetRequested("stream.height").AsNumber(h);
+    m_settings->GetRequested("stream.fps").AsNumber(fpsD);
+    m_settings->GetRequested("stream.bitrate_kbps").AsNumber(kbps);
+    m_settings->GetRequested("encoder.gop").AsNumber(gop);
+    m_encoderW = (int)w;
+    m_encoderH = (int)h;
+    m_encoderFps = (int)fpsD;
+    m_encoderBitrate = (int)kbps * 1000;
+    m_encoderGop = (int)gop;
+    m_encoderPreset = m_settings->GetRequested("encoder.preset").IsString()
+                          ? m_settings->GetRequested("encoder.preset").text
+                          : "auto";
+    m_encoderRateControl = m_settings->GetRequested("encoder.rate_control").IsString()
+                               ? m_settings->GetRequested("encoder.rate_control").text
+                               : "cbr";
+    {
+        std::string name = m_settings->GetRequested("encoder.name").IsString()
+                               ? m_settings->GetRequested("encoder.name").text
+                               : "auto";
+        if (name == "libx264") {
+            m_encoderUseGpu = false;
+            m_encoderChoice = "libx264";
+        } else if (name == "auto") {
+            m_encoderUseGpu = true;
+            m_encoderChoice = "";
+        } else {
+            m_encoderUseGpu = true;
+            m_encoderChoice = name;
+        }
+    }
+    // Seed the decoder cap from the settings store (persisted from the last
+    // phone announcement / v2 set) so the very first init already respects
+    // the phone's decoder limit before it re-announces over UDP.
+    if (m_pendingCapW <= 0 || m_pendingCapH <= 0) {
+        double capW = 0, capH = 0;
+        m_settings->GetEffective("decoder.cap_width").AsNumber(capW);
+        m_settings->GetEffective("decoder.cap_height").AsNumber(capH);
+        if (capW >= 320 && capH >= 180 && capW <= 7680 && capH <= 7680) {
+            m_pendingCapW = (int)capW & ~1;
+            m_pendingCapH = (int)capH & ~1;
+            DriverLog("decoder cap seeded from settings store: %dx%d", m_pendingCapW, m_pendingCapH);
+        }
+    }
     SanitizeEncoderDims(m_encoderW, m_encoderH);
     ClampEncoderToCap();
     int width = m_encoderW;
@@ -38,8 +82,10 @@ bool HmdDriver::InitializeVideoEncoder()
     DriverLog("  Bitrate: %d bps (%d kbps)", bitrate, bitrate / 1000);
     DriverLog("  GPU Encoding: %s", useGpuEncoding ? "YES" : "NO");
     RegisterEncoderCallbacks(m_pVideoEncoder);
-    if (!m_pVideoEncoder->Initialize(width, height, fps, bitrate, useGpuEncoding,
-                                     &m_vulkan)) {
+    if (!m_pVideoEncoder->Initialize(width, height, fps, bitrate, useGpuEncoding, &m_vulkan,
+                                     m_encoderChoice.empty() ? nullptr : m_encoderChoice.c_str(),
+                                     m_encoderPreset.c_str(), m_encoderRateControl.c_str(),
+                                     m_encoderGop)) {
         DriverLog("VideoEncoder::Initialize failed!");
         delete m_pVideoEncoder;
         m_pVideoEncoder = nullptr;
@@ -47,6 +93,9 @@ bool HmdDriver::InitializeVideoEncoder()
     }
     m_encoderInitialized = true;
     m_encoderPts = 0;
+    // The store reflects what actually runs now (an init fallback can differ
+    // from the requested values, e.g. a rejected codec falling back).
+    MarkStreamSettingsEffective();
     DriverLog("Video Encoder initialized successfully!");
     return true;
 }
@@ -170,7 +219,8 @@ bool HmdDriver::ApplyEncoderSettings(int w, int h, int fps, int bitrateBps, bool
     }
     RegisterEncoderCallbacks(m_pVideoEncoder);
     if (!m_pVideoEncoder->Initialize(m_encoderW, m_encoderH, m_encoderFps, m_encoderBitrate, m_encoderUseGpu,
-                                     &m_vulkan, m_encoderChoice.c_str())) {
+                                     &m_vulkan, m_encoderChoice.c_str(), m_encoderPreset.c_str(),
+                                     m_encoderRateControl.c_str(), m_encoderGop)) {
         DriverLog("VideoEncoder re-init failed under %s!", reason);
         delete m_pVideoEncoder;
         m_pVideoEncoder = nullptr;
