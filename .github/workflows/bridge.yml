@@ -24,13 +24,26 @@ jobs:
         cargo test --manifest-path bridge/Cargo.toml 2>&1 | Tee-Object -FilePath cargo-test.log
         exit $LASTEXITCODE
     - name: Bridge failure annotations
+      # Fatal lines live at the END of the log (warnings precede them and
+      # their ` --> ` spans would exhaust the 10-annotation cap if matched
+      # first — that is exactly how the real failure went unseen). Prefer
+      # error/panic lines; fall back to spans only when no fatal line exists.
       if: failure()
       shell: pwsh
       run: |
-        Get-Content cargo-test.log -ErrorAction SilentlyContinue |
-          Select-String -Pattern 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' |
-          Select-Object -First 20 |
-          ForEach-Object { $m = $_.ToString().Trim(); if ($m.Length -gt 220) { $m = $m.Substring(0, 220) }; "::error::$m" }
+        $log = Get-Content cargo-test.log -ErrorAction SilentlyContinue
+        $fatal = $log | Select-String -Pattern 'error\[E\d+\]|^error:|error LNK|LNK\d{4}|panicked at|test result: FAILED|^failures:'
+        if (-not $fatal) { $fatal = $log | Select-String -Pattern ' --> ' }
+        $fatal | Select-Object -Last 12 |
+          ForEach-Object { $m = $_.ToString().Trim(); if ($m.Length -gt 500) { $m = $m.Substring(0, 500) }; "::error::$m" }
+    - name: Upload bridge test log
+      # The log-redirect endpoint is unreachable from this setup; the artifact
+      # API is the only way to retrieve the full output after the fact.
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: cargo-test-windows
+        path: cargo-test.log
 
   test-linux:
     # Same suite on Linux: the bridge must build and pass its tests on both
