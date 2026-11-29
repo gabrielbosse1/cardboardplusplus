@@ -29,6 +29,7 @@ static constexpr int MSG_NOSIGNAL = 0;
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <poll.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/mman.h>
@@ -88,6 +89,42 @@ using PlatformModule = void*;
 #ifndef _WIN32
 static const uint64_t kDrmFormatModInvalid = UINT64_MAX;
 #endif
+
+// Single-fd readiness wait (read or write), timeout in ms; returns 1 when
+// ready, 0 on timeout, -1 on error. poll()/WSAPoll is used instead of
+// select(): select's FD_SETSIZE (1024) is a hard abort under glibc hardening
+// once a process accumulates enough descriptors.
+struct PlatformPollFd {
+    PlatformSocket fd;
+    short events;
+    short revents;
+};
+inline int PlatformPollRead(PlatformPollFd* pfd, int timeout_ms) {
+#ifdef _WIN32
+    WSAPOLLFD p{pfd->fd, POLLRDNORM, 0};
+    int r = WSAPoll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+#else
+    pollfd p{pfd->fd, POLLRDNORM, 0};
+    int r = poll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+#endif
+}
+inline int PlatformPollWrite(PlatformPollFd* pfd, int timeout_ms) {
+#ifdef _WIN32
+    WSAPOLLFD p{pfd->fd, POLLWRNORM, 0};
+    int r = WSAPoll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+#else
+    pollfd p{pfd->fd, POLLWRNORM, 0};
+    int r = poll(&p, 1, timeout_ms);
+    pfd->revents = (short)p.revents;
+    return r;
+#endif
+}
 
 inline bool PlatformStartupNetworking() { return true; }
 inline void PlatformShutdownNetworking() {}

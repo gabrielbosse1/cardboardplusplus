@@ -94,11 +94,8 @@ struct TestClient {
     bool RecvAll(char* data, size_t n) {
         size_t got = 0;
         while (got < n) {
-            fd_set fds;
-            FD_ZERO(&fds);
-            FD_SET(sock, &fds);
-            struct timeval tv{recv_wait_ms / 1000, (recv_wait_ms % 1000) * 1000};
-            int sr = select((int)sock + 1, &fds, nullptr, nullptr, &tv);
+            cbpp::PlatformPollFd pfd{sock, POLLRDNORM, 0};
+            int sr = cbpp::PlatformPollRead(&pfd, recv_wait_ms);
             if (sr <= 0) return false; // idle budget elapsed or socket error
             ssize_t r = recv(sock, data + got, n - got, 0);
             if (r <= 0) return false;
@@ -119,6 +116,7 @@ struct TestClient {
         sock = -1;
         open = false;
     }
+    ~TestClient() { Close(); }
     // Handshake helper: hello + hello_reply.
     Json Hello() {
         SendText("{\"type\":\"hello\",\"protocol\":2,\"client\":\"test\",\"version\":\"t1\"}");
