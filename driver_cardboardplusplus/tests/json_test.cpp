@@ -97,7 +97,7 @@ int main() {
     {
         Json f = Json::OfObj();
         f.Set("nan", Json::OfReal(std::nan("")));
-        f.Set("inf", Json::OfReal(1.0 / 0.0));
+        f.Set("inf", Json::OfReal(HUGE_VAL));  // MSVC C2124s on constant 1.0/0.0
         Json back;
         Check(Parses(f.Dump(), back), "NaN/Inf serialize as null and re-parse");
     }
