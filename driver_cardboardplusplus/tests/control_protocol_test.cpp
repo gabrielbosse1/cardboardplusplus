@@ -142,6 +142,11 @@ struct TestClient {
 };
 
 int main() {
+    // Winsock needs explicit startup on Windows (no-op on POSIX).
+    if (!cbpp::PlatformStartupNetworking()) {
+        printf("networking init failed\n");
+        return 2;
+    }
     DriverSettings settings("");
     bool applyOk = true;
     settings.SetApplyFn([&](const std::string& id, const Json& value, std::string&) {
