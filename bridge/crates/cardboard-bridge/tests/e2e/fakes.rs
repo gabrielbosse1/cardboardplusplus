@@ -307,8 +307,21 @@ pub fn sidecar() -> &'static FakeSidecar {
 }
 impl FakeSidecar {
     fn new() -> FakeSidecar {
-        let listener = crate::support::bind_reusable_tcp_listener(MEDIAPIPE_PORT)
-            .expect("fake sidecar bind 42073 (stop mediapipe python)");
+        // A previous test target can leave a live holder on the port for a
+        // moment (an orphaned real sidecar outlives its bridge); wait it out
+        // instead of failing every sidecar test on one overlap. SO_REUSEADDR
+        // (in bind_reusable_tcp_listener) covers TIME_WAIT leftovers; only an
+        // actively LISTENING socket needs the wait.
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let listener = loop {
+            match crate::support::bind_reusable_tcp_listener(MEDIAPIPE_PORT) {
+                Ok(l) => break l,
+                Err(e) if e.kind() == ErrorKind::AddrInUse && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => panic!("fake sidecar bind 42073 (stop mediapipe python): {e} — something listened on the port for the full 15s wait"),
+            }
+        };
         let accept_side = listener.try_clone().unwrap();
         accept_side.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));

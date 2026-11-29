@@ -475,6 +475,17 @@ wire constant, update ALL of:
    working. Do not "keep" sockets alive with `mem::forget` to dodge TIME_WAIT — process exit
    closes them anyway, and a leaked fd hides real disconnect handling.
 
+10. **Never spawn the real MediaPipe sidecar during tests; always reap it** —
+   `spawn_mediapipe_server` refuses to spawn when `CARDBOARD_TEST_MODE=1` (set by the e2e
+   harness on every bridge it launches) or under `cfg!(test)` (in-process `AppCore::new`
+   in lib unittests). A real sidecar spawned by one test target outlives its bridge by
+   seconds and holds 42073 LISTEN, which fails the next target's fake-sidecar bind with
+   AddrInUse across the board (SO_REUSEADDR does not help against a live LISTEN). The
+   sidecar child is killed/reaped in `AppCore::drop`; the e2e harness starts the bridge
+   in its own process group and SIGKILLs the group on drop. The CI runs the suite twice
+   back-to-back and `tests/sidecar_rebind.rs` runs first, so any port-ownership
+   regression fails CI instead of the next local run.
+
 ---
 
 ## Before You Edit: Checklist
