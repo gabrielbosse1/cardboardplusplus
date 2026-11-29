@@ -142,15 +142,25 @@ impl Bridge {
             }
         }
         let port = NEXT_REST.fetch_add(1, Ordering::Relaxed);
-        let child = Command::new(env!("CARGO_BIN_EXE_cardboard-bridge-svc"))
-            .arg("--headless")
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cardboard-bridge-svc"));
+        cmd.arg("--headless")
             .env("CARDBOARD_BRIDGE_PORT", port.to_string())
             .env("CARDBOARD_DEBUG", "1")
+            // The bridge must never spawn the real python sidecar during a
+            // test run; the fake sidecar is the only owner of 42073.
+            .env("CARDBOARD_TEST_MODE", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn cardboard-bridge-svc");
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Own process group: killing the bridge at test end must take any
+            // grandchild it started with it, not leave an orphan holding a
+            // fixed wire port.
+            cmd.process_group(0);
+        }
+        let child = cmd.spawn().expect("spawn cardboard-bridge-svc");
         let bridge = Bridge { child, http: Http { port } };
         let deadline = Instant::now() + Duration::from_secs(15);
         while !bridge.http.healthy() {
@@ -192,6 +202,13 @@ impl Bridge {
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            // The bridge runs in its own process group, so the group SIGKILL
+            // reaches any grandchild (a sidecar it spawned) the bridge's own
+            // shutdown can no longer reap after this kill.
+            unsafe { libc::killpg(self.child.id() as i32, libc::SIGKILL) };
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

@@ -282,6 +282,15 @@ pub struct AppliedSettings {
     pub bitrate_mbps: i32,
     pub encoder: String,
 }
+/// Whether this process may spawn the real python sidecar. Pure so the
+/// test-mode policy is unit-testable without touching the wire port.
+fn sidecar_spawn_allowed(test_mode_env: Option<String>, compiling_for_test: bool) -> bool {
+    if test_mode_env.as_deref() == Some("1") {
+        return false;
+    }
+    !compiling_for_test
+}
+
 /// Starts the hand-tracking sidecar chain at bridge boot: reuses a healthy
 /// server when one already listens (dev restarts), reclaims the port from a
 /// stale python holder, else spawns mediapipe_server.py next to the binary
@@ -291,6 +300,17 @@ pub struct AppliedSettings {
 /// pub(crate) so the camera detect loop can respawn a sidecar that died
 /// mid-session; returns (None, None) when hands stay off but the bridge runs.
 pub(crate) fn spawn_mediapipe_server(state: &SharedState) -> (Option<MediapipeClient>, Option<Child>) {
+    // Test runs own port 42073 through the fake sidecar; a real python
+    // spawn here fights it for the fixed wire port across cargo's test
+    // targets (one target's orphan holds the port while the next binds).
+    // cfg!(test) covers in-process AppCore builds (lib unittests);
+    // CARDBOARD_TEST_MODE=1 covers bridge binaries the e2e harness starts.
+    if !sidecar_spawn_allowed(std::env::var("CARDBOARD_TEST_MODE").ok(), cfg!(test)) {
+        if let Ok(mut s) = state.lock() {
+            s.push_log("mediapipe: test mode, real sidecar spawn suppressed; hands use whatever listens on 42073".into());
+        }
+        return (None, None);
+    }
     let (d, p, t) = match state.lock() {
         Ok(s) => (
             s.hand_min_detection as f32 / 100.0,
@@ -506,6 +526,18 @@ fn log_ffmpeg_version(state: &SharedState) {
 /// slot, the ffmpeg decode child, and the MediaPipe client/child. All net
 /// loops and installers run from here; main.rs only renders snapshots.
 #[derive(Clone)]
+/// Normal shutdown reaps the sidecar child: a bridge that exits without
+/// killing python leaves it holding the wire port for its whole linger.
+impl Drop for AppCore {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.mediapipe_proc.lock() {
+            if let Some(child) = slot.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
 pub struct AppCore {
     state: SharedState,
     preview_frame: Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>,
@@ -1686,6 +1718,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(result.is_ok(), "install failed: {result:?}");
         assert!(installed, "driver .so was not installed without a checkout");
+    }
+    #[test]
+    fn sidecar_spawn_policy_blocks_test_runs_and_allows_production() {
+        assert!(sidecar_spawn_allowed(None, false), "production spawns the sidecar");
+        assert!(!sidecar_spawn_allowed(Some("1".into()), false), "harness-launched bridges never spawn");
+        assert!(!sidecar_spawn_allowed(None, true), "lib unittest AppCore builds never spawn");
+        assert!(!sidecar_spawn_allowed(Some("1".into()), true), "both guards together still refuse");
+        assert!(sidecar_spawn_allowed(Some("0".into()), false), "only the exact sentinel disables the spawn");
+    }
+    #[test]
+    fn appcore_test_builds_never_spawn_the_real_sidecar() {
+        let state: SharedState = Arc::new(std::sync::Mutex::new(crate::app::AppState::default()));
+        let (client, child) = spawn_mediapipe_server(&state);
+        assert!(client.is_none() && child.is_none(), "test builds must return no sidecar client and no child");
     }
     #[test]
     fn preview_watchdog_restarts_after_decode_handle_clears() {

@@ -16,12 +16,26 @@ jobs:
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
 
+    - name: Sidecar rebind guard
+      # Own step, before the suite: cargo stops the whole invocation at the
+      # first failing test binary, so a failing e2e would otherwise prevent
+      # this guard from ever running.
+      shell: pwsh
+      run: cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
+
     - name: Run bridge tests
       shell: pwsh
       run: |
-        # Tee the output so failures reach the annotation budget (job logs
-        # themselves are not retrievable from this setup).
-        cargo test --manifest-path bridge/Cargo.toml 2>&1 | Tee-Object -FilePath cargo-test.log
+        # --test-threads=1: the e2e fixtures bind fixed machine-wide wire ports
+        # (the suites serialize through harness::serial regardless).
+        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
+        exit $LASTEXITCODE
+    - name: Bridge tests (second back-to-back run)
+      # The fixed wire ports must rebind immediately after a full suite exit;
+      # this step is the standing proof (no manual pkill between runs).
+      shell: pwsh
+      run: |
+        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
         exit $LASTEXITCODE
     - name: Bridge failure annotations
       # Fatal lines live at the END of the log (warnings precede them and
@@ -65,6 +79,12 @@ jobs:
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
 
+    - name: Sidecar rebind guard
+      # Own step, before the suite: cargo stops the whole invocation at the
+      # first failing test binary, so a failing e2e would otherwise prevent
+      # this guard from ever running.
+      run: cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
+
     - name: cargo check (short-format diagnostics)
       run: |
         cargo check --manifest-path bridge/Cargo.toml --all-targets --message-format=short 2> check.log || true
@@ -75,6 +95,12 @@ jobs:
       run: |
         # --test-threads=1: the e2e fixtures bind fixed wire-contract ports,
         # so the suite is serialized by design (see harness::serial).
+        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
+        exit ${PIPESTATUS[0]}
+    - name: Bridge tests (second back-to-back run)
+      # The fixed wire ports must rebind immediately after a full suite exit;
+      # this step is the standing proof (no manual pkill between runs).
+      run: |
         cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
         exit ${PIPESTATUS[0]}
     - name: Bridge failure annotations
