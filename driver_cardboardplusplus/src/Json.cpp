@@ -37,7 +37,7 @@ struct Parser {
             case '{': return Object(out);
             case '[': return Array(out);
             case '"': {
-                out.kind = Json::Kind::String;
+                out.kind = Json::Kind::JString;
                 return String(out.text);
             }
             case 't': return Literal(out, "true", Json::Bool(true));
@@ -278,7 +278,7 @@ void EscapeInto(const std::string& in, std::string& out) {
 }
 
 void DumpNumber(const Json& j, std::string& out) {
-    if (j.kind == Json::Kind::Int) {
+    if (j.kind == Json::Kind::JInt) {
         char buf[32];
         snprintf(buf, sizeof(buf), "%lld", (long long)j.integer);
         out += buf;
@@ -302,12 +302,12 @@ void DumpInto(const Json& j, std::string& out, int depth) {
         return;
     }
     switch (j.kind) {
-        case Json::Kind::Null: out += "null"; break;
-        case Json::Kind::Bool: out += j.boolean ? "true" : "false"; break;
-        case Json::Kind::Int:
-        case Json::Kind::Real: DumpNumber(j, out); break;
-        case Json::Kind::String: EscapeInto(j.text, out); break;
-        case Json::Kind::Array: {
+        case Json::Kind::JNull: out += "null"; break;
+        case Json::Kind::JBool: out += j.boolean ? "true" : "false"; break;
+        case Json::Kind::JInt:
+        case Json::Kind::JReal: DumpNumber(j, out); break;
+        case Json::Kind::JString: EscapeInto(j.text, out); break;
+        case Json::Kind::JArray: {
             out.push_back('[');
             bool first = true;
             for (const auto& item : j.array) {
@@ -318,7 +318,7 @@ void DumpInto(const Json& j, std::string& out, int depth) {
             out.push_back(']');
             break;
         }
-        case Json::Kind::Object: {
+        case Json::Kind::JObject: {
             out.push_back('{');
             bool first = true;
             for (const auto& kv : j.object) {

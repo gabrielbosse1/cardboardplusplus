@@ -48,13 +48,13 @@ bool JsonEqual(const Json& a, const Json& b) {
         return false;
     }
     switch (a.kind) {
-        case Json::Kind::Null: return true;
-        case Json::Kind::Bool: return a.boolean == b.boolean;
-        case Json::Kind::Int: return a.integer == b.integer;
-        case Json::Kind::Real: return a.real == b.real;
-        case Json::Kind::String: return a.text == b.text;
-        case Json::Kind::Array:
-        case Json::Kind::Object: return a.Dump() == b.Dump();
+        case Json::Kind::JNull: return true;
+        case Json::Kind::JBool: return a.boolean == b.boolean;
+        case Json::Kind::JInt: return a.integer == b.integer;
+        case Json::Kind::JReal: return a.real == b.real;
+        case Json::Kind::JString: return a.text == b.text;
+        case Json::Kind::JArray:
+        case Json::Kind::JObject: return a.Dump() == b.Dump();
     }
     return false;
 }
