@@ -864,7 +864,7 @@ mod tests {
         );
         let s = state.lock().unwrap();
         assert_eq!(s.settings.driver_version, "itest");
-        assert_eq!(s.settings.rows[0].id, "stream.width");
+        assert_eq!(s.settings.rows[0].cap.id, "stream.width");
         assert_eq!(s.settings.rows[0].effective, json!(1920));
         assert!(!s.settings.stale);
     }
@@ -936,7 +936,7 @@ mod tests {
                         .settings
                         .rows
                         .iter()
-                        .any(|r| r.id == "stream.enabled" && r.effective == json!(false))
+                        .any(|r| r.cap.id == "stream.enabled" && r.effective == json!(false))
             }, Duration::from_secs(6)),
             "broadcast never landed: {:?}",
             state.lock().unwrap().settings
@@ -969,7 +969,7 @@ mod tests {
                 s.settings
                     .rows
                     .iter()
-                    .find(|r| r.id == "stream.width")
+                    .find(|r| r.cap.id == "stream.width")
                     .map(|r| r.effective == json!(2560))
                     .unwrap_or(false)
             }, Duration::from_secs(3)),
