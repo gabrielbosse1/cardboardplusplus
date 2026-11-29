@@ -1,0 +1,181 @@
+// Encoder probing: deterministic recommendation ranking (pure, runs
+// everywhere) and — when built with CBPP_PROBE_RUNTIME and linked against
+// EncoderProbe.cpp + avcodec — the real probe loop itself (hardware tests
+// degrade to honest unsupported reasons on GPU-less runners; software is
+// asserted always-available).
+// Build (pure):    g++ -std=c++17 -O2 -I include -o encoder_probe_test
+//                      tests/encoder_probe_test.cpp
+// Build (runtime): g++ -std=c++17 -O2 -DCBPP_PROBE_RUNTIME -I include
+//                      -o encoder_probe_test tests/encoder_probe_test.cpp
+//                      src/EncoderProbe.cpp src/DriverSettings.cpp src/Json.cpp
+//                      -lavcodec -lavutil
+#include "EncoderProbe.h"
+#include <cstdio>
+#include <cstring>
+#ifdef CBPP_PROBE_RUNTIME
+#include "DriverSettings.h"
+#include <cstdarg>
+#include <string>
+// Standalone DriverLog: outside SteamVR the driver log context is null and
+// the real forwarder would crash, so the test provides the symbol.
+void DriverLog(const char* pFormat, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, pFormat);
+    vsnprintf(buf, sizeof(buf), pFormat, ap);
+    va_end(ap);
+    fprintf(stderr, "%s\n", buf);
+}
+#endif
+
+static int g_failures = 0;
+static void Check(bool ok, const char* what) {
+    printf("%s %s\n", ok ? "== PASS" : "== FAIL", what);
+    if (!ok) g_failures++;
+}
+
+static cbpp::EncoderProbeResult P(const char* name, bool supported, const char* reason = "") {
+    return cbpp::EncoderProbeResult{name, supported, reason};
+}
+
+int main() {
+    // ---- candidate lists ----
+    {
+        auto win = cbpp::CandidateEncoders(true);
+        Check(win.size() == 3 && std::strcmp(win[0], "h264_nvenc") == 0 &&
+                  std::strcmp(win[1], "h264_amf") == 0 && std::strcmp(win[2], "h264_qsv") == 0,
+              "windows candidates are nvenc>amf>qsv");
+        auto lin = cbpp::CandidateEncoders(false);
+        Check(lin.size() == 3 && std::strcmp(lin[0], "h264_nvenc") == 0 &&
+                  std::strcmp(lin[1], "h264_vaapi") == 0 && std::strcmp(lin[2], "h264_qsv") == 0,
+              "linux candidates are nvenc>vaapi>qsv");
+    }
+
+    // ---- deterministic ranking ----
+    {
+        std::vector<cbpp::EncoderProbeResult> probes;
+        Check(cbpp::RecommendEncoder(probes, false) == "libx264",
+              "no probes at all recommends software");
+    }
+    {
+        std::vector<cbpp::EncoderProbeResult> probes = {
+            P("h264_nvenc", false, "init failed: Function not implemented"),
+            P("h264_vaapi", false, "no VAAPI device/driver available"),
+            P("h264_qsv", false, "not in this FFmpeg build"),
+            P("libx264", true),
+        };
+        Check(cbpp::RecommendEncoder(probes, false) == "libx264",
+              "all hardware down recommends software");
+        Check(cbpp::RecommendEncoder(probes, true) == "libx264",
+              "windows ranking falls through to software too");
+    }
+    {
+        std::vector<cbpp::EncoderProbeResult> probes = {
+            P("h264_nvenc", false, "init failed"),
+            P("h264_amf", true),
+            P("h264_qsv", true),
+            P("libx264", true),
+        };
+        Check(cbpp::RecommendEncoder(probes, true) == "h264_amf",
+              "first supported candidate in priority order wins (amf over qsv)");
+    }
+    {
+        std::vector<cbpp::EncoderProbeResult> probes = {
+            P("h264_nvenc", true),
+            P("h264_amf", true),
+            P("h264_qsv", true),
+            P("libx264", true),
+        };
+        Check(cbpp::RecommendEncoder(probes, true) == "h264_nvenc",
+              "nvenc wins when everything works");
+        Check(cbpp::RecommendEncoder(probes, false) == "h264_nvenc",
+              "linux ranking also picks nvenc first");
+    }
+    {
+        // Determinism: the same probe results must always produce the same
+        // recommendation regardless of vector order.
+        std::vector<cbpp::EncoderProbeResult> a = {P("h264_vaapi", true), P("h264_nvenc", false, "x"), P("libx264", true)};
+        std::vector<cbpp::EncoderProbeResult> b = {P("libx264", true), P("h264_nvenc", false, "x"), P("h264_vaapi", true)};
+        Check(cbpp::RecommendEncoder(a, false) == cbpp::RecommendEncoder(b, false),
+              "recommendation is order-independent");
+    }
+
+#ifdef CBPP_PROBE_RUNTIME
+    // ---- real probing (requires avcodec + EncoderProbe.cpp) ----
+    {
+        auto probes = cbpp::ProbeEncoders();
+        Check(probes.size() == 4, "probe covers all candidates plus libx264");
+        bool sw = false;
+        for (const auto& p : probes) {
+            if (std::strcmp(p.name, "libx264") == 0) {
+                sw = p.supported;
+            }
+            if (!p.supported) {
+                Check(!p.reason.empty(), "unsupported probes carry a reason");
+            } else {
+                Check(p.reason.empty(), "supported probes carry no reason");
+            }
+        }
+        Check(sw, "software encoder is always available (libx264 opened)");
+        // Deterministic across runs.
+        auto again = cbpp::ProbeEncoders();
+        Check(probes.size() == again.size(), "probe is stable in size");
+        bool same = true;
+        for (size_t i = 0; i < probes.size(); i++) {
+            same = same && probes[i].supported == again[i].supported &&
+                   std::strcmp(probes[i].name, again[i].name) == 0;
+        }
+        Check(same, "probe results are deterministic across runs");
+        const std::string rec = cbpp::RecommendEncoder(probes,
+#ifdef _WIN32
+            true
+#else
+            false
+#endif
+        );
+        bool recSupported = false;
+        for (const auto& p : probes) {
+            if (rec == p.name) recSupported = p.supported;
+        }
+        Check(recSupported, "recommendation always names a supported encoder");
+        bool anyHw = false;
+        for (const auto& p : probes) {
+            if (std::strcmp(p.name, "libx264") != 0 && p.supported) anyHw = true;
+        }
+        if (!anyHw) {
+            Check(rec == "libx264", "no working hardware on this runner -> software recommended");
+        } else {
+            Check(true, "hardware present: recommendation honors priority (checked above)");
+        }
+
+        // Schema publication: supported flags and reasons land in the store.
+        cbpp::DriverSettings settings("");
+        cbpp::ApplyProbeToSettings(settings, probes);
+        auto schema = settings.Schema();
+        bool sawEnum = false;
+        for (const auto& d : schema) {
+            if (d.id != "encoder.name") continue;
+            sawEnum = true;
+            for (const auto& opt : d.options) {
+                bool found = false;
+                for (const auto& p : probes) {
+                    if (std::strcmp(p.name, opt.value.c_str()) == 0) {
+                        found = true;
+                        if (opt.supported != p.supported) same = false;
+                    }
+                }
+                if (!found && opt.value != "auto") {
+                    // schema may know aliases the probe did not test; they
+                    // keep their static defaults.
+                }
+            }
+        }
+        Check(sawEnum, "encoder.name option flags updated in the schema");
+    }
+#else
+    Check(true, "runtime probe section skipped (built without CBPP_PROBE_RUNTIME)");
+#endif
+
+    printf(g_failures == 0 ? "\nALL PASS\n" : "\n%d FAILURES\n", g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

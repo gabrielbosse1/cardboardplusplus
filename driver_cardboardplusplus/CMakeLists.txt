@@ -59,6 +59,7 @@ set(CBPP_SOURCES
     src/UdpTransport.cpp
     src/BridgeServer.cpp
     src/Json.cpp
+    src/EncoderProbe.cpp
     src/DriverSettings.cpp
     src/ControlServer.cpp
     src/EncoderSetup.cpp
