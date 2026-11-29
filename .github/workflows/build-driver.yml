@@ -123,36 +123,6 @@ jobs:
       run: |
         # cl is not on PATH in a bare pwsh shell; enter the VS dev environment first,
         # same as scripts/compile-driver.ps1 does locally.
-        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-        $vsRoot = & $vswhere -latest -property installationPath
-        $devCmd = Join-Path $vsRoot "Common7\Tools\VsDevCmd.bat"
-        cmd /c "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++14 /I driver_cardboardplusplus\include /Fe:driver_tests.exe /Fo:driver_tests_ driver_cardboardplusplus\tests\test_wire_protocol.cpp"
-        if ($LASTEXITCODE -ne 0) { throw "driver test compile failed (cl exit $LASTEXITCODE)" }
-        .\driver_tests.exe
-        if ($LASTEXITCODE -ne 0) { throw "driver tests failed" }
-        cmd /c "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++14 /I driver_cardboardplusplus\include /Fe:eye_format_tests.exe /Fo:eye_format_tests_ driver_cardboardplusplus\tests\test_eye_format.cpp"
-        if ($LASTEXITCODE -ne 0) { throw "eye format test compile failed (cl exit $LASTEXITCODE)" }
-        .\eye_format_tests.exe
-        if ($LASTEXITCODE -ne 0) { throw "eye format tests failed" }
-        # Pure encoder unit tests (H.264 helper matrix + settings validation):
-        # no FFmpeg/Vulkan needed; the lavapipe-linked phases run on Linux CI.
-        cmd /c "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:encoder_unit_tests.exe /Fo:encoder_unit_tests_ driver_cardboardplusplus\tests\encoder_unit_test.cpp"
-        if ($LASTEXITCODE -ne 0) { throw "encoder unit test compile failed (cl exit $LASTEXITCODE)" }
-        .\encoder_unit_tests.exe
-        if ($LASTEXITCODE -ne 0) { throw "encoder unit tests failed" }
-        # Compose fence-wait policy: a transient timeout must drop one frame,
-        # not disable the pipeline for the rest of the session.
-        cmd /c "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:fence_wait_policy_tests.exe /Fo:fence_wait_policy_tests_ driver_cardboardplusplus\tests\fence_wait_policy_test.cpp"
-        if ($LASTEXITCODE -ne 0) { throw "fence wait policy test compile failed (cl exit $LASTEXITCODE)" }
-        .\fence_wait_policy_tests.exe
-        if ($LASTEXITCODE -ne 0) { throw "fence wait policy tests failed" }
-        cmd /c "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:bounds_normalize_tests.exe /Fo:bounds_normalize_tests_ driver_cardboardplusplus\tests\bounds_normalize_test.cpp"
-        if ($LASTEXITCODE -ne 0) { throw "bounds normalize test compile failed (cl exit $LASTEXITCODE)" }
-        .\bounds_normalize_tests.exe
-        if ($LASTEXITCODE -ne 0) { throw "bounds normalize tests failed" }
-        # M5.3 Windows parity for the settings plane: JSON store, settings
-        # store, and protocol v2 control server over real loopback sockets.
-        # The control server links Winsock; Platform.h selects it on _WIN32.
         function Run-Checked([string]$what, [string]$cmdline) {
           $out = cmd /c $cmdline 2>&1
           $out | ForEach-Object { "$_" } | Select-Object -Last 30 | ForEach-Object { Write-Host $_ }
@@ -161,6 +131,37 @@ jobs:
             throw "$what failed (exit $LASTEXITCODE)"
           }
         }
+
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vsRoot = & $vswhere -latest -property installationPath
+        $devCmd = Join-Path $vsRoot "Common7\Tools\VsDevCmd.bat"
+        Run-Checked "driver tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++14 /I driver_cardboardplusplus\include /Fe:driver_tests.exe /Fo:driver_tests_ driver_cardboardplusplus\tests\test_wire_protocol.cpp"
+        if ($LASTEXITCODE -ne 0) { throw "driver test compile failed (cl exit $LASTEXITCODE)" }
+        .\driver_tests.exe
+        if ($LASTEXITCODE -ne 0) { throw "driver tests failed" }
+        Run-Checked "eye format tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++14 /I driver_cardboardplusplus\include /Fe:eye_format_tests.exe /Fo:eye_format_tests_ driver_cardboardplusplus\tests\test_eye_format.cpp"
+        if ($LASTEXITCODE -ne 0) { throw "eye format test compile failed (cl exit $LASTEXITCODE)" }
+        .\eye_format_tests.exe
+        if ($LASTEXITCODE -ne 0) { throw "eye format tests failed" }
+        # Pure encoder unit tests (H.264 helper matrix + settings validation):
+        # no FFmpeg/Vulkan needed; the lavapipe-linked phases run on Linux CI.
+        Run-Checked "encoder unit tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:encoder_unit_tests.exe /Fo:encoder_unit_tests_ driver_cardboardplusplus\tests\encoder_unit_test.cpp"
+        if ($LASTEXITCODE -ne 0) { throw "encoder unit test compile failed (cl exit $LASTEXITCODE)" }
+        .\encoder_unit_tests.exe
+        if ($LASTEXITCODE -ne 0) { throw "encoder unit tests failed" }
+        # Compose fence-wait policy: a transient timeout must drop one frame,
+        # not disable the pipeline for the rest of the session.
+        Run-Checked "fence wait policy tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:fence_wait_policy_tests.exe /Fo:fence_wait_policy_tests_ driver_cardboardplusplus\tests\fence_wait_policy_test.cpp"
+        if ($LASTEXITCODE -ne 0) { throw "fence wait policy test compile failed (cl exit $LASTEXITCODE)" }
+        .\fence_wait_policy_tests.exe
+        if ($LASTEXITCODE -ne 0) { throw "fence wait policy tests failed" }
+        Run-Checked "bounds normalize tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:bounds_normalize_tests.exe /Fo:bounds_normalize_tests_ driver_cardboardplusplus\tests\bounds_normalize_test.cpp"
+        if ($LASTEXITCODE -ne 0) { throw "bounds normalize test compile failed (cl exit $LASTEXITCODE)" }
+        .\bounds_normalize_tests.exe
+        if ($LASTEXITCODE -ne 0) { throw "bounds normalize tests failed" }
+        # M5.3 Windows parity for the settings plane: JSON store, settings
+        # store, and protocol v2 control server over real loopback sockets.
+        # The control server links Winsock; Platform.h selects it on _WIN32.
         Run-Checked "json tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:json_tests.exe driver_cardboardplusplus\tests\json_test.cpp driver_cardboardplusplus\src\Json.cpp /link /MACHINE:X64"
         Run-Checked "json tests run" ".\json_tests.exe"
         Run-Checked "driver settings tests compile" "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:driver_settings_tests.exe driver_cardboardplusplus\tests\driver_settings_test.cpp driver_cardboardplusplus\src\DriverSettings.cpp driver_cardboardplusplus\src\Json.cpp /link /MACHINE:X64"
