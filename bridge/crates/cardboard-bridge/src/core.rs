@@ -671,7 +671,7 @@ impl AppCore {
             s.settings.last_result = Some(crate::app::SettingsOpResult {
                 id: id.to_string(),
                 ok: false,
-                text: reason,
+                text: reason.clone(),
                 at: std::time::Instant::now(),
             });
             s.push_log(format!("[settings] {id}: {reason}"));

@@ -509,7 +509,7 @@ mod tests {
     use crate::app::AppState;
     use crate::net::settings_client::{ApplyMode, SettingCap, SettingKind};
     use serde_json::json;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
