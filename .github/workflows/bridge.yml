@@ -54,8 +54,8 @@ jobs:
     - name: Bridge failure annotations
       if: failure()
       run: |
-        grep -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true
-        while IFS= read -r line; do echo "::error::${line:0:220}"; done < <(grep -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true)
+        grep -a -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true
+        while IFS= read -r line; do echo "::error::${line:0:220}"; done < <(grep -a -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true)
 
   installer:
     # Web Setup.exe compiles offline (payload downloads at install time),

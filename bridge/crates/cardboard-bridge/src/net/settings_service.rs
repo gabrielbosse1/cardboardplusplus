@@ -303,7 +303,7 @@ fn ready_session(state: &SharedState, rx: &Receiver<SettingsCommand>, client: &m
 fn handle_command(state: &SharedState, client: &mut SettingsClient, cmd: SettingsCommand) {
     let note = |state: &SharedState, id: &str, ok: bool, text: String| {
         if let Ok(mut s) = state.lock() {
-            s.settings.last_result = Some(SettingsOpResult { id: id.to_string(), ok, text, at: Instant::now() });
+            s.settings.last_result = Some(SettingsOpResult { id: id.to_string(), ok, text: text.clone(), at: Instant::now() });
             s.push_log(format!("[settings] {id}: {text}"));
         }
     };

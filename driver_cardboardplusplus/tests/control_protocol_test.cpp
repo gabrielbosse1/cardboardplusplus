@@ -209,6 +209,131 @@ int main() {
         c.Close();
     }
 
+    // --- M5.1 robustness expansion: framing and lifecycle edge cases ---
+    {
+        // Truncated frame header: 2 bytes then close. The server must not
+        // crash; the next client gets a clean handshake.
+        TestClient c;
+        c.Connect(kPort);
+        const char half[2] = {(char)0x10, (char)0x00};
+        c.SendRaw(half, 2);
+        c.Close();
+        TestClient c2;
+        Check(c2.Connect(kPort) && c2.Hello().Find("type") &&
+                  c2.Hello().Find("type")->text == "hello_reply",
+              "server survives a truncated frame header");
+        c2.Close();
+    }
+    {
+        // Length 0 and length 1 headers: outside [2, 1 MiB] -> disconnect.
+        for (uint32_t bad : {0u, 1u}) {
+            TestClient c;
+            c.Connect(kPort);
+            char hdr[4];
+            for (int i = 0; i < 4; i++) hdr[i] = (char)((bad >> (8 * i)) & 0xFF);
+            c.SendRaw(hdr, 4);
+            std::string nothing = c.RecvFrame();
+            Check(nothing.empty(), "len<2 header disconnects (no reply frame)");
+            c.Close();
+        }
+        // A fresh client still works afterwards.
+        TestClient c;
+        Check(c.Connect(kPort) && c.Hello().Find("type"), "server alive after bad headers");
+        c.Close();
+    }
+    {
+        // Length > 1 MiB (a 4 GiB lie) -> disconnect, not an allocation.
+        TestClient c;
+        c.Connect(kPort);
+        char hdr[4] = {(char)0x00, (char)0x00, (char)0x00, (char)0xFF}; // 4 GiB
+        c.SendRaw(hdr, 4);
+        Check(c.RecvFrame().empty(), "oversized declared length disconnects");
+        c.Close();
+    }
+    {
+        // Well-framed but non-object JSON payloads: array, string, number.
+        for (const char* body : {"[1,2,3]", "\"just a string\"", "42"}) {
+            TestClient c;
+            c.Connect(kPort);
+            Json doc = c.Rpc(body);  // Rpc parses the reply
+            Check(doc.Find("code") && doc.Find("code")->text == "bad_message",
+                  "non-object payload refused (bad_message)");
+            c.Close();
+        }
+    }
+    {
+        // Re-hello is the documented contract: a reconnecting client may
+        // re-handshake on the same socket (ControlServer::HandleHello is
+        // reached again), and the session keeps working.
+        TestClient c;
+        c.Connect(kPort);
+        Json first = c.Hello();
+        Check(first.Find("type") && first.Find("type")->text == "hello_reply", "first hello ok");
+        Json second = c.Rpc("{\"type\":\"hello\",\"protocol\":2,\"client\":\"test\",\"version\":\"t1\"}");
+        Check(second.Find("type") && second.Find("type")->text == "hello_reply",
+              "re-hello answered with hello_reply (documented reconnect path)");
+        Json caps = c.Rpc("{\"type\":\"get_capabilities\",\"req\":31}");
+        Check(caps.Find("type") && caps.Find("type")->text == "capabilities",
+              "session survives a re-hello");
+        c.Close();
+    }
+    {
+        // Unknown op type after handshake -> error with code, connection lives.
+        TestClient c;
+        c.Connect(kPort);
+        c.Hello();
+        Json doc = c.Rpc("{\"type\":\"time_travel\",\"req\":41}");
+        Check(doc.Find("req") && doc.Find("req")->integer == 41 &&
+                  (doc.Find("code") != nullptr || doc.Find("type") != nullptr),
+              "unknown op answered (error or typed reply)");
+        c.Close();
+    }
+    {
+        // 100 rapid sequential requests: correlation must stay exact under
+        // pipelined-pressure (each reply matches its own req).
+        TestClient c;
+        c.Connect(kPort);
+        c.Hello();
+        c.DrainBroadcasts();
+        bool allCorrelated = true;
+        for (int i = 0; i < 100; i++) {
+            Json doc = c.Rpc("{\"type\":\"get_capabilities\",\"req\":" + std::to_string(1000 + i) + "}");
+            allCorrelated = allCorrelated && doc.Find("req") &&
+                            doc.Find("req")->integer == (int64_t)(1000 + i) &&
+                            doc.Find("type") && doc.Find("type")->text == "capabilities";
+        }
+        Check(allCorrelated, "100 sequential requests keep req correlation exact");
+        c.Close();
+    }
+    {
+        // Mid-frame disconnect: send a valid header promising a large body,
+        // then close before sending the body. Server must survive.
+        TestClient c;
+        c.Connect(kPort);
+        c.Hello();
+        char hdr[4] = {(char)0x20, (char)0x00, (char)0x00, (char)0x00}; // 32 bytes
+        c.SendRaw(hdr, 4);
+        c.SendRaw("{\"type\":\"get_sta", 14); // half the promised body
+        c.Close();
+        TestClient c2;
+        Check(c2.Connect(kPort) && c2.Hello().Find("type"), "server survives a mid-frame disconnect");
+        c2.Close();
+    }
+    {
+        // Oversize-but-legal payload: a ~900 KiB valid JSON object inside the
+        // cap is answered, not disconnected (bound is exclusive above 1 MiB).
+        TestClient c;
+        c.Connect(kPort);
+        c.Hello();
+        std::string big = "{\"type\":\"get_state\",\"pad\":\"";
+        big += std::string(900 * 1024, 'x');
+        big += "\"}";
+        Json doc = c.Rpc(big);  // Rpc parses the reply
+        Check(doc.Find("type") && doc.Find("type")->text == "state",
+              "900 KiB payload inside the cap processed");
+        c.Close();
+    }
+
     // --- capabilities + state ---
     {
         TestClient c;

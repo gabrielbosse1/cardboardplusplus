@@ -29,6 +29,20 @@ inline std::vector<const char*> CandidateEncoders(bool windows) {
     return {"h264_nvenc", "h264_vaapi", "h264_qsv"};
 }
 
+// Pure stream-safety policy: after how many consecutive encoder-stage
+// failures should the runtime hardware->software fallback trigger, given the
+// current encoder choice? Software never "falls back" to itself; any working
+// hardware choice does at kEncoderFallbackStreak failures. Fault-injection
+// tests exercise the decision table; the encode loop just feeds it.
+constexpr unsigned kEncoderFallbackStreak = 60;
+inline bool ShouldTriggerEncoderFallback(unsigned consecutive_failures,
+                                         const std::string& encoder_choice,
+                                         bool fallback_already_pending) {
+    if (fallback_already_pending) return false;
+    if (encoder_choice == "libx264") return false;
+    return consecutive_failures >= kEncoderFallbackStreak;
+}
+
 // Pure deterministic recommendation: the first supported hardware candidate
 // in candidate order, else libx264. The decision input is the probe result
 // (did the encoder actually open?), never a GPU name or vendor string.
