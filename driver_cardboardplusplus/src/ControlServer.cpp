@@ -9,12 +9,21 @@ constexpr uint32_t kRecvTimeoutMs = 60000;   // idle client reaping
 constexpr uint32_t kSendTimeoutMs = 2000;    // slow-client bound per send
 
 bool SendAll(PlatformSocket sock, const char* data, size_t len, uint32_t timeout_ms) {
-    struct timeval tv;
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
-    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv));
+    // select() gates every send chunk. On Windows a blocking send that hits
+    // SO_SNDTIMEO leaves the socket in an indeterminate state returning
+    // corrupt data, so the timeout is enforced with select instead: a slow
+    // client still fails the send after the budget (and gets dropped), but
+    // the socket is never poisoned mid-life.
     size_t sent = 0;
     while (sent < len) {
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(sock, &wfds);
+        struct timeval tv;
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        int sr = select((int)sock + 1, nullptr, &wfds, nullptr, &tv);
+        if (sr <= 0) return false; // slow client: budget elapsed
         int n = send(sock, data + sent, (int)(len - sent), 0);
         if (n <= 0) {
             int err = PlatformSocketError();
@@ -26,9 +35,20 @@ bool SendAll(PlatformSocket sock, const char* data, size_t len, uint32_t timeout
     return true;
 }
 
-bool RecvAll(PlatformSocket sock, char* data, size_t len) {
+bool RecvAll(PlatformSocket sock, char* data, size_t len, uint32_t timeout_ms) {
+    // Same select() gating as SendAll: a timed-out blocking recv poisons a
+    // Windows socket, so reads wait on select instead. A silent client still
+    // fails the read after the idle budget (idle reaping is unchanged).
     size_t got = 0;
     while (got < len) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(sock, &rfds);
+        struct timeval tv;
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        int sr = select((int)sock + 1, &rfds, nullptr, nullptr, &tv);
+        if (sr <= 0) return false; // idle budget elapsed or socket error
         int n = recv(sock, data + got, (int)(len - got), 0);
         if (n <= 0) {
             int err = PlatformSocketError();
@@ -140,13 +160,8 @@ void ControlServer::AcceptLoop() {
         }
         auto* client = new Client();
         client->sock = s;
-        {
-            uint32_t ms = kRecvTimeoutMs;
-            struct timeval tv;
-            tv.tv_sec = ms / 1000;
-            tv.tv_usec = (ms % 1000) * 1000;
-            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
-        }
+        // Read timeouts are enforced by RecvAll's select gating (SO_RCVTIMEO
+        // would poison a Windows socket when it fires).
         {
             std::lock_guard<std::mutex> lock(clients_mutex_);
             clients_.push_back(client);
@@ -179,14 +194,14 @@ void ControlServer::ReapDeadClients() {
 
 bool ControlServer::ReadFrame(Client* client, std::string& payload, std::string& err) {
     char header[4];
-    if (!RecvAll(client->sock, header, 4)) return false;
+    if (!RecvAll(client->sock, header, 4, kRecvTimeoutMs)) return false;
     uint32_t len = ReadU32Le(header);
     if (len < 2 || len > kMaxFrameBytes) {
         err = "invalid frame length";
         return false;
     }
     payload.resize(len);
-    if (!RecvAll(client->sock, &payload[0], len)) {
+    if (!RecvAll(client->sock, &payload[0], len, kRecvTimeoutMs)) {
         err = "truncated frame";
         return false;
     }
@@ -560,10 +575,16 @@ void ControlServer::BroadcastJson(const Json& doc) {
     }
     for (Client* c : snapshot) {
         if (c->dead.load(std::memory_order_acquire)) continue;
-        std::lock_guard<std::mutex> wl(c->write_mutex);
-        if (c->sock == kInvalidSocket) continue;
-        if (!c->handshaken) continue;  // never broadcast before hello
-        SendJsonLocked(c, doc);
+        {
+            std::lock_guard<std::mutex> wl(c->write_mutex);
+            if (c->sock == kInvalidSocket) continue;
+            if (!c->handshaken) continue;  // never broadcast before hello
+            if (SendJsonLocked(c, doc)) continue;
+        }
+        // The send failed (slow client hit its budget): wake the client's
+        // blocked read so its thread exits and reaps promptly instead of
+        // taxing every later broadcast for the full idle timeout.
+        PlatformShutdownSocket(c->sock);
     }
 }
 
