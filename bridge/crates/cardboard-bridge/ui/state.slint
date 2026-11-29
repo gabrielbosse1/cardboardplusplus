@@ -1,0 +1,173 @@
+// Shared Rust <-> Slint state contract.
+// Preserves all existing BridgeState properties, structs, and callbacks used by
+// main.rs and adds persisted theme/language preferences plus frame-presence flags.
+
+export struct SettingsOptionModel {
+    value: string,
+    supported: bool,
+    reason: string,
+    current: bool,
+}
+
+export struct SettingsRowModel {
+    id: string,
+    label: string,
+    label-pt-br: string,
+    description: string,
+    description-pt-br: string,
+    kind: string,
+    value: string,
+    effective: string,
+    pending: bool,
+    editable: bool,
+    read-only: bool,
+    apply-mode: string,
+    restart-note: string,
+    depends-note: string,
+    min: string,
+    max: string,
+    step: string,
+    options-note: string,
+    options: [SettingsOptionModel],
+}
+
+export global BridgeState {
+    //Persisted UI appearance & localization preferences ("black" | "white", "en" | "pt-BR").
+    in-out property <string> theme-name: "black";
+    in-out property <string> language: "en";
+    callback set-theme(string);
+    callback set-language(string);
+
+    // Progressive disclosure UI state (Stream Advanced & General Diagnostics).
+    in-out property <bool> stream-advanced-open: false;
+    in-out property <bool> diagnostics-open: false;
+
+    // Navigation (0 = Stream, 1 = Hand Tracking, 2 = Controls, 3 = General) + setup wizard.
+    in-out property <int> current-tab: 0;
+    in-out property <int> wizard-step: 0;
+    in-out property <bool> install-busy: false;
+    in-out property <string> install-note: "";
+    in-out property <float> install-progress: 0.0;
+    in-out property <bool> driver-present: false;
+    in-out property <string> steamvr-note: "";
+    in-out property <bool> steamvr-running: false;
+
+    // Live connection & telemetry summary.
+    in-out property <bool> driver-connected: false;
+    in-out property <bool> phone-connected: false;
+    in-out property <bool> encoder-active: false;
+    in-out property <string> encoder-name: "gpu";
+    in-out property <int> stream-fps: 0;
+    in-out property <int> latency-ms: 0;
+    in-out property <int> packets-total: 0;
+    in-out property <int> gyro-fps: 0;
+    in-out property <int> hand-fps: 0;
+
+    // Hand-tracking state & confidence thresholds.
+    in-out property <int> hands-detected: 0;
+    in-out property <int> landmark-count: 21;
+    in-out property <bool> hand-enabled: false;
+    in-out property <bool> hand-overlay: true;
+    in-out property <int> hand-det: 50;
+    in-out property <int> hand-pres: 50;
+    in-out property <int> hand-track: 50;
+
+    // Controls tab: input mode + per-hand gesture slots & anchored editor state.
+    in-out property <int> input-mode: 1;
+    in-out property <bool> controls-applied: false;
+    in-out property <bool> gesture-mirror: true;
+    in-out property <bool> editor-open: false;
+    in-out property <length> editor-anchor-x: 0px;
+    in-out property <length> editor-anchor-y: 0px;
+    in-out property <length> editor-anchor-w: 0px;
+    in-out property <int> sel-hand: 0;
+    in-out property <int> sel-target: 0;
+    in-out property <int> sel-c0-kind: -1;
+    in-out property <int> sel-c0-thresh: 70;
+    in-out property <int> sel-c1-kind: -1;
+    in-out property <int> sel-c1-thresh: 70;
+    in-out property <int> sel-c2-kind: -1;
+    in-out property <int> sel-c2-thresh: 70;
+    in-out property <int> sel-c3-kind: -1;
+    in-out property <int> sel-c3-thresh: 70;
+    in-out property <int> sel-alt-kind: -1;
+    in-out property <int> sel-alt-thresh: 70;
+    in-out property <int> gesture-generation: 0;
+
+    // Stream staged settings & link test.
+    in-out property <int> video-width: 2880;
+    in-out property <int> video-height: 1620;
+    in-out property <int> fps: 60;
+    in-out property <int> bitrate: 20;
+    in-out property <int> encoder-index: 0;
+    in-out property <float> net-decoded-fps: 0.0;
+    in-out property <int> net-stalls: 0;
+    in-out property <bool> link-test-active: false;
+    in-out property <string> link-test-note: "";
+    in-out property <string> phone-ip: "0.0.0.0";
+    in-out property <string> log-text: "";
+    in-out property <string> app-version: "0.1.0";
+
+    // Preview & camera feeds.
+    in-out property <int> preview-driver-fps: 0;
+    in-out property <int> preview-bitrate-kbps: 0;
+    in-out property <int> preview-frames: 0;
+    in-out property <int> preview-drops: 0;
+    in-out property <bool> preview-has-frame: false;
+    in-out property <image> preview-frame;
+    in-out property <bool> camera-has-frame: false;
+    in-out property <image> camera-frame;
+    in-out property <int> camera-fps: 0;
+    in-out property <bool> camera-connected: false;
+
+    // IMU sensor vector readouts.
+    in-out property <string> gyro-x: "0.00";
+    in-out property <string> gyro-y: "0.00";
+    in-out property <string> gyro-z: "0.00";
+    in-out property <string> accel-x: "0.00";
+    in-out property <string> accel-y: "0.00";
+    in-out property <string> accel-z: "0.00";
+    in-out property <string> mag-x: "0.00";
+    in-out property <string> mag-y: "0.00";
+    in-out property <string> mag-z: "0.00";
+
+    // Core callbacks wired in main.rs.
+    callback apply-settings(int, int, int, int, int);
+    callback wizard-done();
+    callback install-driver();
+    callback open-steamvr();
+    callback dismiss-steamvr-running();
+    callback reopen-wizard(int);
+    callback test-link();
+    callback hand-toggled(bool);
+    callback overlay-toggled(bool);
+    callback apply-hand-model(int, int, int);
+
+    // Controls callbacks.
+    callback apply-controls();
+    callback select-gesture-target(int, int);
+    callback set-gesture-target(int, int, int, int, int, int, int, int, int, int);
+    callback mirror-gestures(bool);
+    callback reset-gestures();
+    pure callback row-summary(int, int, int) -> string;
+    pure callback row-bound(int, int) -> bool;
+    pure callback target-part(int) -> int;
+    pure callback target-name(int) -> string;
+
+    // Driver settings protocol v2 state & callbacks (TCP 42075).
+    in-out property <string> settings-status: "connecting";
+    in-out property <bool> settings-stale: false;
+    in-out property <string> settings-error: "";
+    in-out property <string> settings-restart-level: "";
+    in-out property <bool> settings-recovered: false;
+    in-out property <string> settings-driver-version: "";
+    in-out property <bool> settings-last-ok: true;
+    in-out property <string> settings-last-note: "";
+    in-out property <[SettingsRowModel]> settings-rows: [];
+
+    callback settings-edit(string, string);
+    callback settings-reset();
+    callback settings-preset(string);
+    callback settings-export-profile();
+    callback settings-import-profile();
+}

@@ -1,0 +1,854 @@
+import { BridgeState, SettingsRowModel } from "state.slint";
+import { Theme } from "tokens.slint";
+import { I18n } from "i18n.slint";
+
+// Clean 1px structural divider — replaces unnecessary card boxes.
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+// Section heading with optional right-aligned status or action slot; no ALL-CAPS kickers.
+export component SectionHeader inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            wrap: word-wrap;
+        }
+        @children
+    }
+    if root.subtitle != "" : Text {
+        text: root.subtitle;
+        color: Theme.text-secondary;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}
+
+// Collapsible section disclosure button with keyboard focus & chevron cue.
+export component DisclosureHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> summary: "";
+    in-out property <bool> open: false;
+    callback toggled(bool);
+
+    height: 36px;
+    border-radius: Theme.radius-md;
+    background: ta.has-hover ? Theme.control-hover : transparent;
+    border-width: fs.has-focus ? 2px : 0px;
+    border-color: Theme.focus-ring;
+    accessible-role: button;
+    accessible-label: root.title;
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.open = !root.open;
+                root.toggled(root.open);
+                return accept;
+            }
+            return reject;
+        }
+        ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            clicked => {
+                fs.focus();
+                root.open = !root.open;
+                root.toggled(root.open);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.open ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                width: 16px;
+                height: 16px;
+                colorize: Theme.text-secondary;
+            }
+        }
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.summary != "" : Text {
+            text: root.summary;
+            color: Theme.text-muted;
+            font-size: 12px;
+            font-family: Theme.font-mono;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Compact status tag (4px radius, intrinsic width so it never clips).
+export component StateTag inherits Rectangle {
+    in property <string> text;
+    in property <string> tone: "neutral"; // "neutral" | "accent" | "ok" | "warn" | "err"
+
+    height: 20px;
+    preferred-width: tag-txt.preferred-width + 12px;
+    min-width: tag-txt.preferred-width + 12px;
+    border-radius: Theme.radius-sm;
+    background: root.tone == "ok" ? Theme.ok-subtle
+              : root.tone == "warn" ? Theme.warn-subtle
+              : root.tone == "err" ? Theme.err-subtle
+              : root.tone == "accent" ? Theme.accent-subtle
+              : Theme.surface-subtle;
+    border-width: 1px;
+    border-color: root.tone == "ok" ? Theme.ok
+                : root.tone == "warn" ? Theme.warn
+                : root.tone == "err" ? Theme.err
+                : root.tone == "accent" ? Theme.accent
+                : Theme.border;
+    tag-txt := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        color: root.tone == "ok" ? Theme.ok
+             : root.tone == "warn" ? Theme.warn
+             : root.tone == "err" ? Theme.err
+             : root.tone == "accent" ? Theme.accent
+             : Theme.text-secondary;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Calm inline contextual banner for stale/offline/restart/error states.
+export component InlineBanner inherits Rectangle {
+    in property <string> text;
+    in property <string> tone: "warn"; // "info" | "warn" | "err" | "ok"
+
+    height: inner.preferred-height;
+    border-radius: Theme.radius-md;
+    background: root.tone == "err" ? Theme.err-subtle
+              : root.tone == "ok" ? Theme.ok-subtle
+              : root.tone == "info" ? Theme.accent-subtle
+              : Theme.warn-subtle;
+    border-width: 1px;
+    border-color: root.tone == "err" ? Theme.err
+                : root.tone == "ok" ? Theme.ok
+                : root.tone == "info" ? Theme.accent
+                : Theme.warn;
+    inner := HorizontalLayout {
+        width: 100%;
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.tone == "ok" ? @image-url("icons/check.svg") : @image-url("icons/alert.svg");
+                width: 16px;
+                height: 16px;
+                colorize: root.tone == "err" ? Theme.err
+                        : root.tone == "ok" ? Theme.ok
+                        : root.tone == "info" ? Theme.accent
+                        : Theme.warn;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Theme.text-primary;
+            font-size: 12px;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        @children
+    }
+}
+
+// Primary or secondary rectangular desktop button (6px radius, intrinsic text width, keyboard focus).
+export component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    in property <string> tooltip: "";
+    callback clicked;
+
+    height: 32px;
+    min-width: Math.max(52px, btn-txt.preferred-width + 18px);
+    preferred-width: Math.max(52px, btn-txt.preferred-width + 18px);
+    border-radius: Theme.radius-md;
+    background: !root.enabled ? Theme.control-disabled
+              : root.primary ? (ta.pressed ? Theme.accent-active : ta.has-hover ? Theme.accent-hover : Theme.accent)
+              : (ta.pressed ? Theme.control-active : ta.has-hover ? Theme.control-hover : Theme.control-bg);
+    border-width: fs.has-focus ? 2px : (root.primary ? 0px : 1px);
+    border-color: fs.has-focus ? Theme.focus-ring : (root.enabled ? Theme.border-strong : Theme.border);
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if root.enabled && (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                if root.enabled {
+                    fs.focus();
+                    root.clicked();
+                }
+            }
+        }
+    }
+
+    btn-txt := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        color: !root.enabled ? Theme.text-disabled
+             : root.primary ? Theme.on-accent
+             : Theme.text-primary;
+        font-size: 12px;
+        font-weight: root.primary ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Custom Black/White-themed single-line text input (replaces std-widgets LineEdit).
+export component ThemedField inherits Rectangle {
+    in property <bool> enabled: true;
+    in-out property <string> text: "";
+    in property <string> accessible-name: "";
+    callback edited(string);
+    callback accepted(string);
+
+    width: 70px;
+    height: 30px;
+    border-radius: Theme.radius-md;
+    background: root.enabled ? Theme.control-bg : Theme.control-disabled;
+    border-width: ti.has-focus ? 2px : 1px;
+    border-color: ti.has-focus ? Theme.focus-ring : (root.enabled ? Theme.border-strong : Theme.border);
+    clip: true;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+        clicked => { ti.focus(); }
+    }
+
+    ti := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: 100%;
+        enabled: root.enabled;
+        single-line: true;
+        vertical-alignment: center;
+        color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+        font-size: 12px;
+        font-family: Theme.font-mono;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+        text <=> root.text;
+        accessible-role: text-input;
+        accessible-label: root.accessible-name;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+}
+
+// Compact square icon button for steppers, modal close, and inline actions.
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: 28px;
+    height: 28px;
+    border-radius: Theme.radius-md;
+    background: !root.enabled ? Theme.control-disabled
+              : ta.pressed ? Theme.control-active
+              : ta.has-hover ? Theme.control-hover
+              : Theme.control-bg;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus ? Theme.focus-ring : (root.enabled ? Theme.border-strong : Theme.border);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if root.enabled && (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                if root.enabled {
+                    fs.focus();
+                    root.clicked();
+                }
+            }
+        }
+    }
+
+    Image {
+        source: root.icon;
+        width: 14px;
+        height: 14px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: root.enabled ? Theme.text-primary : Theme.text-disabled;
+    }
+}
+
+// Single option inside a segmented control bar (4px inner radius inside a 6px track).
+export component SegmentOption inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 28px;
+    min-width: Math.max(44px, seg-txt.preferred-width + 18px);
+    preferred-width: Math.max(44px, seg-txt.preferred-width + 18px);
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.accent
+              : !root.enabled ? transparent
+              : ta.has-hover ? Theme.control-hover
+              : transparent;
+    border-width: fs.has-focus ? 2px : 0px;
+    border-color: Theme.focus-ring;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if root.enabled && (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                if root.enabled {
+                    fs.focus();
+                    root.clicked();
+                }
+            }
+        }
+    }
+
+    seg-txt := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        color: root.active ? Theme.on-accent
+             : !root.enabled ? Theme.text-disabled
+             : Theme.text-primary;
+        font-size: 12px;
+        font-weight: root.active ? 600 : 500;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+}
+
+// Framed segmented control track (6px outer radius, 2px inset padding, 4px inner segments).
+export component SegmentedTrack inherits Rectangle {
+    height: 32px;
+    preferred-width: track-row.preferred-width;
+    min-width: track-row.min-width;
+    border-radius: Theme.radius-md;
+    background: Theme.surface-subtle;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    track-row := HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        padding: 2px;
+        spacing: 2px;
+        @children
+    }
+}
+
+// Accessible desktop switch control.
+export component SwitchControl inherits Rectangle {
+    in property <string> accessible-name: "";
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 38px;
+    height: 20px;
+    border-radius: 10px;
+    background: !root.enabled ? Theme.control-disabled
+              : root.checked ? Theme.accent
+              : (ta.has-hover ? Theme.control-hover : Theme.control-active);
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus ? Theme.focus-ring
+                : root.checked && root.enabled ? Theme.accent
+                : Theme.border-strong;
+    accessible-role: checkbox;
+    accessible-label: root.accessible-name;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        y: (parent.height - self.height) / 2;
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        background: !root.enabled ? Theme.text-disabled : #FFFFFF;
+        animate x { duration: 110ms; easing: ease-out; }
+    }
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if root.enabled && (event.text == " " || event.text == "\n") {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            return reject;
+        }
+        ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => {
+                if root.enabled {
+                    fs.focus();
+                    root.checked = !root.checked;
+                    root.toggled(root.checked);
+                }
+            }
+        }
+    }
+}
+
+// Flat setting row with label, optional description, and SwitchControl.
+export component ToggleRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> description: "";
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    spacing: 2px;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: root.label;
+                color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+                font-size: 13px;
+                font-weight: 500;
+                wrap: word-wrap;
+            }
+            if root.description != "" : Text {
+                text: root.description;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            SwitchControl {
+                accessible-name: root.label;
+                checked <=> root.checked;
+                enabled: root.enabled;
+                toggled(b) => { root.toggled(b); }
+            }
+        }
+    }
+}
+
+// Clean flat numeric stepper row (minus / tabular value / plus).
+export component StepperRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> description: "";
+    in property <int> value;
+    in property <int> min: 0;
+    in property <int> max: 100;
+    in property <int> step: 1;
+    in property <string> unit: "";
+    in property <bool> enabled: true;
+    callback changed(int);
+
+    spacing: 10px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+            font-size: 13px;
+            font-weight: 500;
+            wrap: word-wrap;
+        }
+        if root.description != "" : Text {
+            text: root.description;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: end;
+            IconButton {
+                icon: @image-url("icons/minus.svg");
+                label: I18n.decrease + " " + root.label;
+                enabled: root.enabled && root.value > root.min;
+                clicked => {
+                    root.changed(Math.max(root.min, root.value - root.step));
+                }
+            }
+            Rectangle {
+                min-width: 78px;
+                height: 28px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-subtle;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.unit == "" ? (root.value + "") : (root.value + " " + root.unit);
+                    color: root.enabled ? Theme.text-primary : Theme.text-disabled;
+                    font-size: 12px;
+                    font-weight: 600;
+                    font-family: Theme.font-mono;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+            IconButton {
+                icon: @image-url("icons/plus.svg");
+                label: I18n.increase + " " + root.label;
+                enabled: root.enabled && root.value < root.max;
+                clicked => {
+                    root.changed(Math.min(root.max, root.value + root.step));
+                }
+            }
+        }
+    }
+}
+
+// Schema-driven driver setting row (protocol v2).
+// Stacked cleanly when options are wide (`enum` with >2 choices) so narrow panels never clip.
+export component SchemaSettingRow inherits VerticalLayout {
+    in property <SettingsRowModel> setting;
+    in property <string> override-label: "";
+    in property <string> override-desc: "";
+
+    property <string> display-label: root.override-label != "" ? root.override-label
+        : (I18n.pt && root.setting.label-pt-br != "" ? root.setting.label-pt-br : root.setting.label);
+    property <string> display-desc: root.override-desc != "" ? root.override-desc
+        : (I18n.pt && root.setting.description-pt-br != "" ? root.setting.description-pt-br : root.setting.description);
+    property <bool> bool-checked: root.setting.value == "true" || root.setting.value == "on" || root.setting.value == "1";
+    property <bool> stack-enum: !root.setting.read-only && root.setting.kind == "enum" && root.setting.options.length > 2;
+    property <string> staged-text: root.setting.value;
+
+    spacing: 6px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 4px;
+            alignment: center;
+            Text {
+                text: root.display-label;
+                color: root.setting.editable || root.setting.read-only ? Theme.text-primary : Theme.text-secondary;
+                font-size: 13px;
+                font-weight: 500;
+                wrap: word-wrap;
+            }
+            if root.setting.pending
+                || root.setting.apply-mode == "steamvr_restart"
+                || (root.setting.apply-mode == "stream_restart" && root.setting.pending)
+                || root.setting.read-only : HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                if root.setting.pending : StateTag {
+                    text: I18n.pending-tag;
+                    tone: "warn";
+                }
+                if root.setting.apply-mode == "steamvr_restart" : StateTag {
+                    text: I18n.restart-steamvr-tag;
+                    tone: "neutral";
+                }
+                if root.setting.apply-mode == "stream_restart" && root.setting.pending : StateTag {
+                    text: I18n.restart-stream-tag;
+                    tone: "neutral";
+                }
+                if root.setting.read-only : StateTag {
+                    text: I18n.read-only-tag;
+                    tone: "neutral";
+                }
+            }
+            if root.display-desc != "" : Text {
+                text: root.display-desc;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if root.setting.depends-note != "" : Text {
+                text: root.setting.depends-note;
+                color: Theme.warn;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+
+        // Inline right control for read-only, bool, 2-option enum, and int/float
+        if !root.stack-enum : VerticalLayout {
+            alignment: center;
+            if root.setting.read-only : Text {
+                text: root.setting.effective;
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                font-family: Theme.font-mono;
+                horizontal-alignment: right;
+            }
+
+            if !root.setting.read-only && root.setting.kind == "bool" : SwitchControl {
+                accessible-name: root.display-label;
+                checked: root.bool-checked;
+                enabled: root.setting.editable;
+                toggled(next) => {
+                    BridgeState.settings-edit(root.setting.id, next ? "on" : "off");
+                }
+            }
+
+            if !root.setting.read-only && root.setting.kind == "enum" : SegmentedTrack {
+                for opt in root.setting.options : SegmentOption {
+                    text: opt.value;
+                    active: opt.current;
+                    enabled: root.setting.editable && opt.supported;
+                    clicked => {
+                        BridgeState.settings-edit(root.setting.id, opt.value);
+                    }
+                }
+            }
+
+            if !root.setting.read-only && root.setting.kind != "bool" && root.setting.kind != "enum" : HorizontalLayout {
+                spacing: 6px;
+                ThemedField {
+                    enabled: root.setting.editable;
+                    text: root.setting.value;
+                    accessible-name: root.display-label;
+                    edited(t) => { root.staged-text = t; }
+                    accepted(t) => {
+                        root.staged-text = t;
+                        BridgeState.settings-edit(root.setting.id, t);
+                    }
+                }
+                ActionButton {
+                    text: I18n.set-value;
+                    enabled: root.setting.editable;
+                    clicked => {
+                        BridgeState.settings-edit(root.setting.id, root.staged-text);
+                    }
+                }
+            }
+        }
+    }
+
+    // Full-width segmented bar when enum has 3+ options (e.g. encoder.name, encoder.preset)
+    if root.stack-enum : SegmentedTrack {
+        for opt in root.setting.options : Rectangle {
+            height: 28px;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            border-radius: Theme.radius-sm;
+            background: opt.current ? Theme.accent
+                      : !(root.setting.editable && opt.supported) ? transparent
+                      : opt-ta.has-hover ? Theme.control-hover
+                      : transparent;
+            opt-ta := TouchArea {
+                width: 100%;
+                height: 100%;
+                enabled: root.setting.editable && opt.supported;
+                mouse-cursor: (root.setting.editable && opt.supported) ? pointer : default;
+                clicked => {
+                    BridgeState.settings-edit(root.setting.id, opt.value);
+                }
+            }
+            Text {
+                x: 4px;
+                width: parent.width - 8px;
+                height: 100%;
+                text: opt.value;
+                color: opt.current ? Theme.on-accent
+                     : !(root.setting.editable && opt.supported) ? Theme.text-disabled
+                     : Theme.text-primary;
+                font-size: 11px;
+                font-weight: opt.current ? 600 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+
+    // Effective vs requested comparison (shown whenever pending or divergent)
+    if root.setting.pending || (root.setting.effective != "" && root.setting.value != root.setting.effective) : HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: I18n.effective-prefix + root.setting.effective;
+            color: Theme.text-muted;
+            font-size: 11px;
+            font-family: Theme.font-mono;
+        }
+        Text {
+            text: I18n.requested-prefix + root.setting.value;
+            color: Theme.warn;
+            font-size: 11px;
+            font-family: Theme.font-mono;
+        }
+    }
+
+    // Unsupported hardware option explanation
+    if root.setting.kind == "enum" && root.setting.options-note != "" : Text {
+        text: root.setting.options-note;
+        color: Theme.text-muted;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+}
+
+// Offline placeholder row when driver schema has not loaded yet.
+export component OfflineSettingRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> description: "";
+    in property <string> value-hint: "—";
+
+    spacing: 10px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: Theme.text-muted;
+            font-size: 13px;
+            font-weight: 500;
+            wrap: word-wrap;
+        }
+        if root.description != "" : Text {
+            text: root.description;
+            color: Theme.text-disabled;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        StateTag {
+            text: root.value-hint == "—" ? I18n.driver-offline-tag : root.value-hint;
+            tone: "neutral";
+        }
+    }
+}
+
+// Inline tabular telemetry cell (used in the top-left arm of the L-shaped layout).
+export component TelemetryCell inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> tone: "normal"; // "normal" | "ok" | "warn" | "err"
+
+    spacing: 3px;
+    horizontal-stretch: 1;
+    Text {
+        text: root.label;
+        color: Theme.text-muted;
+        font-size: 11px;
+        font-weight: 500;
+        overflow: elide;
+    }
+    Text {
+        text: root.value;
+        color: root.tone == "ok" ? Theme.ok
+             : root.tone == "warn" ? Theme.warn
+             : root.tone == "err" ? Theme.err
+             : Theme.text-primary;
+        font-size: 14px;
+        font-weight: 700;
+        font-family: Theme.font-mono;
+        overflow: elide;
+    }
+}
