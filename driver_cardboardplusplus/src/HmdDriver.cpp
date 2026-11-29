@@ -120,6 +120,7 @@ bool HmdDriver::ApplyEncoderFromSettings(const char* reason)
                               : "auto";
     bool useGpu;
     const char* codec;
+    std::string resolved;
     if (encoder == "auto") {
         useGpu = true;
         codec = nullptr;  // candidate list in the encoder
@@ -128,7 +129,22 @@ bool HmdDriver::ApplyEncoderFromSettings(const char* reason)
         codec = "libx264";
     } else {
         useGpu = true;
-        codec = encoder.c_str();
+        // A name outside the platform candidate list (another platform's
+        // encoder, a stale persisted value) resolves to a working candidate —
+        // probe evidence prunes the walk — instead of hard-locking the
+        // explicit path onto a codec this machine can never open.
+        resolved = cbpp::ResolveExplicitEncoderChoice(encoder,
+#ifdef _WIN32
+            true,
+#else
+            false,
+#endif
+            &m_encoderProbes);
+        if (resolved != encoder) {
+            DriverLog("encoder '%s' is not usable on this platform; using '%s'",
+                      encoder.c_str(), resolved.c_str());
+        }
+        codec = resolved.c_str();
     }
     return ApplyEncoderSettings((int)w, (int)h, (int)fps, (int)kbps * 1000, useGpu, reason, codec);
 }
@@ -214,6 +230,7 @@ EVRInitError HmdDriver::Activate(uint32_t unObjectId)
 #endif
         );
         DriverLog("encoder recommendation (deterministic): %s", recommended.c_str());
+        m_encoderProbes = probes;
         if (m_settings) {
             cbpp::ApplyProbeToSettings(*m_settings, probes);
         }

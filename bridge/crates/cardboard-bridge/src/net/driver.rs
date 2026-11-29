@@ -104,7 +104,9 @@ fn handle_bridge_datagram(
                 s.push_log("driver handshake established".into());
             }
             s.driver_connected = true;
-            s.encoder_active = true;
+            // Encoder activity is not asserted here: a connected driver can
+            // still have a dead encoder, so the pill waits for BRIDGE_STATS
+            // frame evidence (note_preview_stats).
             let version = ack_version(&msg);
             if !version.is_empty() && s.driver_version != version {
                 s.driver_version = version.to_string();
@@ -331,7 +333,7 @@ mod tests {
         assert_eq!(state.lock().unwrap().driver_version, "100");
     }
     #[test]
-    fn bridge_ack_sets_driver_connected_and_encoder_active() {
+    fn bridge_ack_sets_driver_connected_and_leaves_encoder_to_stats() {
         let state = fresh_state();
         let mut last_ack = None;
         let result = handle_bridge_datagram(b"BRIDGE_ACK v1", driver_src(), &mut last_ack, &state);
@@ -339,7 +341,10 @@ mod tests {
         assert!(last_ack.is_some());
         let s = state.lock().unwrap();
         assert!(s.driver_connected);
-        assert!(s.encoder_active);
+        assert!(
+            !s.encoder_active,
+            "a handshake is not encoder evidence; BRIDGE_STATS frames are"
+        );
     }
     #[test]
     fn bridge_ack_with_leading_whitespace_still_connects() {
@@ -372,7 +377,7 @@ mod tests {
         handle_bridge_datagram(b"BRIDGE_ACK v1", driver_src(), &mut last_ack, &state);
         let s = state.lock().unwrap();
         assert!(s.driver_connected);
-        assert!(s.encoder_active);
+        assert!(!s.encoder_active, "the reconnect also waits for frame evidence");
     }
     #[test]
     fn bridge_stats_updates_preview_metrics() {
@@ -427,7 +432,7 @@ mod tests {
         assert_eq!(state.lock().unwrap().preview_driver_fps, 0);
     }
     #[test]
-    fn bridge_stats_does_not_touch_connection_flags() {
+    fn bridge_stats_drives_encoder_activity_not_connection() {
         let state = fresh_state();
         {
             let mut s = state.lock().unwrap();
@@ -442,8 +447,23 @@ mod tests {
             &state,
         );
         let s = state.lock().unwrap();
-        assert!(!s.driver_connected);
-        assert!(!s.encoder_active);
+        assert!(!s.driver_connected, "stats never connect the driver");
+        assert!(
+            s.encoder_active,
+            "stats frames are the encoder-active evidence"
+        );
+    }
+    #[test]
+    fn bridge_stats_zero_frames_keep_encoder_inactive() {
+        let state = fresh_state();
+        let mut last_ack = None;
+        handle_bridge_datagram(
+            b"BRIDGE_STATS fps=0 bitrate=0 frames=0 drops=0",
+            driver_src(),
+            &mut last_ack,
+            &state,
+        );
+        assert!(!state.lock().unwrap().encoder_active);
     }
     #[test]
     fn unknown_datagram_does_not_change_state() {
@@ -472,7 +492,7 @@ mod tests {
         }
         let s = state.lock().unwrap();
         assert!(s.driver_connected);
-        assert!(s.encoder_active);
+        assert!(!s.encoder_active, "acks carry no encoder evidence");
     }
     #[test]
     fn ack_then_stats_drain_keeps_draining() {

@@ -814,9 +814,9 @@ impl AppCore {
         if let Ok(mut s) = self.state.lock() {
             s.encoder_name = choice.as_str().to_string();
             s.record_applied_settings(width, height, fps, bitrate_mbps);
-            if s.driver_connected {
-                s.encoder_active = true;
-            }
+            // The push is intent, not evidence: the pill lights up when the
+            // driver's BRIDGE_STATS frames show the encoder actually running.
+            s.mark_encoder_config_pushed();
             s.push_log(format!(
                 "config applied: {width}x{height} @{fps}fps {bitrate_mbps}mbps encoder={}",
                 choice.as_str()

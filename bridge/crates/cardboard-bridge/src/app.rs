@@ -360,14 +360,25 @@ impl AppState {
             (applied_mbps, "no stalls but decode below target — keep current")
         }
     }
+    /// A config push alone proves nothing about the encoder: the driver may
+    /// fail to open the requested codec and produce no frames. The active
+    /// pill waits for the driver's BRIDGE_STATS frame count instead
+    /// (note_preview_stats); a push clears the flag until that evidence
+    /// arrives. Called by core.apply_settings.
+    pub fn mark_encoder_config_pushed(&mut self) {
+        self.encoder_active = false;
+    }
     /// Folds one BRIDGE_STATS line in: driver fps/bitrate/frames/drops for the
-    /// preview readout. stream_fps mirrors the driver fps. Called from driver.rs.
+    /// preview readout. stream_fps mirrors the driver fps. The encoder-active
+    /// pill tracks the driver's sent-frame count: a config push is intent, the
+    /// frame counter is the encoder actually working. Called from driver.rs.
     pub fn note_preview_stats(&mut self, fps: i32, bitrate_kbps: i32, frames: u64, drops: u64) {
         self.preview_driver_fps = fps;
         self.stream_fps = fps;
         self.preview_bitrate_kbps = bitrate_kbps;
         self.preview_frames = frames;
         self.preview_drops = drops;
+        self.encoder_active = frames > 0;
     }
     /// Stores a decoded camera frame for the UI poller and counts it toward
     /// camera FPS. Called from the camera detect thread.
@@ -504,6 +515,28 @@ mod tests {
         assert_eq!(s.applied_height, 1620);
         assert_eq!(s.applied_fps, 60);
         assert_eq!(s.applied_bitrate_mbps, 12);
+    }
+    #[test]
+    fn encoder_active_requires_encoder_frames_not_the_config_push() {
+        let mut s = live_state();
+        assert!(!s.encoder_active, "fresh state carries no encoder evidence");
+        s.mark_encoder_config_pushed();
+        assert!(
+            !s.encoder_active,
+            "a config push alone must not claim encoder activity"
+        );
+        s.note_preview_stats(60, 20000, 5, 0);
+        assert!(s.encoder_active, "frames actually sent light the pill");
+        s.mark_encoder_config_pushed();
+        assert!(
+            !s.encoder_active,
+            "a rebuild waits for its own first frames"
+        );
+        s.note_preview_stats(60, 20000, 0, 0);
+        assert!(
+            !s.encoder_active,
+            "a stats observation with zero frames keeps the pill off"
+        );
     }
     #[test]
     fn link_test_stalls_recommend_one_tier_down() {

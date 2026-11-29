@@ -1,4 +1,5 @@
 #include "DriverSettings.h"
+#include "EncoderProbe.h"
 #include "Platform.h"
 #include <algorithm>
 #include <cmath>
@@ -156,19 +157,29 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
         s.push_back(std::move(d));
     };
 
-    // Encoder group. Option `supported` flags start permissive and are
-    // corrected by the runtime probe via SetOptionSupport().
-    Enum("encoder.name", "Encoder", "Codificador",
-         "Codec backend used for the video stream. Auto picks the best working one.",
-         "Backend de codec usado no fluxo de vídeo. Automático escolhe o melhor disponível.",
-         ApplyMode::StreamRestart,
-         {{"auto", true, ""},
-          {"h264_amf", true, ""},
-          {"h264_nvenc", true, ""},
-          {"h264_qsv", true, ""},
-          {"h264_vaapi", true, ""},
-          {"libx264", true, ""}},
-         "auto");
+    // Encoder group. The advertised option set derives from the platform
+    // candidate list (EncoderProbe.h): encoders outside it — AMF on Linux,
+    // VAAPI on Windows — are never offered, so an explicit request for them
+    // is refused at validation instead of dead-locking the stream. Platform
+    // candidates start supported=true and are corrected by the runtime probe
+    // via SetOptionSupport(); libx264 ships with every FFmpeg build.
+    {
+#ifdef _WIN32
+        const bool schemaWindows = true;
+#else
+        const bool schemaWindows = false;
+#endif
+        std::vector<SettingOption> encoderOptions;
+        encoderOptions.push_back({"auto", true, ""});
+        for (const char* candidate : cbpp::CandidateEncoders(schemaWindows)) {
+            encoderOptions.push_back({candidate, true, ""});
+        }
+        encoderOptions.push_back({"libx264", true, ""});
+        Enum("encoder.name", "Encoder", "Codificador",
+             "Codec backend used for the video stream. Auto picks the best working one.",
+             "Backend de codec usado no fluxo de vídeo. Automático escolhe o melhor disponível.",
+             ApplyMode::StreamRestart, std::move(encoderOptions), "auto");
+    }
     Enum("encoder.preset", "Encoder preset", "Predefinição do codificador",
          "Speed/quality trade-off; Auto maps per encoder.",
          "Compensação velocidade/qualidade; Automático ajusta por codificador.",

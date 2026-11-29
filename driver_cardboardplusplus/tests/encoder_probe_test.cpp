@@ -49,6 +49,46 @@ int main() {
         Check(lin.size() == 3 && std::strcmp(lin[0], "h264_nvenc") == 0 &&
                   std::strcmp(lin[1], "h264_vaapi") == 0 && std::strcmp(lin[2], "h264_qsv") == 0,
               "linux candidates are nvenc>vaapi>qsv");
+        bool winHasAmf = false;
+        bool linHasAmf = false;
+        for (const char* c : win) {
+            if (std::strcmp(c, "h264_amf") == 0) winHasAmf = true;
+        }
+        for (const char* c : lin) {
+            if (std::strcmp(c, "h264_amf") == 0) linHasAmf = true;
+        }
+        Check(winHasAmf, "windows candidates contain h264_amf");
+        Check(!linHasAmf, "linux candidates never contain h264_amf");
+    }
+
+    // ---- explicit choice resolution ----
+    {
+        std::vector<cbpp::EncoderProbeResult> linProbes = {
+            P("h264_nvenc", false, "init failed:Operation not permitted"),
+            P("h264_vaapi", true),
+            P("h264_qsv", false, "init failed:Invalid argument"),
+            P("libx264", true)};
+        std::vector<cbpp::EncoderProbeResult> winProbes = {
+            P("h264_nvenc", true),
+            P("h264_amf", false, "init failed:device lost"),
+            P("h264_qsv", false, "init failed:Invalid argument"),
+            P("libx264", true)};
+        Check(cbpp::ResolveExplicitEncoderChoice("h264_vaapi", false, &linProbes) == "h264_vaapi",
+              "a platform candidate passes through unchanged");
+        Check(cbpp::ResolveExplicitEncoderChoice("libx264", false, &linProbes) == "libx264",
+              "the software choice passes through unchanged");
+        Check(cbpp::ResolveExplicitEncoderChoice("h264_amf", false, &linProbes) == "h264_vaapi",
+              "a linux amf request resolves to the first supported linux candidate");
+        Check(cbpp::ResolveExplicitEncoderChoice("h264_amf", true, &winProbes) == "h264_nvenc",
+              "an unsupported windows amf request resolves to the first supported windows candidate");
+        Check(cbpp::ResolveExplicitEncoderChoice("h264_made_up", false, &linProbes) == "h264_vaapi",
+              "unknown names resolve inside the platform candidate list");
+        Check(cbpp::ResolveExplicitEncoderChoice("h264_amf", false, nullptr) == "libx264",
+              "no probe evidence resolves to software");
+        std::vector<cbpp::EncoderProbeResult> allDead = {
+            P("h264_nvenc", false, "x"), P("h264_vaapi", false, "x"), P("h264_qsv", false, "x")};
+        Check(cbpp::ResolveExplicitEncoderChoice("h264_made_up", false, &allDead) == "libx264",
+              "no supported candidate ends at software");
     }
 
     // ---- deterministic ranking ----
