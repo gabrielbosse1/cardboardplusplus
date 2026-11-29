@@ -47,6 +47,12 @@ jobs:
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
 
+    - name: cargo check (short-format diagnostics)
+      run: |
+        cargo check --manifest-path bridge/Cargo.toml --all-targets --message-format=short 2> check.log || true
+        sed 's/\x1b\[[0-9;]*m//g' check.log | grep -E "^[^ ].*error" | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+        if grep -qE "error(\[|:)" check.log; then exit 1; fi
+
     - name: Run bridge tests
       run: |
         cargo test --manifest-path bridge/Cargo.toml 2>&1 | tee cargo-test.log

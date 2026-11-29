@@ -405,10 +405,16 @@ jobs:
     - name: Run bridge tests and e2e suite
       run: |
         # Same annotation-diagnostics pattern as the driver build step.
+        cargo check --manifest-path bridge/Cargo.toml --all-targets --message-format=short 2> /tmp/check.log || true
+        sed 's/\x1b\[[0-9;]*m//g' /tmp/check.log | grep -E "^[^ ].*error" | head -30 | while IFS= read -r line; do echo "::error::bridge: $line"; done
+        if grep -qE "error(\[|:)" /tmp/check.log; then
+          echo "cargo check failed; see ::error:: annotations above"
+          exit 1
+        fi
         if ! cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 \
             > /tmp/bridge_test.log 2>&1; then
           tail -40 /tmp/bridge_test.log
-          grep -aE "error\[E|error:|^error| --> " /tmp/bridge_test.log | head -16 | while IFS= read -r line; do echo "::error::bridge: ${line:0:220}"; done
+          grep -aA1 -E "^error\[E" /tmp/bridge_test.log | head -32 | while IFS= read -r line; do echo "::error::bridge: ${line:0:220}"; done
           grep -E "^test .* FAILED|panicked at" /tmp/bridge_test.log | head -8 | while IFS= read -r line; do echo "::error::bridge: ${line:0:220}"; done
           # Fall back to raw tail lines so non-standard failures (aborts,
           # kills, harness exits) are visible through annotations too.

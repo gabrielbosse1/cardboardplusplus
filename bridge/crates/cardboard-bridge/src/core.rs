@@ -1643,6 +1643,7 @@ mod tests {
             preview_decode: Arc::new(Mutex::new(None)),
             mediapipe_proc: Arc::new(Mutex::new(None)),
             mediapipe_client: Arc::new(Mutex::new(None)),
+            settings_tx: std::sync::mpsc::channel().0,
         };
         let logs = core.logs(10);
         assert_eq!(logs[0], "third");
