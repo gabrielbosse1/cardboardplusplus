@@ -10,6 +10,7 @@ using ssize_t = SSIZE_T;
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -45,6 +46,10 @@ static uint32_t ReadU32Le(const char* p) {
 struct TestClient {
     int sock = -1;
     bool open = false;
+    // Per-read wait budget in ms. select() gates every recv so a timeout
+    // NEVER aborts a blocking recv: on Windows a timed-out SO_RCVTIMEO recv
+    // leaves the socket in an indeterminate state returning corrupt data.
+    int recv_wait_ms = 2000;
 
     bool Connect(int port) {
         sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -53,9 +58,6 @@ struct TestClient {
         addr.sin_port = htons((uint16_t)port);
         addr.sin_addr.s_addr = htonl(0x7F000001);
         open = connect(sock, (sockaddr*)&addr, sizeof(addr)) == 0;
-        struct timeval tv{2, 0};
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
         return open;
     }
     // MSG_NOSIGNAL: a server-side disconnect (e.g. the 2s send-timeout policy)
@@ -82,20 +84,25 @@ struct TestClient {
     bool RecvAll(char* data, size_t n) {
         size_t got = 0;
         while (got < n) {
+            fd_set fds;
+            FD_ZERO(&fds);
+            FD_SET(sock, &fds);
+            struct timeval tv{recv_wait_ms / 1000, (recv_wait_ms % 1000) * 1000};
+            int sr = select((int)sock + 1, &fds, nullptr, nullptr, &tv);
+            if (sr <= 0) return false; // idle budget elapsed or socket error
             ssize_t r = recv(sock, data + got, n - got, 0);
             if (r <= 0) return false;
             got += (size_t)r;
         }
         return true;
     }
-    // Discards queued broadcasts: reads until the socket goes quiet for a bit.
+    // Discards queued broadcasts: reads until the socket goes quiet for a bit
+    // (select-gated idle window; no timed-out recv on any platform).
     void DrainBroadcasts() {
-        struct timeval shortTv{0, 400 * 1000};
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&shortTv), sizeof(shortTv));
+        recv_wait_ms = 400;
         while (RecvFrame().size() > 0) {
         }
-        struct timeval tv{2, 0};
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+        recv_wait_ms = 2000;
     }
     void Close() {
         if (sock >= 0) cbpp::PlatformCloseSocket(sock);
