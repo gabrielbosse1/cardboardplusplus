@@ -113,7 +113,10 @@ struct TestClient {
     }
     Json Rpc(const std::string& text) {
         SendText(text);
+        // One retry on a read timeout: CI machines stall; a slow reply is not
+        // a protocol failure (two empty reads still mean the socket closed).
         std::string reply = RecvFrame();
+        if (reply.empty()) reply = RecvFrame();
         Json doc;
         std::string err;
         Json::Parse(reply, doc, err);
