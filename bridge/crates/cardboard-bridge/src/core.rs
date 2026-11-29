@@ -35,6 +35,7 @@ pub struct SettingsRowSnapshot {
     pub label: String,
     pub label_pt_br: String,
     pub description: String,
+    pub description_pt_br: String,
     pub kind: String,
     pub value_text: String,
     pub effective_text: String,
@@ -180,6 +181,7 @@ fn settings_row_snapshot(row: &crate::app::SettingsRow, ready: bool) -> Settings
         label: row.cap.label.clone(),
         label_pt_br: row.cap.label_pt_br.clone(),
         description: row.cap.description.clone(),
+        description_pt_br: row.cap.description_pt_br.clone(),
         kind: kind_str,
         value_text: value_text(&row.requested),
         effective_text: value_text(&row.effective),
@@ -1780,6 +1782,64 @@ mod tests {
         assert!(
             restarted,
             "watchdog never restarted the preview (Weak dead -- E28 regression)"
+        );
+    }
+
+    #[test]
+    fn settings_row_snapshot_preserves_locales_pending_and_offline_gating() {
+        use crate::net::settings_client::{ApplyMode, SettingCap, SettingKind, SettingOption};
+        let row = crate::app::SettingsRow {
+            cap: SettingCap {
+                id: "encoder.name".into(),
+                label: "Video encoder".into(),
+                label_pt_br: "Codificador de vídeo".into(),
+                description: "Hardware or software H.264 backend.".into(),
+                description_pt_br: "Codificador H.264 por hardware ou software.".into(),
+                kind: SettingKind::Enum,
+                apply_mode: ApplyMode::StreamRestart,
+                read_only: false,
+                min: 0.0,
+                max: 0.0,
+                step: 0.0,
+                recommended: serde_json::json!("auto"),
+                options: vec![
+                    SettingOption {
+                        value: "h264_nvenc".into(),
+                        supported: true,
+                        reason: String::new(),
+                    },
+                    SettingOption {
+                        value: "h264_amf".into(),
+                        supported: false,
+                        reason: "AMD AMF not detected".into(),
+                    },
+                ],
+                depends_on: None,
+            },
+            requested: serde_json::json!("libx264"),
+            effective: serde_json::json!("h264_nvenc"),
+            pending: true,
+        };
+
+        let online = settings_row_snapshot(&row, true);
+        assert_eq!(online.label, "Video encoder");
+        assert_eq!(online.label_pt_br, "Codificador de vídeo");
+        assert_eq!(online.description, "Hardware or software H.264 backend.");
+        assert_eq!(
+            online.description_pt_br,
+            "Codificador H.264 por hardware ou software."
+        );
+        assert_eq!(online.value_text, "libx264");
+        assert_eq!(online.effective_text, "h264_nvenc");
+        assert!(online.pending);
+        assert!(online.editable);
+        assert_eq!(online.apply_mode, "stream_restart");
+        assert!(online.options_note.contains("h264_amf unavailable"));
+
+        let offline = settings_row_snapshot(&row, false);
+        assert!(
+            !offline.editable,
+            "stale or disconnected driver snapshots must not be editable"
         );
     }
 }

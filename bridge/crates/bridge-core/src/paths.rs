@@ -273,3 +273,140 @@ pub fn find_msbuild() -> Option<String> {
         None
     }
 }
+
+/// Persisted application-wide UI preferences (theme and display language).
+/// Stored under `<user_data_dir>/ui_preferences.json` so selection survives
+/// restarts across both the setup wizard and the main hub window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiPreferences {
+    pub theme: String,
+    pub language: String,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            theme: "black".to_string(),
+            language: "en".to_string(),
+        }
+    }
+}
+
+/// Canonicalizes a theme identifier to `"black"` or `"white"`.
+pub fn normalize_theme(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "white" | "light" => "white",
+        _ => "black",
+    }
+}
+
+/// Canonicalizes a language tag to `"en"` or `"pt-BR"`.
+pub fn normalize_language(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "pt-br" || lower == "pt_br" || lower == "pt" || lower.starts_with("pt-") {
+        "pt-BR"
+    } else {
+        "en"
+    }
+}
+
+/// Per-user UI preferences file: `<user_data_dir>/ui_preferences.json`.
+pub fn ui_preferences_file() -> PathBuf {
+    user_data_dir().join("ui_preferences.json")
+}
+
+/// Loads UI preferences from an explicit path, falling back to safe defaults
+/// (`black` + `en`) when missing, unreadable, or malformed.
+pub fn load_ui_preferences_from(path: &std::path::Path) -> UiPreferences {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return UiPreferences::default();
+    };
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return UiPreferences::default();
+    };
+    let theme = doc
+        .get("theme")
+        .and_then(|v| v.as_str())
+        .map(normalize_theme)
+        .unwrap_or("black")
+        .to_string();
+    let language = doc
+        .get("language")
+        .and_then(|v| v.as_str())
+        .map(normalize_language)
+        .unwrap_or("en")
+        .to_string();
+    UiPreferences { theme, language }
+}
+
+/// Loads persisted UI preferences from `<user_data_dir>/ui_preferences.json`.
+pub fn load_ui_preferences() -> UiPreferences {
+    load_ui_preferences_from(&ui_preferences_file())
+}
+
+/// Writes canonicalized UI preferences to an explicit path.
+pub fn save_ui_preferences_to(
+    path: &std::path::Path,
+    prefs: &UiPreferences,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let normalized = serde_json::json!({
+        "theme": normalize_theme(&prefs.theme),
+        "language": normalize_language(&prefs.language),
+    });
+    let text = serde_json::to_string_pretty(&normalized)
+        .unwrap_or_else(|_| "{\"theme\":\"black\",\"language\":\"en\"}".to_string());
+    std::fs::write(path, text)
+}
+
+/// Persists UI preferences to `<user_data_dir>/ui_preferences.json`.
+pub fn save_ui_preferences(prefs: &UiPreferences) -> std::io::Result<()> {
+    save_ui_preferences_to(&ui_preferences_file(), prefs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_preferences_defaults_to_black_and_english() {
+        let missing = std::env::temp_dir().join("cbpp-nonexistent-ui-prefs.json");
+        let _ = std::fs::remove_file(&missing);
+        let prefs = load_ui_preferences_from(&missing);
+        assert_eq!(prefs.theme, "black");
+        assert_eq!(prefs.language, "en");
+    }
+
+    #[test]
+    fn ui_preferences_round_trips_white_and_pt_br() {
+        let tmp = std::env::temp_dir().join(format!("cbpp-ui-prefs-{}.json", std::process::id()));
+        let saved = UiPreferences {
+            theme: "white".to_string(),
+            language: "pt-BR".to_string(),
+        };
+        save_ui_preferences_to(&tmp, &saved).expect("save ui prefs");
+        let loaded = load_ui_preferences_from(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(loaded, saved);
+    }
+
+    #[test]
+    fn ui_preferences_normalizes_aliases_and_recovers_from_corrupt_json() {
+        assert_eq!(normalize_theme("WHITE"), "white");
+        assert_eq!(normalize_theme("light"), "white");
+        assert_eq!(normalize_theme("black"), "black");
+        assert_eq!(normalize_theme("unknown"), "black");
+        assert_eq!(normalize_language("pt_br"), "pt-BR");
+        assert_eq!(normalize_language("pt-BR"), "pt-BR");
+        assert_eq!(normalize_language("en-US"), "en");
+
+        let tmp = std::env::temp_dir().join(format!("cbpp-ui-prefs-corrupt-{}.json", std::process::id()));
+        std::fs::write(&tmp, b"{not valid json").expect("write corrupt json");
+        let loaded = load_ui_preferences_from(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(loaded, UiPreferences::default());
+    }
+}
+

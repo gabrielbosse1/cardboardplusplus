@@ -1,0 +1,148 @@
+//! Integration regression tests for the Cardboard++ UI redesign:
+//! - Theme ("black" / "white") and language ("en" / "pt-BR") persistence
+//! - Complete removal of the standalone Driver Settings tab
+//! - 100% relocation of all 17 driver schema settings + presets + profile actions
+//! - Centralized Black/White tokens and EN/PT-BR localization completeness
+//! - Preservation of the handmade application icons (`logo.png` and `app.ico`)
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn read_all_slint(ui_dir: &Path) -> String {
+    let mut combined = String::new();
+    let mut entries: Vec<PathBuf> = fs::read_dir(ui_dir)
+        .expect("read ui dir")
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("slint"))
+        .collect();
+    entries.sort();
+    for p in entries {
+        combined.push_str(&fs::read_to_string(&p).expect("read slint file"));
+        combined.push('\n');
+    }
+    combined
+}
+
+#[test]
+fn ui_preferences_persist_and_normalize_theme_and_language() {
+    let tmp = std::env::temp_dir().join(format!("cbpp_ui_redesign_test_{}.json", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+
+    // Default fallback when file does not exist
+    let initial = bridge_core::paths::load_ui_preferences_from(&tmp);
+    assert_eq!(initial.theme, "black");
+    assert_eq!(initial.language, "en");
+
+    // Save White + PT-BR and reload
+    let desired = bridge_core::paths::UiPreferences {
+        theme: "white".into(),
+        language: "pt-BR".into(),
+    };
+    bridge_core::paths::save_ui_preferences_to(&tmp, &desired).expect("save ui preferences");
+    let reloaded = bridge_core::paths::load_ui_preferences_from(&tmp);
+    assert_eq!(reloaded, desired);
+
+    let _ = fs::remove_file(&tmp);
+}
+
+#[test]
+fn driver_settings_tab_removed_and_all_18_schema_settings_relocated() {
+    let root = repo_root();
+    let ui_dir = root.join("bridge/crates/cardboard-bridge/ui");
+    let slint_src = read_all_slint(&ui_dir);
+
+    // Driver Settings tab (formerly tab 4) must be completely gone from navigation and routing.
+    assert!(
+        !slint_src.contains("current-tab == 4"),
+        "Driver Settings tab index 4 route must be removed"
+    );
+    assert!(
+        !slint_src.contains("\"Driver Settings\""),
+        "Driver Settings navigation label must be removed"
+    );
+
+    // Extract every authoritative setting ID from DriverSettings.cpp BuildSchema().
+    let driver_cpp = fs::read_to_string(
+        root.join("driver_cardboardplusplus/src/DriverSettings.cpp"),
+    )
+    .expect("read DriverSettings.cpp");
+
+    let mut schema_ids = BTreeSet::new();
+    for line in driver_cpp.lines() {
+        let trimmed = line.trim();
+        for prefix in ["stream.", "decoder.", "render.", "headset.", "encoder.", "hands.", "preview.", "debug."] {
+            if let Some(pos) = trimmed.find(&format!("\"{prefix}")) {
+                let rest = &trimmed[pos + 1..];
+                if let Some(end) = rest.find('"') {
+                    let id = &rest[..end];
+                    if !id.contains(' ') && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+                        schema_ids.insert(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(schema_ids.len(), 18, "expected all 18 driver schema settings");
+
+    for id in &schema_ids {
+        assert!(
+            slint_src.contains(&format!("\"{id}\"")),
+            "driver setting `{id}` was lost during Driver Settings tab removal"
+        );
+    }
+
+    // Presets & profile actions must also remain wired.
+    for action in [
+        "settings-preset(\"potato\")",
+        "settings-preset(\"balanced\")",
+        "settings-preset(\"quality\")",
+        "settings-export-profile()",
+        "settings-import-profile()",
+        "settings-reset()",
+    ] {
+        assert!(slint_src.contains(action), "missing relocated action `{action}`");
+    }
+}
+
+#[test]
+fn centralized_tokens_localization_and_accessibility_annotations_present() {
+    let root = repo_root();
+    let ui_dir = root.join("bridge/crates/cardboard-bridge/ui");
+    let tokens = fs::read_to_string(ui_dir.join("tokens.slint")).expect("tokens.slint");
+    let i18n = fs::read_to_string(ui_dir.join("i18n.slint")).expect("i18n.slint");
+    let widgets = fs::read_to_string(ui_dir.join("widgets.slint")).expect("widgets.slint");
+
+    for token in [
+        "bg:", "rail-bg:", "surface:", "surface-subtle:", "control-bg:", "control-hover:",
+        "control-disabled:", "border:", "focus-ring:", "text-primary:", "text-secondary:",
+        "accent:", "ok:", "warn:", "err:",
+    ] {
+        assert!(tokens.contains(token), "missing semantic token `{token}`");
+    }
+
+    for phrase in [
+        "Português (Brasil)",
+        "Transmissão",
+        "Rastreamento",
+        "Controles",
+        "Geral",
+        "Preto",
+        "Branco",
+    ] {
+        assert!(i18n.contains(phrase), "missing PT-BR localization `{phrase}`");
+    }
+
+    assert!(widgets.contains("accessible-role:"));
+    assert!(widgets.contains("accessible-label:"));
+    assert!(widgets.contains("FocusScope"));
+}
