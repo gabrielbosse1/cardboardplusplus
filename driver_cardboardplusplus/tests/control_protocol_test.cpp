@@ -74,11 +74,21 @@ struct TestClient {
     // Receives one frame; empty return = socket closed / timed out / invalid.
     std::string RecvFrame() {
         char header[4];
-        if (!RecvAll(header, 4)) return "";
+        if (!RecvAll(header, 4)) {
+            last_read_error = "header read failed";
+            return "";
+        }
         uint32_t len = ReadU32Le(header);
-        if (len < 2 || len > ControlServer::kMaxFrameBytes) return "";
+        if (len < 2 || len > ControlServer::kMaxFrameBytes) {
+            last_read_error = "bad length " + std::to_string(len);
+            return "";
+        }
         std::string body(len, 0);
-        if (!RecvAll(&body[0], len)) return "";
+        if (!RecvAll(&body[0], len)) {
+            last_read_error = "body read failed (len " + std::to_string(len) + ")";
+            return "";
+        }
+        last_read_error = "ok";
         return body;
     }
     bool RecvAll(char* data, size_t n) {
@@ -133,6 +143,7 @@ struct TestClient {
     // until the direct reply for this request arrives. `accept` names the
     // reply types that count (error replies always match via their "code").
     std::vector<std::string> last_scan; // diagnostic: types seen by the last RpcReply
+    std::string last_read_error;        // why the last RecvFrame came up empty
     Json RpcReply(const std::string& text, const std::vector<std::string>& accept = {"ack"}) {
         SendText(text);
         last_scan.clear();
@@ -155,7 +166,19 @@ struct TestClient {
         }
         printf("rpc_reply scan exhausted for '%s'; accept=%zu; frames seen:", text.c_str(), accept.size());
         for (const auto& ty : last_scan) printf(" %s", ty.c_str());
-        printf("\n");
+        printf("\nlast_read_error: %s\n", last_read_error.c_str());
+        // Is the server itself still healthy for a FRESH client?
+        TestClient probe;
+        if (probe.Connect(kPort)) {
+            Json ph = probe.Hello();
+            Json ps = probe.RpcReply("{\"type\":\"get_state\"}", {"state"});
+            printf("probe: hello=%s state=%s settings=%s\n",
+                   ph.Find("type") ? ph.Find("type")->text.c_str() : "none",
+                   ps.Find("type") ? ps.Find("type")->text.c_str() : "none",
+                   ps.Find("settings") ? "present" : "missing");
+        } else {
+            printf("probe: connect refused\n");
+        }
         return Json::OfObj();
     }
 };
