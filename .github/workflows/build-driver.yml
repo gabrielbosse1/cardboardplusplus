@@ -124,7 +124,13 @@ jobs:
         # cl is not on PATH in a bare pwsh shell; enter the VS dev environment first,
         # same as scripts/compile-driver.ps1 does locally.
         function Run-Checked([string]$what, [string]$cmdline) {
+          # GitHub's pwsh wrapper sets ErrorActionPreference=stop, which turns
+          # any redirected stderr line into a terminating error before the
+          # exit-code check runs. Continue locally, restore after.
+          $ErrorActionPreference = 'Continue'
           $out = cmd /c $cmdline 2>&1
+          $ErrorActionPreference = 'Stop'
+          $LASTEXITCODE = $global:LASTEXITCODE
           $out | ForEach-Object { "$_" } | Select-Object -Last 30 | ForEach-Object { Write-Host $_ }
           if ($LASTEXITCODE -ne 0) {
             $out | ForEach-Object { "$_" } | Select-Object -Last 40 | ForEach-Object { Write-Host "::error::$($_.Substring(0, [Math]::Min(200, $_.Length)))" }
