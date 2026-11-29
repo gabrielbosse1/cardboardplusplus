@@ -264,6 +264,7 @@ fn map_io_err(kind: ErrorKind, detail: String) -> ClientError {
 /// A live, handshaken connection to the driver's control server. Not `Clone`:
 /// one socket, owned by whoever drives it (the service thread in production,
 /// tests directly).
+#[derive(Debug)]
 pub struct SettingsClient {
     stream: TcpStream,
     next_req: u64,
@@ -898,8 +899,8 @@ mod tests {
         let mut sent_caps = false;
         move |doc, replies| {
             match doc.get("type").and_then(|v| v.as_str()) {
-                "hello" => replies.push(hello_reply(false)),
-                "get_capabilities" if !sent_caps => {
+                Some("hello") => replies.push(hello_reply(false)),
+                Some("get_capabilities") if !sent_caps => {
                     sent_caps = true;
                     replies.push(reply.to_string());
                 }
@@ -1407,6 +1408,7 @@ mod tests {
     #[test]
     fn profile_export_hands_back_the_document_and_import_round_trips() {
         let profile = json!({"schema_version": 1, "settings": {"stream.width": 1920}});
+        let profile_for_assert = profile.clone();
         let driver = FakeDriver::new(move |doc, replies| match doc.get("type").and_then(|v| v.as_str()) {
             Some("hello") => replies.push(hello_reply(false)),
             Some("export_profile") => {
@@ -1426,7 +1428,7 @@ mod tests {
         });
         let mut client = connect_and_hello(&driver);
         let exported = client.export_profile(SHORT).expect("export");
-        assert_eq!(exported, profile);
+        assert_eq!(exported, profile_for_assert);
         client.import_profile(&exported, SHORT).expect("import accepts its own export");
         let newer = json!({"schema_version": 42});
         let err = client.import_profile(&newer, SHORT).expect_err("newer schema must reject");
