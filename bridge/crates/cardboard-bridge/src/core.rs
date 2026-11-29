@@ -526,6 +526,14 @@ fn log_ffmpeg_version(state: &SharedState) {
 /// slot, the ffmpeg decode child, and the MediaPipe client/child. All net
 /// loops and installers run from here; main.rs only renders snapshots.
 #[derive(Clone)]
+pub struct AppCore {
+    state: SharedState,
+    preview_frame: Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>,
+    preview_decode: Arc<Mutex<Option<PreviewDecodeHandle>>>,
+    mediapipe_proc: Arc<Mutex<Option<Child>>>,
+    mediapipe_client: Arc<Mutex<Option<MediapipeClient>>>,
+    settings_tx: std::sync::mpsc::Sender<crate::net::settings_service::SettingsCommand>,
+}
 /// Normal shutdown reaps the sidecar child: a bridge that exits without
 /// killing python leaves it holding the wire port for its whole linger.
 impl Drop for AppCore {
@@ -537,14 +545,6 @@ impl Drop for AppCore {
             }
         }
     }
-}
-pub struct AppCore {
-    state: SharedState,
-    preview_frame: Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>,
-    preview_decode: Arc<Mutex<Option<PreviewDecodeHandle>>>,
-    mediapipe_proc: Arc<Mutex<Option<Child>>>,
-    mediapipe_client: Arc<Mutex<Option<MediapipeClient>>>,
-    settings_tx: std::sync::mpsc::Sender<crate::net::settings_service::SettingsCommand>,
 }
 /// ffmpeg preview decode child handle. Killed on shutdown/restart.
 struct PreviewDecodeHandle {
