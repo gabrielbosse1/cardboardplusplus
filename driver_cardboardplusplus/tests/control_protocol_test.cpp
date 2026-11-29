@@ -54,8 +54,8 @@ struct TestClient {
         addr.sin_addr.s_addr = htonl(0x7F000001);
         open = connect(sock, (sockaddr*)&addr, sizeof(addr)) == 0;
         struct timeval tv{2, 0};
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
         return open;
     }
     // MSG_NOSIGNAL: a server-side disconnect (e.g. the 2s send-timeout policy)
@@ -91,11 +91,11 @@ struct TestClient {
     // Discards queued broadcasts: reads until the socket goes quiet for a bit.
     void DrainBroadcasts() {
         struct timeval shortTv{0, 400 * 1000};
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &shortTv, sizeof(shortTv));
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&shortTv), sizeof(shortTv));
         while (RecvFrame().size() > 0) {
         }
         struct timeval tv{2, 0};
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
     }
     void Close() {
         if (sock >= 0) cbpp::PlatformCloseSocket(sock);
