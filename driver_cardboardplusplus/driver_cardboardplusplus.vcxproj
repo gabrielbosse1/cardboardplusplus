@@ -52,6 +52,7 @@
     </ClCompile>
     <ClCompile Include="src\DriverLog.cpp" />
     <ClCompile Include="src\EncoderSetup.cpp" />
+    <ClCompile Include="src\EncoderProbe.cpp" />
     <ClCompile Include="src\EncodingThread.cpp" />
     <ClCompile Include="src\HmdDriver.cpp" />
     <ClCompile Include="src\HandDriver.cpp" />

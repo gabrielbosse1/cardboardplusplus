@@ -22,7 +22,8 @@
 
 namespace cbpp {
 
-enum class SettingType { Bool, Int, Float, Enum };
+// S prefix: X11 Bool/Int macros collide with bare member names.
+enum class SettingType { SBool, SInt, SFloat, SEnum };
 
 // How a value reaches real behavior:
 //   Hot            - applies immediately (flag flips or encoder restarts mid-stream).
@@ -40,7 +41,7 @@ struct SettingOption {
 struct SettingDesc {
     std::string id;
     std::string label_en, label_pt, desc_en, desc_pt;  // localization-ready (en + pt-BR)
-    SettingType type = SettingType::Int;
+    SettingType type = SettingType::SInt;
     ApplyMode apply_mode = ApplyMode::Hot;
     // Int/Float bounds and step; Enum uses options. Bool ignores these.
     int64_t min_int = 0, max_int = 0, step_int = 1;

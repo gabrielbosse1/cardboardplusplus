@@ -131,7 +131,7 @@ struct TestClient {
                 }
             }
         }
-        return Json::Obj();
+        return Json::OfObj();
     }
 };
 
@@ -251,7 +251,7 @@ int main() {
         const Json* sarr = st.Find("settings");
         Check(sarr != nullptr, "get_state answers with a settings array");
         bool stateShapeOk = sarr && sarr->IsArray();
-        for (const auto& s : stateShapeOk ? sarr->array : Json::Arr().array) {
+        for (const auto& s : stateShapeOk ? sarr->array : Json::OfArr().array) {
             stateShapeOk = stateShapeOk && s.Find("id") && s.Find("requested") &&
                            s.Find("effective") && s.Find("pending");
         }
@@ -450,7 +450,7 @@ int main() {
         const Json* sarr = st.Find("settings");
         Check(sarr != nullptr, "get_state answers after concurrent writes");
         double w = -1, f = -1;
-        for (const auto& s : sarr ? sarr->array : Json::Arr().array) {
+        for (const auto& s : sarr ? sarr->array : Json::OfArr().array) {
             if (s.Find("id")->text == "stream.width") s.Find("requested")->AsNumber(w);
             if (s.Find("id")->text == "stream.fps") s.Find("requested")->AsNumber(f);
         }

@@ -40,9 +40,9 @@ struct Parser {
                 out.kind = Json::Kind::JString;
                 return String(out.text);
             }
-            case 't': return Literal(out, "true", Json::Bool(true));
-            case 'f': return Literal(out, "false", Json::Bool(false));
-            case 'n': return Literal(out, "null", Json::Null());
+            case 't': return Literal(out, "true", Json::OfBool(true));
+            case 'f': return Literal(out, "false", Json::OfBool(false));
+            case 'n': return Literal(out, "null", Json::OfNull());
             default: return Number(out);
         }
     }
@@ -56,7 +56,7 @@ struct Parser {
     }
 
     bool Object(Json& out) {
-        out = Json::Obj();
+        out = Json::OfObj();
         p++;  // '{'
         depth++;
         SkipWs();
@@ -92,7 +92,7 @@ struct Parser {
     }
 
     bool Array(Json& out) {
-        out = Json::Arr();
+        out = Json::OfArr();
         p++;  // '['
         depth++;
         SkipWs();
@@ -242,13 +242,13 @@ struct Parser {
             if (errno == ERANGE) {
                 // Out-of-int64 magnitudes degrade to double rather than failing;
                 // callers validate against the schema range anyway.
-                out = Json::Real(strtod(token.c_str(), nullptr));
+                out = Json::OfReal(strtod(token.c_str(), nullptr));
                 return true;
             }
-            out = Json::Int(v);
+            out = Json::OfInt(v);
             return true;
         }
-        out = Json::Real(strtod(token.c_str(), nullptr));
+        out = Json::OfReal(strtod(token.c_str(), nullptr));
         return true;
     }
 };

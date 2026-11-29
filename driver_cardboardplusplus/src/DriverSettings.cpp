@@ -102,7 +102,7 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
         d.label_pt = pt;
         d.desc_en = den;
         d.desc_pt = dpt;
-        d.type = SettingType::Enum;
+        d.type = SettingType::SEnum;
         d.apply_mode = mode;
         d.options = std::move(opts);
         d.default_string = def;
@@ -117,7 +117,7 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
         d.label_pt = pt;
         d.desc_en = den;
         d.desc_pt = dpt;
-        d.type = SettingType::Int;
+        d.type = SettingType::SInt;
         d.apply_mode = mode;
         d.min_int = min;
         d.max_int = max;
@@ -134,7 +134,7 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
         d.label_pt = pt;
         d.desc_en = den;
         d.desc_pt = dpt;
-        d.type = SettingType::Float;
+        d.type = SettingType::SFloat;
         d.apply_mode = mode;
         d.min_float = min;
         d.max_float = max;
@@ -150,7 +150,7 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
         d.label_pt = pt;
         d.desc_en = den;
         d.desc_pt = dpt;
-        d.type = SettingType::Bool;
+        d.type = SettingType::SBool;
         d.apply_mode = mode;
         d.default_bool = def;
         s.push_back(std::move(d));
@@ -251,7 +251,10 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
         for (auto& d : s) {
             if (d.id == "stream.adaptive_bitrate") {
                 d.depends_on = "stream.enabled";
-                d.depends_equal = Json::Bool(true);
+                // TODO(M6): consumed by the real adaptive bitrate controller
+                // (send-side pacing from telemetry); until then toggling it
+                // has no effect beyond validation.
+                d.depends_equal = Json::OfBool(true);
             }
         }
     }
@@ -267,22 +270,22 @@ const std::vector<std::string>& DriverSettings::PresetNames() {
 // unsupported encoder in a preset is refused instead of half-applied.
 static const std::vector<std::pair<std::string, Json>>& PresetBundle(const std::string& name) {
     static const std::vector<std::pair<std::string, Json>> kPotato = {
-        {"stream.width", Json::Int(1280)},        {"stream.height", Json::Int(720)},
-        {"stream.fps", Json::Int(60)},            {"stream.bitrate_kbps", Json::Int(8000)},
-        {"encoder.name", Json::Str("auto")},      {"encoder.preset", Json::Str("speed")},
-        {"encoder.rate_control", Json::Str("cbr")}, {"stream.adaptive_bitrate", Json::Bool(true)},
+        {"stream.width", Json::OfInt(1280)},        {"stream.height", Json::OfInt(720)},
+        {"stream.fps", Json::OfInt(60)},            {"stream.bitrate_kbps", Json::OfInt(8000)},
+        {"encoder.name", Json::OfStr("auto")},      {"encoder.preset", Json::OfStr("speed")},
+        {"encoder.rate_control", Json::OfStr("cbr")}, {"stream.adaptive_bitrate", Json::OfBool(true)},
     };
     static const std::vector<std::pair<std::string, Json>> kBalanced = {
-        {"stream.width", Json::Int(1920)},        {"stream.height", Json::Int(1072)},
-        {"stream.fps", Json::Int(60)},            {"stream.bitrate_kbps", Json::Int(16000)},
-        {"encoder.name", Json::Str("auto")},      {"encoder.preset", Json::Str("auto")},
-        {"encoder.rate_control", Json::Str("cbr")}, {"stream.adaptive_bitrate", Json::Bool(false)},
+        {"stream.width", Json::OfInt(1920)},        {"stream.height", Json::OfInt(1072)},
+        {"stream.fps", Json::OfInt(60)},            {"stream.bitrate_kbps", Json::OfInt(16000)},
+        {"encoder.name", Json::OfStr("auto")},      {"encoder.preset", Json::OfStr("auto")},
+        {"encoder.rate_control", Json::OfStr("cbr")}, {"stream.adaptive_bitrate", Json::OfBool(false)},
     };
     static const std::vector<std::pair<std::string, Json>> kQuality = {
-        {"stream.width", Json::Int(2560)},        {"stream.height", Json::Int(1440)},
-        {"stream.fps", Json::Int(60)},            {"stream.bitrate_kbps", Json::Int(30000)},
-        {"encoder.name", Json::Str("auto")},      {"encoder.preset", Json::Str("quality")},
-        {"encoder.rate_control", Json::Str("cbr")}, {"stream.adaptive_bitrate", Json::Bool(false)},
+        {"stream.width", Json::OfInt(2560)},        {"stream.height", Json::OfInt(1440)},
+        {"stream.fps", Json::OfInt(60)},            {"stream.bitrate_kbps", Json::OfInt(30000)},
+        {"encoder.name", Json::OfStr("auto")},      {"encoder.preset", Json::OfStr("quality")},
+        {"encoder.rate_control", Json::OfStr("cbr")}, {"stream.adaptive_bitrate", Json::OfBool(false)},
     };
     if (name == "potato") return kPotato;
     if (name == "quality") return kQuality;
@@ -300,10 +303,10 @@ void DriverSettings::InitDefaultsLocked() {
     for (const auto& d : schema_) {
         Json v;
         switch (d.type) {
-            case SettingType::Bool: v = Json::Bool(d.default_bool); break;
-            case SettingType::Int: v = Json::Int(d.default_int); break;
-            case SettingType::Float: v = Json::Real(d.default_float); break;
-            case SettingType::Enum: v = Json::Str(d.default_string); break;
+            case SettingType::SBool: v = Json::OfBool(d.default_bool); break;
+            case SettingType::SInt: v = Json::OfInt(d.default_int); break;
+            case SettingType::SFloat: v = Json::OfReal(d.default_float); break;
+            case SettingType::SEnum: v = Json::OfStr(d.default_string); break;
         }
         requested_[d.id] = v;
         effective_[d.id] = v;
@@ -339,11 +342,11 @@ bool DriverSettings::IsPending(const std::string& id) const {
 SetOutcome DriverSettings::ValidateValue(const SettingDesc& desc, const Json& value,
                                          Json& normalized) const {
     switch (desc.type) {
-        case SettingType::Bool:
+        case SettingType::SBool:
             if (!value.IsBool()) return Rej(SetValueResult::BadType, "expected a boolean");
             normalized = value;
             return {};
-        case SettingType::Int: {
+        case SettingType::SInt: {
             if (!value.IsNumber()) return Rej(SetValueResult::BadType, "expected a number");
             double v;
             value.AsNumber(v);
@@ -358,10 +361,10 @@ SetOutcome DriverSettings::ValidateValue(const SettingDesc& desc, const Json& va
             if (!OnStepGrid((double)i, (double)desc.min_int, (double)desc.step_int))
                 return Rej(SetValueResult::OutOfRange,
                            "value not on the step grid (" + std::to_string(desc.step_int) + ")");
-            normalized = Json::Int(i);
+            normalized = Json::OfInt(i);
             return {};
         }
-        case SettingType::Float: {
+        case SettingType::SFloat: {
             if (!value.IsNumber()) return Rej(SetValueResult::BadType, "expected a number");
             double v;
             value.AsNumber(v);
@@ -369,10 +372,10 @@ SetOutcome DriverSettings::ValidateValue(const SettingDesc& desc, const Json& va
             if (v < desc.min_float || v > desc.max_float)
                 return Rej(SetValueResult::OutOfRange, "value out of range");
             v = RoundToStep(v, desc.min_float, desc.step_float);
-            normalized = Json::Real(v);
+            normalized = Json::OfReal(v);
             return {};
         }
-        case SettingType::Enum: {
+        case SettingType::SEnum: {
             if (!value.IsString()) return Rej(SetValueResult::BadType, "expected a string");
             for (const auto& opt : desc.options) {
                 if (opt.value == value.text) {
@@ -541,10 +544,10 @@ SetOutcome DriverSettings::ResetDefaults() {
     for (const auto& d : schema_) {
         Json def;
         switch (d.type) {
-            case SettingType::Bool: def = Json::Bool(d.default_bool); break;
-            case SettingType::Int: def = Json::Int(d.default_int); break;
-            case SettingType::Float: def = Json::Real(d.default_float); break;
-            case SettingType::Enum: def = Json::Str(d.default_string); break;
+            case SettingType::SBool: def = Json::OfBool(d.default_bool); break;
+            case SettingType::SInt: def = Json::OfInt(d.default_int); break;
+            case SettingType::SFloat: def = Json::OfReal(d.default_float); break;
+            case SettingType::SEnum: def = Json::OfStr(d.default_string); break;
         }
         if (d.read_only) {
             requested_[d.id] = def;
@@ -671,9 +674,9 @@ SetOutcome DriverSettings::ApplyPreset(const std::string& name) {
 
 std::string DriverSettings::ExportProfile() const {
     std::lock_guard<std::mutex> lock(lock_);
-    Json doc = Json::Obj();
-    doc.Set("schema_version", Json::Int(kSchemaVersion));
-    Json settings = Json::Obj();
+    Json doc = Json::OfObj();
+    doc.Set("schema_version", Json::OfInt(kSchemaVersion));
+    Json settings = Json::OfObj();
     for (const auto& d : schema_) {
         if (d.read_only) continue;  // machine facts are not portable
         auto it = requested_.find(d.id);
@@ -823,9 +826,9 @@ bool DriverSettings::PersistLocked() {
     fs::path tmp = fs::path(storage_dir_) / "driver_settings.json.tmp";
     fs::path bak = fs::path(storage_dir_) / "driver_settings.json.bak";
 
-    Json doc = Json::Obj();
-    doc.Set("schema_version", Json::Int(kSchemaVersion));
-    Json settings = Json::Obj();
+    Json doc = Json::OfObj();
+    doc.Set("schema_version", Json::OfInt(kSchemaVersion));
+    Json settings = Json::OfObj();
     for (const auto& d : schema_) {
         auto it = requested_.find(d.id);
         if (it != requested_.end()) settings.Set(d.id, it->second);

@@ -46,7 +46,7 @@ int main() {
         for (const auto& d : schema) {
             hasStreamWidth |= d.id == "stream.width";
             hasRenderW |= d.id == "render.width_per_eye" && d.apply_mode == ApplyMode::SteamVRRestart;
-            hasIpd |= d.id == "headset.ipd_meters" && d.type == SettingType::Float;
+            hasIpd |= d.id == "headset.ipd_meters" && d.type == SettingType::SFloat;
         }
         Check(hasStreamWidth && hasRenderW && hasIpd, "schema contains stream/render/IPD entries");
         bool allLocalized = true;
@@ -68,52 +68,52 @@ int main() {
     // --- validation matrix ---
     {
         DriverSettings s("");
-        Check(s.RequestChange("stream.width", Json::Int(1600)).result == SetValueResult::Ok,
+        Check(s.RequestChange("stream.width", Json::OfInt(1600)).result == SetValueResult::Ok,
               "in-range width accepted");
-        Check(s.RequestChange("stream.width", Json::Int(319)).result == SetValueResult::OutOfRange,
+        Check(s.RequestChange("stream.width", Json::OfInt(319)).result == SetValueResult::OutOfRange,
               "width below range rejected");
-        Check(s.RequestChange("stream.width", Json::Int(4097)).result == SetValueResult::OutOfRange,
+        Check(s.RequestChange("stream.width", Json::OfInt(4097)).result == SetValueResult::OutOfRange,
               "width above range rejected");
-        Check(s.RequestChange("stream.width", Json::Int(1610)).result == SetValueResult::OutOfRange,
+        Check(s.RequestChange("stream.width", Json::OfInt(1610)).result == SetValueResult::OutOfRange,
               "width off the 16-step grid rejected");
-        Check(s.RequestChange("stream.width", Json::Str("1600")).result == SetValueResult::BadType,
+        Check(s.RequestChange("stream.width", Json::OfStr("1600")).result == SetValueResult::BadType,
               "width as string rejected");
-        Check(s.RequestChange("stream.width", Json::Bool(true)).result == SetValueResult::BadType,
+        Check(s.RequestChange("stream.width", Json::OfBool(true)).result == SetValueResult::BadType,
               "width as bool rejected");
-        Check(s.RequestChange("nope.nope", Json::Int(1)).result == SetValueResult::UnknownSetting,
+        Check(s.RequestChange("nope.nope", Json::OfInt(1)).result == SetValueResult::UnknownSetting,
               "unknown id rejected");
-        Check(s.RequestChange("encoder.name", Json::Str("h264_nonsense"))
+        Check(s.RequestChange("encoder.name", Json::OfStr("h264_nonsense"))
                   .result == SetValueResult::OutOfRange,
               "unknown enum option rejected");
-        Check(s.RequestChange("encoder.name", Json::Int(3)).result == SetValueResult::BadType,
+        Check(s.RequestChange("encoder.name", Json::OfInt(3)).result == SetValueResult::BadType,
               "enum with number rejected");
-        Check(s.RequestChange("stream.enabled", Json::Int(1)).result == SetValueResult::BadType,
+        Check(s.RequestChange("stream.enabled", Json::OfInt(1)).result == SetValueResult::BadType,
               "bool with number rejected");
-        Check(s.RequestChange("headset.ipd_meters", Json::Real(0.073)).result ==
+        Check(s.RequestChange("headset.ipd_meters", Json::OfReal(0.073)).result ==
                   SetValueResult::Ok,
               "IPD in range accepted");
         Check(s.GetRequested("headset.ipd_meters").real > 0.0729 &&
                   s.GetRequested("headset.ipd_meters").real < 0.0731,
               "IPD floats round-trip");
-        Check(s.RequestChange("headset.ipd_meters", Json::Real(0.1)).result ==
+        Check(s.RequestChange("headset.ipd_meters", Json::OfReal(0.1)).result ==
                   SetValueResult::OutOfRange,
               "IPD above range rejected");
         // rejected changes leave state untouched
         Check(s.GetRequested("stream.width").integer == 1600,
               "rejected changes do not mutate state");
-        Check(s.RequestChange("decoder.cap_width", Json::Int(1080)).result ==
+        Check(s.RequestChange("decoder.cap_width", Json::OfInt(1080)).result ==
                   SetValueResult::ReadOnly,
               "decoder cap is read-only for clients");
-        s.SetFact("decoder.cap_width", Json::Int(1280));
+        s.SetFact("decoder.cap_width", Json::OfInt(1280));
         Check(s.GetRequested("decoder.cap_width").integer == 1280,
               "driver SetFact writes the cap");
         // dependency: adaptive bitrate needs the stream on
-        s.RequestChange("stream.enabled", Json::Bool(false));
-        Check(s.RequestChange("stream.adaptive_bitrate", Json::Bool(true)).result ==
+        s.RequestChange("stream.enabled", Json::OfBool(false));
+        Check(s.RequestChange("stream.adaptive_bitrate", Json::OfBool(true)).result ==
                   SetValueResult::DependencyViolation,
               "dependency violation refused");
-        s.RequestChange("stream.enabled", Json::Bool(true));
-        Check(s.RequestChange("stream.adaptive_bitrate", Json::Bool(true)).result ==
+        s.RequestChange("stream.enabled", Json::OfBool(true));
+        Check(s.RequestChange("stream.adaptive_bitrate", Json::OfBool(true)).result ==
                   SetValueResult::Ok,
               "dependency satisfied accepts the change");
     }
@@ -128,14 +128,14 @@ int main() {
             applied = true;
             return true;
         });
-        SetOutcome hot = s.RequestChange("stream.enabled", Json::Bool(false));
+        SetOutcome hot = s.RequestChange("stream.enabled", Json::OfBool(false));
         Check(hot.result == SetValueResult::Ok && !hot.pending && applied && hot.restart.empty(),
               "hot setting applies immediately with no restart flag");
-        SetOutcome stream = s.RequestChange("stream.width", Json::Int(1280));
+        SetOutcome stream = s.RequestChange("stream.width", Json::OfInt(1280));
         Check(stream.result == SetValueResult::Ok && !stream.pending &&
                   stream.restart == "stream",
               "stream_restart setting reports the stream restart, not pending");
-        SetOutcome vr = s.RequestChange("render.width_per_eye", Json::Int(1024));
+        SetOutcome vr = s.RequestChange("render.width_per_eye", Json::OfInt(1024));
         Check(vr.result == SetValueResult::Ok && vr.pending && vr.restart == "steamvr" &&
                   s.IsPending("render.width_per_eye") &&
                   s.GetEffective("render.width_per_eye").integer == 960,
@@ -150,7 +150,7 @@ int main() {
             err = "boom";
             return false;
         });
-        SetOutcome bad = f.RequestChange("stream.width", Json::Int(1280));
+        SetOutcome bad = f.RequestChange("stream.width", Json::OfInt(1280));
         Check(bad.result == SetValueResult::Ok && bad.pending &&
                   f.GetEffective("stream.width").integer == 1920 &&
                   f.GetRequested("stream.width").integer == 1280,
@@ -163,9 +163,9 @@ int main() {
         {
             DriverSettings s(dir);
             s.Load();
-            s.RequestChange("stream.width", Json::Int(2560));
-            s.RequestChange("encoder.name", Json::Str("h264_nvenc"));
-            s.RequestChange("stream.enabled", Json::Bool(false));
+            s.RequestChange("stream.width", Json::OfInt(2560));
+            s.RequestChange("encoder.name", Json::OfStr("h264_nvenc"));
+            s.RequestChange("stream.enabled", Json::OfBool(false));
             s.Save();
         }
         DriverSettings s2(dir);
@@ -183,7 +183,7 @@ int main() {
         std::string dir = TempDir("corrupt");
         {
             DriverSettings s(dir);
-            s.RequestChange("stream.width", Json::Int(2048));
+            s.RequestChange("stream.width", Json::OfInt(2048));
             s.Save();
         }
         WriteFile(dir + "/driver_settings.json", "{ this is not json");
@@ -198,7 +198,7 @@ int main() {
         std::string dir = TempDir("corrupt2");
         {
             DriverSettings s(dir);
-            s.RequestChange("stream.width", Json::Int(1664));
+            s.RequestChange("stream.width", Json::OfInt(1664));
             s.Save();
         }
         WriteFile(dir + "/driver_settings.json", "\x00\x01binary garbage\xff");
@@ -255,7 +255,7 @@ int main() {
     // --- presets: dry run, commit, rollback ---
     {
         DriverSettings s("");
-        s.RequestChange("stream.width", Json::Int(1664));
+        s.RequestChange("stream.width", Json::OfInt(1664));
         auto dry = s.ApplyPresetDetailed("potato", false);
         Check(dry.size() == 8 && dry[0].result == SetValueResult::Ok,
               "preset dry run validates every entry");
@@ -276,13 +276,13 @@ int main() {
         // rollback: make one bundle entry invalid (unsupported encoder option)
         DriverSettings r("");
         r.SetOptionSupport("encoder.name", "h264_nvenc", false, "probe: init failed");
-        r.RequestChange("stream.width", Json::Int(2048));
+        r.RequestChange("stream.width", Json::OfInt(2048));
         auto outcomes = r.ApplyPresetDetailed("potato", true);
         // potato uses encoder.name=auto which is always supported, so build a
         // failing bundle by hand through a preset that refuses: force
         // dependency failure by turning the stream off first.
         DriverSettings r2("");
-        r2.RequestChange("stream.enabled", Json::Bool(false));
+        r2.RequestChange("stream.enabled", Json::OfBool(false));
         auto blocked = r2.ApplyPresetDetailed("potato", true);
         bool anyViolation = false;
         for (const auto& o : blocked) anyViolation |= o.result == SetValueResult::DependencyViolation;
@@ -295,7 +295,7 @@ int main() {
     {
         DriverSettings s("");
         s.ApplyPreset("quality");
-        s.RequestChange("render.width_per_eye", Json::Int(1280));
+        s.RequestChange("render.width_per_eye", Json::OfInt(1280));
         SetOutcome out = s.ResetDefaults();
         Check(out.result == SetValueResult::Ok, "reset succeeds");
         Check(s.GetRequested("stream.width").integer == 1920 &&
@@ -362,8 +362,8 @@ int main() {
         for (int t = 0; t < 4; t++) {
             workers.emplace_back([&s, t]() {
                 for (int i = 0; i < 200; i++) {
-                    s.RequestChange("stream.width", Json::Int(1280 + t * 16));
-                    s.RequestChange("stream.fps", Json::Int(30 + t));
+                    s.RequestChange("stream.width", Json::OfInt(1280 + t * 16));
+                    s.RequestChange("stream.fps", Json::OfInt(30 + t));
                 }
             });
         }
