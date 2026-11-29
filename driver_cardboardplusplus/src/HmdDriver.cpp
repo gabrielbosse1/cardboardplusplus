@@ -45,13 +45,13 @@ bool HmdDriver::InitializeSettings()
     cbpp::SetSettingsLogSink([](const char* line) { DriverLog("%s", line); });
     // Cache the SteamVR-facing geometry (SteamVRRestart settings: read once).
     {
-        double w, h, ipd;
-        m_settings->GetEffective("render.width_per_eye").AsNumber(w);
-        m_settings->GetEffective("render.height_per_eye").AsNumber(h);
-        m_settings->GetEffective("headset.ipd_meters").AsNumber(ipd);
-        m_renderW = (int)w;
-        m_renderH = (int)h;
-        m_ipdMeters = (float)ipd;
+        const cbpp::RenderGeometry g = cbpp::ResolveRenderGeometry(*m_settings);
+        m_renderW = g.width_per_eye;
+        m_renderH = g.height_per_eye;
+        m_ipdMeters = g.ipd_meters;
+        DriverLog("render geometry: %dx%d per eye, ipd %.3f m (stream size is separate: %s)",
+                  m_renderW, m_renderH, m_ipdMeters,
+                  m_settings->GetEffective("stream.width").Dump().c_str());
     }
     WireSettingsApply();
     return loaded;

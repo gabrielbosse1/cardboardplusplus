@@ -78,6 +78,24 @@ struct SetOutcome {
     std::string restart;      // "", "stream" or "steamvr" when a restart is required
 };
 
+class DriverSettings;
+
+// SteamVR-facing geometry resolved from a loaded store: what
+// GetRecommendedRenderTargetSize must report after Activate (render.*), plus
+// the headset IPD. This is the SteamVR render target — deliberately distinct
+// from the encoded stream size (stream.width/height, encoder rebuild path).
+// SteamVR may scale the reported base with its own user render scale.
+struct RenderGeometry {
+    int width_per_eye = 960;
+    int height_per_eye = 1080;
+    float ipd_meters = 0.064f;
+};
+// Pure: reads effective values with schema-default fallbacks so callers and
+// tests share one resolution path.
+RenderGeometry ResolveRenderGeometry(const DriverSettings& settings);
+
+class DriverSettings; // (forward declared above)
+
 class DriverSettings {
 public:
     static constexpr uint32_t kSchemaVersion = 1;
