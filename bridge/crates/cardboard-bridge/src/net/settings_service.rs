@@ -634,7 +634,8 @@ mod tests {
         assert!(parse_value_text(&bool_cap, "maybe").is_err());
         assert_eq!(parse_value_text(&int_cap("w", ApplyMode::Hot), " 2560 "), Ok(json!(2560i64)));
         assert!(parse_value_text(&int_cap("w", ApplyMode::Hot), "2x60").is_err());
-        assert_eq!(parse_value_text(&int_cap("f", ApplyMode::Hot), "0.073"), Ok(json!(0.073)));
+        let float_cap = SettingCap { kind: SettingKind::Float, ..int_cap("f", ApplyMode::Hot) };
+        assert_eq!(parse_value_text(&float_cap, "0.073"), Ok(json!(0.073)));
         assert_eq!(parse_value_text(&enum_cap, "auto"), Ok(json!("auto")));
         assert!(parse_value_text(&enum_cap, "h264_nvenc").is_err(), "unsupported option refused client-side");
         assert!(parse_value_text(&enum_cap, "made-up").is_err(), "unknown option refused");
@@ -692,9 +693,10 @@ mod tests {
         })
         .to_string()
     }
-    fn caps_reply() -> String {
-        json!({
-            "type": "capabilities", "schema_version": 1,
+    fn caps_reply(req: u64) -> String {
+        let mut doc = json!({
+
+            "type": "capabilities", "req": req, "schema_version": 1,
             "settings": [
                 {"id": "stream.width", "label": "Width", "label_pt_br": "Largura", "type": "int",
                  "apply_mode": "stream_restart", "min": 320, "max": 4096, "step": 16, "recommended": 1920},
@@ -707,19 +709,19 @@ mod tests {
                     {"value": "h264_nvenc", "supported": false, "reason": "no NVIDIA driver"},
                  ]},
             ],
-        })
-        .to_string()
+        });
+        doc.to_string()
     }
-    fn state_reply() -> String {
-        json!({
-            "type": "state",
+    fn state_reply(req: u64) -> String {
+        let mut doc = json!({
+            "type": "state", "req": req,
             "settings": [
                 {"id": "stream.width", "requested": 1920, "effective": 1920, "pending": false},
                 {"id": "stream.enabled", "requested": true, "effective": true, "pending": false},
                 {"id": "encoder.name", "requested": "auto", "effective": "auto", "pending": false},
             ],
-        })
-        .to_string()
+        });
+        doc.to_string()
     }
 
     fn scripted_driver() -> (std::net::SocketAddr, Arc<Control>) {
@@ -754,7 +756,7 @@ mod tests {
                 serve_client(stream, control_thread.clone());
             }
         });
-        (addr, control)
+        doc.to_string()
     }
 
     fn serve_client(stream: std::net::TcpStream, control: Arc<Control>) {
@@ -808,8 +810,8 @@ mod tests {
                     Some(hello_reply())
                 }
             }
-            Some("get_capabilities") => Some(caps_reply()),
-            Some("get_state") => Some(state_reply()),
+            Some("get_capabilities") => Some(caps_reply(req)),
+            Some("get_state") => Some(state_reply(req)),
             Some("set") => {
                 let id = doc.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let restart = if id == "stream.width" { "stream" } else { "" };

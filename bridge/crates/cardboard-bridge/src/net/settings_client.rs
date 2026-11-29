@@ -1165,16 +1165,19 @@ mod tests {
     fn state_parses_requested_effective_and_pending() {
         let driver = FakeDriver::new(|doc, replies| match doc.get("type").and_then(|v| v.as_str()) {
             Some("hello") => replies.push(hello_reply(false)),
-            Some("get_state") => replies.push(
-                json!({
+            Some("get_state") => {
+                // Echo the request id: replies correlate via `req`.
+                let req = doc.get("req").and_then(|v| v.as_u64()).unwrap_or(0);
+                let mut st = json!({
                     "type": "state",
                     "settings": [
                         {"id": "stream.width", "requested": 2560, "effective": 2560, "pending": false},
                         {"id": "render.width_per_eye", "requested": 1280, "effective": 960, "pending": true},
                     ],
-                })
-                .to_string(),
-            ),
+                });
+                st["req"] = json!(req);
+                replies.push(st.to_string());
+            }
             _ => {}
         });
         let mut client = connect_and_hello(&driver);
