@@ -1,5 +1,6 @@
 #include "HmdDriver.h"
 #include "DriverLog.h"
+#include "EncoderProbe.h"
 #include <chrono>
 #include <mutex>
 #include <utility>
@@ -173,7 +174,7 @@ void HmdDriver::EncodePendingFrame(const PendingFrame& frame)
             DriverLog("FinishEncode failed for pts=%lld (streak=%u)",
                       (long long)frame.pts, streak);
         }
-        if (streak >= 60u && m_encoderChoice != "libx264" && !m_encoderFallbackPending.load()) {
+        if (cbpp::ShouldTriggerEncoderFallback(streak, m_encoderChoice, m_encoderFallbackPending.load())) {
             DriverLog("encoder failing repeatedly (%u consecutive); scheduling software fallback", streak);
             m_encoderFallbackPending.store(true);
         }

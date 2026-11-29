@@ -100,6 +100,24 @@ int main() {
               "recommendation is order-independent");
     }
 
+    // ---- M5 stream-safety: runtime fallback decision table ----
+    {
+        Check(!cbpp::ShouldTriggerEncoderFallback(0, "h264_nvenc", false),
+              "no failures -> no fallback");
+        Check(!cbpp::ShouldTriggerEncoderFallback(59, "h264_nvenc", false),
+              "below threshold -> no fallback");
+        Check(cbpp::ShouldTriggerEncoderFallback(60, "h264_nvenc", false),
+              "at threshold -> fallback triggers");
+        Check(cbpp::ShouldTriggerEncoderFallback(1000, "h264_qsv", false),
+              "well past threshold -> fallback triggers");
+        Check(!cbpp::ShouldTriggerEncoderFallback(120, "h264_nvenc", true),
+              "already pending -> no re-trigger");
+        Check(!cbpp::ShouldTriggerEncoderFallback(5000, "libx264", false),
+              "software never falls back to software");
+        Check(cbpp::ShouldTriggerEncoderFallback(5000, "", false),
+              "auto (unresolved choice) still falls back to software on death");
+    }
+
 #ifdef CBPP_PROBE_RUNTIME
     // ---- real probing (requires avcodec + EncoderProbe.cpp) ----
     {
