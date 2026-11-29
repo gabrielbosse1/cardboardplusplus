@@ -32,10 +32,15 @@ jobs:
       shell: pwsh
       run: |
         $log = Get-Content cargo-test.log -ErrorAction SilentlyContinue
-        $fatal = $log | Select-String -Pattern 'error\[E\d+\]|^error:|error LNK|LNK\d{4}|panicked at|test result: FAILED|^failures:'
-        if (-not $fatal) { $fatal = $log | Select-String -Pattern ' --> ' }
-        $fatal | Select-Object -Last 12 |
-          ForEach-Object { $m = $_.ToString().Trim(); if ($m.Length -gt 500) { $m = $m.Substring(0, 500) }; "::error::$m" }
+        $out = @()
+        foreach ($p in ($log | Select-String -Pattern 'panicked at')) {
+          $i = [int]$p.LineNumber
+          # Panic line plus its message lines (assert text follows on the next lines)
+          $out += $log[$i - 1]; $out += $log[$i]; $out += $log[$i + 1]
+        }
+        $out += ($log | Select-String -Pattern 'error\[E\d+\]|^error:|error LNK|LNK\d{4}|test result: FAILED|^failures:' | Select-Object -Last 6 | ForEach-Object { $_.ToString() })
+        if (-not $out) { $out = ($log | Select-String -Pattern ' --> ' | Select-Object -Last 10 | ForEach-Object { $_.ToString() }) }
+        $out | Select-Object -Last 12 | ForEach-Object { $m = "$_".Trim(); if ($m.Length -gt 500) { $m = $m.Substring(0, 500) }; "::error::$m" }
     - name: Upload bridge test log
       # The log-redirect endpoint is unreachable from this setup; the artifact
       # API is the only way to retrieve the full output after the fact.

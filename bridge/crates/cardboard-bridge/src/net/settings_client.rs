@@ -1009,6 +1009,17 @@ mod tests {
                 let mut writer = stream;
                 let _ = writer.write_all(&encode_frame("this is not json"));
                 let _ = tx.send(());
+                // Keep the socket open and drain the client's requests. On
+                // Windows, closing with unread inbound data sends RST and
+                // DISCARDS the queued reply bytes, which the client would
+                // see as ConnectionLost instead of the malformed frame.
+                let mut sink = [0u8; 4096];
+                loop {
+                    match writer.read(&mut sink) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
             }
         });
         let mut client = SettingsClient::connect(addr, SHORT).expect("connect");
@@ -1032,8 +1043,15 @@ mod tests {
                 let mut frame = (64u32 * 1024 * 1024).to_le_bytes().to_vec();
                 frame.extend_from_slice(b"x");
                 let _ = writer.write_all(&frame);
-                std::thread::sleep(Duration::from_millis(200));
                 let _ = tx.send(());
+                // Same RST hazard as above: stay open and drain.
+                let mut sink = [0u8; 4096];
+                loop {
+                    match writer.read(&mut sink) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
             }
         });
         let mut client = SettingsClient::connect(addr, SHORT).expect("connect");
@@ -1499,8 +1517,15 @@ mod tests {
             let _ = writer.write_all(&encode_frame("{\"type\":\"future_thing\"}"));
             // then a broken frame: invalid JSON
             let _ = writer.write_all(&encode_frame("{not json"));
-            std::thread::sleep(Duration::from_millis(200));
             let _ = tx.send(());
+            // Same RST hazard: drain the client's requests until it hangs up.
+            let mut sink = [0u8; 4096];
+            loop {
+                match reader.read(&mut sink) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
         });
         let mut client = SettingsClient::connect(addr, SHORT).expect("connect");
         rx.recv_timeout(Duration::from_secs(10)).expect("server wrote the frames");
