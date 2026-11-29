@@ -266,6 +266,9 @@ jobs:
       run: |
         # Every binary logs to its own file; a failure dumps the tail as
         # ::error:: annotations so silent aborts (exit 134) are attributable.
+        # The ERR trap names whichever command fails (compile or run).
+        set -e
+        trap 'echo "::error::driver-test step failed at: ${BASH_COMMAND:-unknown}"' ERR
         run_test() {
           local name="$1"; shift
           "$@" > "/tmp/t_$name.log" 2>&1
