@@ -774,7 +774,11 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
-    const SHORT: Duration = Duration::from_millis(600);
+    // Generous enough that a loaded Windows CI runner still schedules the
+    // fake-driver threads well inside the window. The one-shot-writer tests
+    // below do not rely on this at all: they wait for the server's write
+    // signal before starting any timed call.
+    const SHORT: Duration = Duration::from_secs(2);
 
     fn loopback(port: u16) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], port))
@@ -999,13 +1003,19 @@ mod tests {
     fn malformed_handshake_reply_is_malformed_not_a_crash() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             if let Ok((stream, _)) = listener.accept() {
                 let mut writer = stream;
                 let _ = writer.write_all(&encode_frame("this is not json"));
+                let _ = tx.send(());
             }
         });
         let mut client = SettingsClient::connect(addr, SHORT).expect("connect");
+        // The frame must already sit in the client's receive buffer before
+        // hello starts its clock: a slow runner could otherwise starve the
+        // writer thread past the deadline and turn Malformed into Timeout.
+        rx.recv_timeout(Duration::from_secs(10)).expect("server wrote the frame");
         let err = client.hello("bridge", "v", SHORT).expect_err("must be malformed");
         assert!(matches!(err, ClientError::Malformed(_)), "got {err:?}");
     }
@@ -1014,6 +1024,7 @@ mod tests {
     fn oversize_length_prefix_from_the_driver_is_malformed_without_allocating() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             if let Ok((stream, _)) = listener.accept() {
                 let mut writer = stream;
@@ -1022,9 +1033,11 @@ mod tests {
                 frame.extend_from_slice(b"x");
                 let _ = writer.write_all(&frame);
                 std::thread::sleep(Duration::from_millis(200));
+                let _ = tx.send(());
             }
         });
         let mut client = SettingsClient::connect(addr, SHORT).expect("connect");
+        rx.recv_timeout(Duration::from_secs(10)).expect("server wrote the oversize frame");
         let err = client.hello("bridge", "v", SHORT).expect_err("must be malformed");
         assert!(matches!(err, ClientError::Malformed(ref d) if d.contains("outside")), "got {err:?}");
     }
@@ -1033,12 +1046,15 @@ mod tests {
     fn driver_closing_mid_handshake_is_connection_lost() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             if let Ok((stream, _)) = listener.accept() {
                 drop(stream); // close immediately
+                let _ = tx.send(());
             }
         });
         let mut client = SettingsClient::connect(addr, SHORT).expect("connect");
+        rx.recv_timeout(Duration::from_secs(10)).expect("server closed the connection");
         let err = client.hello("bridge", "v", SHORT).expect_err("must lose connection");
         assert!(matches!(err, ClientError::ConnectionLost(_)), "got {err:?}");
     }
@@ -1472,6 +1488,7 @@ mod tests {
         // supervisor must treat as a lost connection.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let Ok((stream, _)) = listener.accept() else { return };
             let mut reader = stream.try_clone().unwrap();
@@ -1483,8 +1500,10 @@ mod tests {
             // then a broken frame: invalid JSON
             let _ = writer.write_all(&encode_frame("{not json"));
             std::thread::sleep(Duration::from_millis(200));
+            let _ = tx.send(());
         });
         let mut client = SettingsClient::connect(addr, SHORT).expect("connect");
+        rx.recv_timeout(Duration::from_secs(10)).expect("server wrote the frames");
         client.hello("t", "v", SHORT).expect("hello");
         let err = client.poll_broadcasts(SHORT).expect_err("broken frame must surface");
         assert!(matches!(err, ClientError::Malformed(_)), "got {err:?}");
