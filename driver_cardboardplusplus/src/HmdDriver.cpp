@@ -4,6 +4,7 @@
 #include "CardboardWire.h"
 #include "DriverSettings.h"
 #include "ControlServer.h"
+#include "EncoderProbe.h"
 #include "DriverVersion.h"
 #include <chrono>
 #include <cstring>
@@ -200,6 +201,23 @@ EVRInitError HmdDriver::Activate(uint32_t unObjectId)
     }
     DriverLog("host device initialized successfully");
 #endif
+    // Runtime encoder probing: every candidate encoder must actually open
+    // before get_capabilities advertises it. Runs before encoder init and
+    // control server start so the schema reflects reality from the start.
+    {
+        auto probes = cbpp::ProbeEncoders();
+        const std::string recommended = cbpp::RecommendEncoder(probes,
+#ifdef _WIN32
+            true
+#else
+            false
+#endif
+        );
+        DriverLog("encoder recommendation (deterministic): %s", recommended.c_str());
+        if (m_settings) {
+            cbpp::ApplyProbeToSettings(*m_settings, probes);
+        }
+    }
     if (!InitializeVulkan()) {
         DriverLog("WARNING: Vulkan initialization failed. Vulkan path disabled.");
     }

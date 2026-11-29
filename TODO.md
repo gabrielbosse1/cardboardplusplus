@@ -58,10 +58,23 @@
 
 ## Milestone 2 — Encoder probing + functional settings UI
 
-- ☐ M2.1 Runtime encoder capability probing (NVENC/AMF/QSV/VAAPI/software, no GPU-name guessing).
-- ☐ M2.2 Deterministic recommendation + failure fallback + reporting.
-- ☐ M2.3 Bridge UI renders schema; offline/unsupported/restart states (functional, minimal styling).
-- ☐ M2.4 Tests (mocked probes, recommendation determinism, UI state machine).
+- ◐ M2.1 Runtime encoder capability probing (NVENC/AMF/QSV/VAAPI/software, no GPU-name guessing).
+  EncoderProbe.h/.cpp written: candidates per platform, real avcodec open per
+  candidate (VAAPI builds hwdevice+hwframes), reasons carry the actual error,
+  results published via SetOptionSupport before the control server starts.
+  Syntax-checked locally; runtime section CI-only (needs avcodec to link).
+- ◐ M2.2 Deterministic recommendation + failure fallback + reporting.
+  RecommendEncoder (pure, inline in header) ranks supported candidates
+  nvenc>amf>qsv / nvenc>vaapi>qsv else libx264. PASS encoder_probe_test 10
+  pure checks (local). Fallback-in-init already in VideoEncoder; runtime
+  encode-failure fallback still to do under M2.2.
+- ☑ M2.3 Bridge UI renders schema; offline/unsupported/restart states — done
+  as part of M1.3's schema-driven tab (unsupported options disabled with the
+  driver's reason; ready/offline/incompatible/error banners; pending and
+  restart badges).
+- ◐ M2.4 Tests — encoder_probe_test covers ranking + (CI) real probes; wire
+  into linux-driver.yml done. Bridge-side UI state machine covered by M1.3
+  service tests. Runtime encoder-failure fallback tests still pending.
 
 ## Milestone 3 — Wire dead settings + restart flow + presets/profiles
 

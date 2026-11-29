@@ -206,7 +206,8 @@ bool HmdDriver::ApplyEncoderSettings(int w, int h, int fps, int bitrateBps, bool
     }
     RegisterEncoderCallbacks(m_pVideoEncoder);
     if (!m_pVideoEncoder->Initialize(m_encoderW, m_encoderH, m_encoderFps, m_encoderBitrate, m_encoderUseGpu,
-                                     &m_vulkan, m_encoderChoice.c_str())) {
+                                     &m_vulkan, m_encoderChoice.c_str(), m_encoderPreset.c_str(),
+                                     m_encoderRateControl.c_str(), m_encoderGop)) {
         DriverLog("VideoEncoder re-init failed under %s!", reason);
         delete m_pVideoEncoder;
         m_pVideoEncoder = nullptr;

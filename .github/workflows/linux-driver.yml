@@ -198,6 +198,20 @@ jobs:
           tail -6 /tmp/enc_e2e.log | while IFS= read -r line; do echo "::error::tail: ${line:0:200}"; done
           exit $E2ERC
         fi
+        # Encoder capability probe: real avcodec opens (no GPU-name guessing).
+        # On a GPU-less runner the hardware probes must degrade to honest
+        # unsupported reasons while libx264 stays supported; the deterministic
+        # recommendation and the schema publication are asserted either way.
+        g++ -std=c++17 -O2 -Wall -Wextra -DCBPP_PROBE_RUNTIME \
+          -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/encoder_probe_tests \
+          driver_cardboardplusplus/tests/encoder_probe_test.cpp \
+          driver_cardboardplusplus/src/EncoderProbe.cpp \
+          driver_cardboardplusplus/src/DriverSettings.cpp \
+          driver_cardboardplusplus/src/Json.cpp \
+          -lavcodec -lavutil
+        ./driver_cardboardplusplus/build/encoder_probe_tests
+
         # Vulkan compose matrix: resolution/layer/degenerate/subrect policy on
         # the real VulkanCompose, determinism, fd-leak soak, and (when the
         # runner has it) the KHRONOS validation layer as the multi-hardware
