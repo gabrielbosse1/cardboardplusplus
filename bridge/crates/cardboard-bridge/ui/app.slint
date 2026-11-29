@@ -1978,7 +1978,7 @@ component SkeletalPanel inherits Card {
 // unsupported options are disabled with the driver's reason, and pending
 // restarts are visible.
 component SettingsRowCard inherits Rectangle {
-    in property <SettingsRowModel> row;
+    in property <SettingsRowModel> setting;
     background: Theme.surface;
     border-width: 1px;
     border-color: Theme.border;
@@ -1989,19 +1989,19 @@ component SettingsRowCard inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             Text {
-                text: root.row.label;
+                text: root.setting.label;
                 color: Theme.text-hi;
                 font-size: 13px;
                 font-weight: 600;
                 vertical-alignment: center;
             }
             Text {
-                text: root.row.id;
+                text: root.setting.id;
                 color: Theme.text-dim;
                 font-size: 10px;
                 vertical-alignment: center;
             }
-            if root.row.pending : Rectangle {
+            if root.setting.pending : Rectangle {
                 height: 20px;
                 border-radius: 10px;
                 background: Theme.warn;
@@ -2016,7 +2016,7 @@ component SettingsRowCard inherits Rectangle {
                     }
                 }
             }
-            if root.row.restart-note != "" : Rectangle {
+            if root.setting.restart-note != "" : Rectangle {
                 height: 20px;
                 border-radius: 10px;
                 background: Theme.surface3;
@@ -2024,14 +2024,14 @@ component SettingsRowCard inherits Rectangle {
                     padding-left: 8px;
                     padding-right: 8px;
                     Text {
-                        text: root.row.restart-note;
+                        text: root.setting.restart-note;
                         color: Theme.text-mid;
                         font-size: 10px;
                         vertical-alignment: center;
                     }
                 }
             }
-            if root.row.read-only : Rectangle {
+            if root.setting.read-only : Rectangle {
                 height: 20px;
                 border-radius: 10px;
                 background: Theme.surface3;
@@ -2048,20 +2048,20 @@ component SettingsRowCard inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             Text {
-                text: root.row.apply-mode;
+                text: root.setting.apply-mode;
                 color: Theme.text-dim;
                 font-size: 10px;
                 vertical-alignment: center;
             }
         }
-        if root.row.description != "" : Text {
-            text: root.row.description;
+        if root.setting.description != "" : Text {
+            text: root.setting.description;
             color: Theme.text-dim;
             font-size: 11px;
             wrap: word-wrap;
         }
-        if root.row.depends-note != "" : Text {
-            text: root.row.depends-note;
+        if root.setting.depends-note != "" : Text {
+            text: root.setting.depends-note;
             color: Theme.warn;
             font-size: 11px;
             wrap: word-wrap;
@@ -2069,58 +2069,58 @@ component SettingsRowCard inherits Rectangle {
         HorizontalLayout {
             spacing: 10px;
             // Bool: two-state pill pair.
-            if root.row.kind == "bool" : HorizontalLayout {
+            if root.setting.kind == "bool" : HorizontalLayout {
                 spacing: 8px;
                 PrimaryButton {
                     text: "On";
-                    enabled: root.row.editable;
-                    clicked => { BridgeState.settings-edit(root.row.id, "on"); }
+                    enabled: root.setting.editable;
+                    clicked => { BridgeState.settings-edit(root.setting.id, "on"); }
                 }
                 SecondaryButton {
                     text: "Off";
-                    enabled: root.row.editable;
-                    clicked => { BridgeState.settings-edit(root.row.id, "off"); }
+                    enabled: root.setting.editable;
+                    clicked => { BridgeState.settings-edit(root.setting.id, "off"); }
                 }
             }
             // Enum: one pill per driver-offered option; unsupported ones are
             // disabled and carry the driver's reason in their text.
-            if root.row.kind == "enum" : HorizontalLayout {
+            if root.setting.kind == "enum" : HorizontalLayout {
                 spacing: 8px;
-                for opt in root.row.options : SecondaryButton {
+                for opt in root.setting.options : SecondaryButton {
                     text: opt.value + (opt.supported ? "" : " ✗");
-                    enabled: root.row.editable && opt.supported;
-                    clicked => { BridgeState.settings-edit(root.row.id, opt.value); }
+                    enabled: root.setting.editable && opt.supported;
+                    clicked => { BridgeState.settings-edit(root.setting.id, opt.value); }
                 }
             }
             // Int/float: free text + Set. The driver validates ranges.
-            if root.row.kind != "bool" && root.row.kind != "enum" : HorizontalLayout {
+            if root.setting.kind != "bool" && root.setting.kind != "enum" : HorizontalLayout {
                 spacing: 8px;
                 LineEdit {
-                    enabled: root.row.editable;
-                    text: root.row.value;
-                    placeholder-text: root.row.min == "" ? "" : root.row.min + " .. " + root.row.max;
+                    enabled: root.setting.editable;
+                    text: root.setting.value;
+                    placeholder-text: root.setting.min == "" ? "" : root.setting.min + " .. " + root.setting.max;
                     edited(t) => { staged-value = t; }
                     width: 160px;
                 }
-                property <string> staged-value: root.row.value;
+                property <string> staged-value: root.setting.value;
                 PrimaryButton {
                     text: "Set";
-                    enabled: root.row.editable;
-                    clicked => { BridgeState.settings-edit(root.row.id, parent.staged-value); }
+                    enabled: root.setting.editable;
+                    clicked => { BridgeState.settings-edit(root.setting.id, parent.staged-value); }
                 }
             }
             Rectangle { horizontal-stretch: 1; }
             VerticalLayout {
                 spacing: 2px;
                 Text {
-                    text: "now: " + root.row.effective;
+                    text: "now: " + root.setting.effective;
                     color: Theme.text-mid;
                     font-size: 11px;
                     horizontal-alignment: right;
                     vertical-alignment: center;
                 }
-                if root.row.pending : Text {
-                    text: "requested: " + root.row.value;
+                if root.setting.pending : Text {
+                    text: "requested: " + root.setting.value;
                     color: Theme.warn;
                     font-size: 11px;
                     horizontal-alignment: right;
@@ -2128,8 +2128,8 @@ component SettingsRowCard inherits Rectangle {
                 }
             }
         }
-        if root.row.kind == "enum" && root.row.options-note != "" : Text {
-            text: root.row.options-note;
+        if root.setting.kind == "enum" && root.setting.options-note != "" : Text {
+            text: root.setting.options-note;
             color: Theme.text-dim;
             font-size: 10px;
             wrap: word-wrap;
@@ -2208,8 +2208,8 @@ component SettingsPage inherits VerticalLayout {
         font-size: 12px;
         wrap: word-wrap;
     }
-    for row in BridgeState.settings-rows : SettingsRowCard {
-        row: row;
+    for r in BridgeState.settings-rows : SettingsRowCard {
+        setting: r;
     }
     Rectangle { height: 8px; }
 }
