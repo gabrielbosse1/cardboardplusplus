@@ -16,13 +16,8 @@ bool SendAll(PlatformSocket sock, const char* data, size_t len, uint32_t timeout
     // the socket is never poisoned mid-life.
     size_t sent = 0;
     while (sent < len) {
-        fd_set wfds;
-        FD_ZERO(&wfds);
-        FD_SET(sock, &wfds);
-        struct timeval tv;
-        tv.tv_sec = timeout_ms / 1000;
-        tv.tv_usec = (timeout_ms % 1000) * 1000;
-        int sr = select((int)sock + 1, nullptr, &wfds, nullptr, &tv);
+        cbpp::PlatformPollFd pfd{sock, POLLRDNORM, 0};
+        int sr = cbpp::PlatformPollWrite(&pfd, (int)timeout_ms);
         if (sr <= 0) return false; // slow client: budget elapsed
         int n = send(sock, data + sent, (int)(len - sent), 0);
         if (n <= 0) {
@@ -41,13 +36,8 @@ bool RecvAll(PlatformSocket sock, char* data, size_t len, uint32_t timeout_ms) {
     // fails the read after the idle budget (idle reaping is unchanged).
     size_t got = 0;
     while (got < len) {
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(sock, &rfds);
-        struct timeval tv;
-        tv.tv_sec = timeout_ms / 1000;
-        tv.tv_usec = (timeout_ms % 1000) * 1000;
-        int sr = select((int)sock + 1, &rfds, nullptr, nullptr, &tv);
+        cbpp::PlatformPollFd pfd{sock, POLLRDNORM, 0};
+        int sr = cbpp::PlatformPollRead(&pfd, (int)timeout_ms);
         if (sr <= 0) return false; // idle budget elapsed or socket error
         int n = recv(sock, data + got, (int)(len - got), 0);
         if (n <= 0) {
