@@ -22,6 +22,9 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+// POSIX flag that Windows send() does not need (no SIGPIPE concept);
+// defined so shared tests code compile unchanged.
+static constexpr int MSG_NOSIGNAL = 0;
 #else
 #include <arpa/inet.h>
 #include <dlfcn.h>
