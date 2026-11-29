@@ -210,7 +210,7 @@ jobs:
           driver_cardboardplusplus/src/DriverSettings.cpp \
           driver_cardboardplusplus/src/Json.cpp \
           -lavcodec -lavutil
-        ./driver_cardboardplusplus/build/encoder_probe_tests
+        run_test encoder_probe_tests ./driver_cardboardplusplus/build/encoder_probe_tests
 
         # Vulkan compose matrix: resolution/layer/degenerate/subrect policy on
         # the real VulkanCompose, determinism, fd-leak soak, and (when the
@@ -264,44 +264,57 @@ jobs:
 
     - name: Driver wire-protocol tests (g++)
       run: |
+        # Every binary logs to its own file; a failure dumps the tail as
+        # ::error:: annotations so silent aborts (exit 134) are attributable.
+        run_test() {
+          local name="$1"; shift
+          "$@" > "/tmp/t_$name.log" 2>&1
+          local rc=$?
+          tail -4 "/tmp/t_$name.log"
+          if [ $rc -ne 0 ]; then
+            echo "::error::$name exited $rc"
+            tail -20 "/tmp/t_$name.log" | while IFS= read -r line; do echo "::error::$name: ${line:0:200}"; done
+            exit "$rc"
+          fi
+        }
         g++ -std=c++17 -O2 -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/driver_tests \
           driver_cardboardplusplus/tests/test_wire_protocol.cpp
-        ./driver_cardboardplusplus/build/driver_tests
+        run_test driver_tests ./driver_cardboardplusplus/build/driver_tests
         g++ -std=c++17 -O2 -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/eye_format_tests \
           driver_cardboardplusplus/tests/test_eye_format.cpp
-        ./driver_cardboardplusplus/build/eye_format_tests
+        run_test eye_format_tests ./driver_cardboardplusplus/build/eye_format_tests
         # UDP transport: real loopback sockets exercising the send chunker,
         # pacing, buffer-overflow shapes and the IDR resync policy.
         g++ -std=c++17 -O2 -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/udp_tests \
           driver_cardboardplusplus/tests/udp_transport_test.cpp
-        ./driver_cardboardplusplus/build/udp_tests
+        run_test udp_tests ./driver_cardboardplusplus/build/udp_tests
         # Encoder unit tests: H.264 helper matrix (IDR insertion points, BE
         # framing) — pure phase; the CBPP_ENCODER_E2E_TEST phase links the real
         # encoder sources in the smoke step below.
         g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/encoder_unit_tests \
           driver_cardboardplusplus/tests/encoder_unit_test.cpp
-        ./driver_cardboardplusplus/build/encoder_unit_tests
+        run_test encoder_unit_tests ./driver_cardboardplusplus/build/encoder_unit_tests
         # Compose fence-wait policy: transient timeouts must not kill the stream.
         g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/fence_wait_policy_tests \
           driver_cardboardplusplus/tests/fence_wait_policy_test.cpp
-        ./driver_cardboardplusplus/build/fence_wait_policy_tests
+        run_test fence_wait_policy_tests ./driver_cardboardplusplus/build/fence_wait_policy_tests
         # Inverted V bounds from SteamVR Media Player must normalize, not skip.
         g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/bounds_normalize_tests \
           driver_cardboardplusplus/tests/bounds_normalize_test.cpp
-        ./driver_cardboardplusplus/build/bounds_normalize_tests
+        run_test bounds_normalize_tests ./driver_cardboardplusplus/build/bounds_normalize_tests
         # JSON strict parser/serializer: round-trips plus hostile-input
         # rejections (truncation, depth, escapes, number edge shapes).
         g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/json_tests \
           driver_cardboardplusplus/tests/json_test.cpp \
           driver_cardboardplusplus/src/Json.cpp
-        ./driver_cardboardplusplus/build/json_tests
+        run_test json_tests ./driver_cardboardplusplus/build/json_tests
         # Driver settings store: schema, defaults, validation, apply modes,
         # persistence, corrupt recovery, migrations, presets, profiles.
         g++ -std=c++17 -O2 -Wall -Wextra -pthread -I driver_cardboardplusplus/include \
@@ -309,7 +322,7 @@ jobs:
           driver_cardboardplusplus/tests/driver_settings_test.cpp \
           driver_cardboardplusplus/src/DriverSettings.cpp \
           driver_cardboardplusplus/src/Json.cpp
-        ./driver_cardboardplusplus/build/driver_settings_tests
+        run_test driver_settings_tests ./driver_cardboardplusplus/build/driver_settings_tests
         # Protocol v2 control server over real loopback TCP: handshake,
         # schema/state/set flows, broadcasts, malformed/oversized/truncated
         # frames, unknown types/fields, concurrent clients, disconnects.
@@ -319,7 +332,7 @@ jobs:
           driver_cardboardplusplus/src/ControlServer.cpp \
           driver_cardboardplusplus/src/DriverSettings.cpp \
           driver_cardboardplusplus/src/Json.cpp
-        ./driver_cardboardplusplus/build/control_protocol_tests
+        run_test control_protocol_tests ./driver_cardboardplusplus/build/control_protocol_tests
 
     - name: Validate driver manifest and profile
       run: |
