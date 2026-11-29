@@ -937,6 +937,18 @@ bool DriverSettings::Load() {
     return true;
 }
 
+RenderGeometry ResolveRenderGeometry(const DriverSettings& settings) {
+    RenderGeometry g;
+    double w = 0, h = 0, ipd = 0;
+    settings.GetEffective("render.width_per_eye").AsNumber(w);
+    settings.GetEffective("render.height_per_eye").AsNumber(h);
+    settings.GetEffective("headset.ipd_meters").AsNumber(ipd);
+    if (w >= 320 && w <= 4096) g.width_per_eye = (int)w;
+    if (h >= 240 && h <= 4096) g.height_per_eye = (int)h;
+    if (ipd >= 0.050 && ipd <= 0.080) g.ipd_meters = (float)ipd;
+    return g;
+}
+
 void SetSettingsLogSink(void (*sink)(const char*)) { g_settings_log = sink; }
 
 }  // namespace cbpp

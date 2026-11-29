@@ -78,12 +78,19 @@
 
 ## Milestone 3 — Wire dead settings + restart flow + presets/profiles
 
-- ☐ M3.1 Wire every audited dead/partial setting (encoder, preset, rate control, bitrate,
-  GOP, FPS, …) per SETTINGS_AUDIT.md.
-- ☐ M3.2 Restart-required handling (stream restart, SteamVR restart flow).
-- ☐ M3.3 Presets (Potato/Balanced/Quality) driver-owned; reset-to-defaults.
-- ☐ M3.4 Profile export/import (versioned, validated, migrated).
-- ☐ M3.5 Tests for all of the above.
+- ☑ M3.1 Dead settings wired: every schema id reaches behavior — stream.*/encoder.* via
+  EncoderSetup store reads (re-init now carries preset/rate_control/gop); render.*/headset.*
+  via GetEffective in pose path; stream.enabled/preview/hands/debug via apply hooks;
+  decoder.cap_* seeded from the store at encoder init (runtime announcements still
+  override); stream.adaptive_bitrate documented TODO(M6) (controller lands in M6).
+- ☑ M3.2 Restart-required handling: pre-existing (hot/stream_restart/steamvr_restart +
+  restart_required broadcast + pending badge + banner) — verified during M1.3.
+- ☑ M3.3 Presets potato/balanced/quality driver-owned (atomic-or-rollback, read-only
+  respected); reset-to-defaults; both protocol-exposed.
+- ☑ M3.4 Profile export/import (versioned, validated) — store + protocol + bridge REST.
+- ☑ M3.5 Tests: driver_settings_test (presets apply/dry-run/unknown/rollback/read-only,
+  reset, profile round-trip) ALL PASS locally; bridge-side service/e2e suites cover the
+  same contract; CI verification in flight.
 
 ## Milestone 4 — Resolution bug fix (render vs stream)
 

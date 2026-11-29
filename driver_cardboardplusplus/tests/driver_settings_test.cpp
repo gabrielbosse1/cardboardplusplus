@@ -178,6 +178,56 @@ int main() {
               "effective follows loaded values");
     }
 
+    // --- M4 regression: render geometry reflects persisted value after a
+    //     "restart" (fresh store load), and stays distinct from stream size ---
+    {
+        DriverSettings f("");  // defaults are effective from construction
+        const cbpp::RenderGeometry def = cbpp::ResolveRenderGeometry(f);
+        Check(def.width_per_eye == 960 && def.height_per_eye == 1080 &&
+                  (def.ipd_meters > 0.0639f && def.ipd_meters < 0.0641f),
+              "default render geometry is 960x1080 @ 0.064");
+
+        std::string dir = TempDir("rtt");
+        {
+            DriverSettings s(dir);
+            s.Load();
+            // SteamVRRestart apply mode: change is pending until the next
+            // driver load; effective stays at the default in THIS instance.
+            SetOutcome o = s.RequestChange("render.width_per_eye", Json::OfInt(1024));
+            Check(o.result == SetValueResult::Ok && o.pending && o.restart == "steamvr",
+                  "render change acknowledges pending + steamvr restart");
+            Check(cbpp::ResolveRenderGeometry(s).width_per_eye == 960,
+                  "geometry unchanged before restart (cached-at-Activate semantics)");
+            s.Save();
+        }
+        DriverSettings s2(dir); // "SteamVR restarted": driver reloads the store
+        Check(s2.Load(), "reloaded store");
+        const cbpp::RenderGeometry after = cbpp::ResolveRenderGeometry(s2);
+        Check(after.width_per_eye == 1024 && after.height_per_eye == 1080,
+              "post-restart geometry reflects the persisted render width");
+        Check(!s2.IsPending("render.width_per_eye") &&
+                  s2.GetEffective("render.width_per_eye").integer == 1024,
+              "pending clears and effective promotes on restart load");
+        Check(s2.GetEffective("stream.width").integer == 1920,
+              "stream resolution unaffected by render width (stream != render)");
+    }
+
+    // --- M4 regression: invalid persisted render value falls back to default ---
+    {
+        std::string dir = TempDir("rtt_bad");
+        // 1000 is not a multiple of the 16-px alignment: the load-time
+        // validator must reject it and keep the schema default.
+        WriteFile(dir + "/driver_settings.json",
+                  "{\"schema_version\":1,\"settings\":{\"render.width_per_eye\":1000,"
+                  "\"stream.width\":2560}}");
+        DriverSettings s(dir);
+        Check(s.Load(), "file with one bad key loads (bad key skipped)");
+        const cbpp::RenderGeometry g = cbpp::ResolveRenderGeometry(s);
+        Check(g.width_per_eye == 960, "invalid render width falls back to default");
+        Check(s.GetEffective("stream.width").integer == 2560,
+              "valid keys still load alongside the rejected one");
+    }
+
     // --- corrupt file recovery (primary + backup) ---
     {
         std::string dir = TempDir("corrupt");
