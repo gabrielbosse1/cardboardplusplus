@@ -762,7 +762,12 @@ std::vector<SetOutcome> DriverSettings::ImportProfile(const std::string& json_te
 // --- persistence ---------------------------------------------------------------
 
 static bool WriteFileFlushed(const fs::path& p, const std::string& data) {
+#ifdef _WIN32
+    FILE* f = nullptr;
+    fopen_s(&f, p.string().c_str(), "wb");
+#else
     FILE* f = fopen(p.string().c_str(), "wb");
+#endif
     if (!f) return false;
     size_t n = fwrite(data.data(), 1, data.size(), f);
     bool ok = (n == data.size());
@@ -781,7 +786,12 @@ static bool WriteFileFlushed(const fs::path& p, const std::string& data) {
 }
 
 static bool ReadFileString(const fs::path& p, std::string& out) {
+#ifdef _WIN32
+    FILE* f = nullptr;
+    fopen_s(&f, p.string().c_str(), "rb");
+#else
     FILE* f = fopen(p.string().c_str(), "rb");
+#endif
     if (!f) return false;
     char buf[4096];
     size_t total = 0;

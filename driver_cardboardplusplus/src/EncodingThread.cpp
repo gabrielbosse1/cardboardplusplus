@@ -39,11 +39,32 @@ void HmdDriver::EncodingThreadFunc()
         PendingFrame frame = m_pendingFrame;
         lock.unlock();
         EncodePendingFrame(frame);
+        ApplyRuntimeEncoderFallback();
         {
             std::lock_guard<std::mutex> lock(m_encodeDoneMutex);
             m_encodeDone = true;
         }
         m_encodeDoneCv.notify_all();
+    }
+}
+
+// One-shot runtime fallback: routes encoder.name=libx264 through the settings
+// store so the change persists, rebuilds the encoder via the apply hook, and
+// broadcasts `changed` to every control client. Runs on the encoding thread
+// with NO lock held — the store's apply hook re-enters the encoder mutex.
+void HmdDriver::ApplyRuntimeEncoderFallback()
+{
+    if (!m_encoderFallbackPending.exchange(false)) {
+        return;
+    }
+    if (!m_settings) {
+        return;
+    }
+    const cbpp::SetOutcome out = m_settings->RequestChange("encoder.name", cbpp::Json::Str("libx264"));
+    if (out.result == cbpp::SetValueResult::Ok) {
+        DriverLog("runtime fallback: encoder.name=libx264 requested through the settings store");
+    } else {
+        DriverLog("runtime fallback request failed: %s", out.detail.c_str());
     }
 }
 
@@ -145,8 +166,19 @@ void HmdDriver::EncodePendingFrame(const PendingFrame& frame)
     if (!loggedConvert) { loggedConvert = true; DriverLog("Encode: convert ok"); }
     noteStage("ConvertFrame");
     if (!m_pVideoEncoder->FinishEncode(frame.pts)) {
-        DriverLog("FinishEncode failed for pts=%lld", (long long)frame.pts);
+        // Sustained encoder-stage failure trips the runtime fallback (below)
+        // so a dead hardware encoder cannot brick the stream.
+        const unsigned streak = ++m_encodeFailStreak;
+        if (streak == 30u || streak == 120u || streak % 600u == 0u) {
+            DriverLog("FinishEncode failed for pts=%lld (streak=%u)",
+                      (long long)frame.pts, streak);
+        }
+        if (streak >= 60u && m_encoderChoice != "libx264" && !m_encoderFallbackPending.load()) {
+            DriverLog("encoder failing repeatedly (%u consecutive); scheduling software fallback", streak);
+            m_encoderFallbackPending.store(true);
+        }
     } else {
+        m_encodeFailStreak.store(0);
         m_lastFramePts = frame.pts;
     }
     static bool loggedFinish = false;
