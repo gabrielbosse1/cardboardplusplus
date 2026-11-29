@@ -594,11 +594,17 @@ mod tests {
     fn any_pending_tracks_restart_modes_independently() {
         let rows = vec![
             int_cap("hot_one", ApplyMode::Hot).into_row_pending(),
-            int_cap("stream_one", ApplyMode::StreamRestart).into_row_pending(),
+            int_cap("stream_one", ApplyMode::StreamRestart).into_row(),
         ];
-        assert!(!any_pending(&rows, ApplyMode::Hot));
-        assert!(any_pending(&rows, ApplyMode::StreamRestart));
+        assert!(any_pending(&rows, ApplyMode::Hot), "a pending hot row is visible in its own mode");
+        assert!(
+            !any_pending(&rows, ApplyMode::StreamRestart),
+            "hot pending does not leak into the stream-restart banner"
+        );
         assert!(!any_pending(&rows, ApplyMode::SteamVRRestart));
+        let with_stream = vec![int_cap("s2", ApplyMode::StreamRestart).into_row_pending()];
+        assert!(any_pending(&with_stream, ApplyMode::StreamRestart));
+        assert!(!any_pending(&with_stream, ApplyMode::Hot), "restart pending does not leak into hot");
     }
 
     impl SettingCap {
@@ -681,6 +687,13 @@ mod tests {
     }
     impl Control {
         fn force_close(&self) {
+            // Dropping the writer clone alone does not close the socket (the
+            // serve loop holds the original), so the client would never see a
+            // drop. Shut both directions down explicitly: the supervisor's
+            // read wakes with EOF and the serve loop exits.
+            if let Some(conn) = self.conn.lock().unwrap().as_ref() {
+                let _ = conn.shutdown(std::net::Shutdown::Both);
+            }
             let _ = self.conn.lock().unwrap().take();
         }
     }
