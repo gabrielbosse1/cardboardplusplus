@@ -141,13 +141,13 @@ void HmdDriver::BroadcastStreamStats()
     long long nowNs = std::chrono::steady_clock::now().time_since_epoch().count();
     if (m_lastStatsBroadcastNs != 0 && nowNs - m_lastStatsBroadcastNs < 1'000'000'000LL) return;
     m_lastStatsBroadcastNs = nowNs;
-    cbpp::Json doc = cbpp::Json::Obj();
-    doc.Set("type", cbpp::Json::Str("stream_stats"));
-    doc.Set("fps", cbpp::Json::Int(m_encoderFps));
-    doc.Set("bitrate_kbps", cbpp::Json::Int(m_encoderBitrate / 1000));
-    doc.Set("frames", cbpp::Json::Int((int64_t)m_udpFramesSent.load(std::memory_order_relaxed)));
-    doc.Set("drops", cbpp::Json::Int((int64_t)(m_udpDroppedPreview + m_udpDroppedPhone)));
-    doc.Set("encoder", cbpp::Json::Str(m_encoderChoice));
+    cbpp::Json doc = cbpp::Json::OfObj();
+    doc.Set("type", cbpp::Json::OfStr("stream_stats"));
+    doc.Set("fps", cbpp::Json::OfInt(m_encoderFps));
+    doc.Set("bitrate_kbps", cbpp::Json::OfInt(m_encoderBitrate / 1000));
+    doc.Set("frames", cbpp::Json::OfInt((int64_t)m_udpFramesSent.load(std::memory_order_relaxed)));
+    doc.Set("drops", cbpp::Json::OfInt((int64_t)(m_udpDroppedPreview + m_udpDroppedPhone)));
+    doc.Set("encoder", cbpp::Json::OfStr(m_encoderChoice));
     m_controlServer.BroadcastJson(doc);
 }
 // Called by SteamVR to register the HMD; creates D3D, encoder, UDP/discovery/sensor sockets, encoding thread, bridge SHM, and device properties.
@@ -622,9 +622,9 @@ void HmdDriver::ApplyStreamSettings(const cbpp::PayloadSettingsChange& settings)
               settings.bitrate_kbps, settings.encoder,
               settings.stream_enabled ? "ON" : "OFF");
     m_settings->RequestChange("stream.enabled",
-                              cbpp::Json::Bool(settings.stream_enabled != 0));
+                              cbpp::Json::OfBool(settings.stream_enabled != 0));
     auto deferred = [&](const char* id, double v) {
-        return m_settings->RequestChangeDeferred(id, cbpp::Json::Int((int64_t)v)).result ==
+        return m_settings->RequestChangeDeferred(id, cbpp::Json::OfInt((int64_t)v)).result ==
                cbpp::SetValueResult::Ok;
     };
     bool allOk = true;
@@ -634,7 +634,7 @@ void HmdDriver::ApplyStreamSettings(const cbpp::PayloadSettingsChange& settings)
     if (settings.bitrate_kbps > 0) allOk &= deferred("stream.bitrate_kbps", settings.bitrate_kbps);
     // Legacy clients speak gpu/cpu, the store speaks auto/libx264.
     allOk &= m_settings->RequestChangeDeferred(
-                 "encoder.name", cbpp::Json::Str(settings.encoder != 0 ? "auto" : "libx264"))
+                 "encoder.name", cbpp::Json::OfStr(settings.encoder != 0 ? "auto" : "libx264"))
                  .result == cbpp::SetValueResult::Ok;
     if (!allOk) {
         DriverLog("Bridge settings: some values rejected by validation; applied none of the group");

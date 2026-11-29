@@ -56,6 +56,19 @@ bool HmdDriver::InitializeVideoEncoder()
             m_encoderChoice = name;
         }
     }
+    // Seed the decoder cap from the settings store (persisted from the last
+    // phone announcement / v2 set) so the very first init already respects
+    // the phone's decoder limit before it re-announces over UDP.
+    if (m_pendingCapW <= 0 || m_pendingCapH <= 0) {
+        double capW = 0, capH = 0;
+        m_settings->GetEffective("decoder.cap_width").AsNumber(capW);
+        m_settings->GetEffective("decoder.cap_height").AsNumber(capH);
+        if (capW >= 320 && capH >= 180 && capW <= 7680 && capH <= 7680) {
+            m_pendingCapW = (int)capW & ~1;
+            m_pendingCapH = (int)capH & ~1;
+            DriverLog("decoder cap seeded from settings store: %dx%d", m_pendingCapW, m_pendingCapH);
+        }
+    }
     SanitizeEncoderDims(m_encoderW, m_encoderH);
     ClampEncoderToCap();
     int width = m_encoderW;

@@ -95,15 +95,15 @@ int main() {
 
     // --- serializer hardening ---
     {
-        Json f = Json::Obj();
-        f.Set("nan", Json::Real(std::nan("")));
-        f.Set("inf", Json::Real(1.0 / 0.0));
+        Json f = Json::OfObj();
+        f.Set("nan", Json::OfReal(std::nan("")));
+        f.Set("inf", Json::OfReal(1.0 / 0.0));
         Json back;
         Check(Parses(f.Dump(), back), "NaN/Inf serialize as null and re-parse");
     }
     {
-        Json esc = Json::Obj();
-        esc.Set("k", Json::Str(std::string("\x01\x1f \" \\\\ / \t")));
+        Json esc = Json::OfObj();
+        esc.Set("k", Json::OfStr(std::string("\x01\x1f \" \\\\ / \t")));
         Json back;
         Check(Parses(esc.Dump(), back) && back.Find("k")->text == esc.Find("k")->text,
               "control characters escape and round-trip");

@@ -32,13 +32,13 @@ public:
     std::vector<std::pair<std::string, Json>> object;
 
     Json() = default;
-    static Json Null() { return Json(); }
-    static Json Bool(bool v) { Json j; j.kind = Kind::JBool; j.boolean = v; return j; }
-    static Json Int(int64_t v) { Json j; j.kind = Kind::JInt; j.integer = v; return j; }
-    static Json Real(double v) { Json j; j.kind = Kind::JReal; j.real = v; return j; }
-    static Json Str(std::string v) { Json j; j.kind = Kind::JString; j.text = std::move(v); return j; }
-    static Json Arr() { Json j; j.kind = Kind::JArray; return j; }
-    static Json Obj() { Json j; j.kind = Kind::JObject; return j; }
+    static Json OfNull() { return Json(); }
+    static Json OfBool(bool v) { Json j; j.kind = Kind::JBool; j.boolean = v; return j; }
+    static Json OfInt(int64_t v) { Json j; j.kind = Kind::JInt; j.integer = v; return j; }
+    static Json OfReal(double v) { Json j; j.kind = Kind::JReal; j.real = v; return j; }
+    static Json OfStr(std::string v) { Json j; j.kind = Kind::JString; j.text = std::move(v); return j; }
+    static Json OfArr() { Json j; j.kind = Kind::JArray; return j; }
+    static Json OfObj() { Json j; j.kind = Kind::JObject; return j; }
 
     bool IsNull() const { return kind == Kind::JNull; }
     bool IsBool() const { return kind == Kind::JBool; }

@@ -220,11 +220,11 @@ void ControlServer::ClientLoop(Client* client) {
 
 void ControlServer::SendError(Client* client, const Json* reqId, const char* code,
                               const std::string& message) {
-    Json doc = Json::Obj();
-    doc.Set("type", Json::Str("error"));
+    Json doc = Json::OfObj();
+    doc.Set("type", Json::OfStr("error"));
     if (reqId && reqId->IsNumber()) doc.Set("req", *reqId);
-    doc.Set("code", Json::Str(code));
-    doc.Set("message", Json::Str(message));
+    doc.Set("code", Json::OfStr(code));
+    doc.Set("message", Json::OfStr(message));
     std::lock_guard<std::mutex> lock(client->write_mutex);
     SendJsonLocked(client, doc);
 }
@@ -283,16 +283,16 @@ void ControlServer::HandleHello(Client* client, const Json& doc, const Json* req
     client->client_name = (name && name->IsString()) ? name->text : "unknown";
 
     if (peerVersion != kProtocolVersion) {
-        Json e = Json::Obj();
-        e.Set("type", Json::Str("error"));
+        Json e = Json::OfObj();
+        e.Set("type", Json::OfStr("error"));
         if (reqId && reqId->IsNumber()) e.Set("req", *reqId);
-        e.Set("code", Json::Str("unsupported_version"));
-        e.Set("message", Json::Str("driver speaks protocol " + std::to_string(kProtocolVersion) +
+        e.Set("code", Json::OfStr("unsupported_version"));
+        e.Set("message", Json::OfStr("driver speaks protocol " + std::to_string(kProtocolVersion) +
                                    ", client sent " + std::to_string(peerVersion)));
-        Json detail = Json::Obj();
-        detail.Set("driver_protocol", Json::Int(kProtocolVersion));
-        detail.Set("client_protocol", Json::Int(peerVersion));
-        detail.Set("hint", Json::Str(peerVersion < kProtocolVersion
+        Json detail = Json::OfObj();
+        detail.Set("driver_protocol", Json::OfInt(kProtocolVersion));
+        detail.Set("client_protocol", Json::OfInt(peerVersion));
+        detail.Set("hint", Json::OfStr(peerVersion < kProtocolVersion
                                          ? "update the bridge"
                                          : "update the SteamVR driver"));
         e.Set("detail", std::move(detail));
@@ -307,64 +307,64 @@ void ControlServer::HandleHello(Client* client, const Json& doc, const Json* req
     }
     client->handshaken = true;
     client->protocol_version = peerVersion;
-    Json reply = Json::Obj();
-    reply.Set("type", Json::Str("hello_reply"));
+    Json reply = Json::OfObj();
+    reply.Set("type", Json::OfStr("hello_reply"));
     if (reqId && reqId->IsNumber()) reply.Set("req", *reqId);
-    reply.Set("protocol", Json::Int(kProtocolVersion));
-    reply.Set("ok", Json::Bool(true));
-    reply.Set("driver_version", Json::Str(driver_version_));
-    reply.Set("schema_version", Json::Int(DriverSettings::kSchemaVersion));
-    reply.Set("recovered_from_corrupt_settings", Json::Bool(settings_->WasRecoveredFromCorrupt()));
+    reply.Set("protocol", Json::OfInt(kProtocolVersion));
+    reply.Set("ok", Json::OfBool(true));
+    reply.Set("driver_version", Json::OfStr(driver_version_));
+    reply.Set("schema_version", Json::OfInt(DriverSettings::kSchemaVersion));
+    reply.Set("recovered_from_corrupt_settings", Json::OfBool(settings_->WasRecoveredFromCorrupt()));
     std::lock_guard<std::mutex> lock(client->write_mutex);
     SendJsonLocked(client, reply);
 }
 
 Json ControlServer::CapabilitiesDoc() const {
-    Json doc = Json::Obj();
-    doc.Set("type", Json::Str("capabilities"));
-    doc.Set("schema_version", Json::Int(DriverSettings::kSchemaVersion));
-    Json arr = Json::Arr();
+    Json doc = Json::OfObj();
+    doc.Set("type", Json::OfStr("capabilities"));
+    doc.Set("schema_version", Json::OfInt(DriverSettings::kSchemaVersion));
+    Json arr = Json::OfArr();
     for (const auto& d : settings_->Schema()) {
-        Json s = Json::Obj();
-        s.Set("id", Json::Str(d.id));
-        s.Set("label", Json::Str(d.label_en));
-        s.Set("label_pt_br", Json::Str(d.label_pt));
-        s.Set("description", Json::Str(d.desc_en));
-        s.Set("description_pt_br", Json::Str(d.desc_pt));
-        const char* ty = d.type == SettingType::Bool ? "bool"
-                         : d.type == SettingType::Int ? "int"
-                         : d.type == SettingType::Float ? "float"
+        Json s = Json::OfObj();
+        s.Set("id", Json::OfStr(d.id));
+        s.Set("label", Json::OfStr(d.label_en));
+        s.Set("label_pt_br", Json::OfStr(d.label_pt));
+        s.Set("description", Json::OfStr(d.desc_en));
+        s.Set("description_pt_br", Json::OfStr(d.desc_pt));
+        const char* ty = d.type == SettingType::SBool ? "bool"
+                         : d.type == SettingType::SInt ? "int"
+                         : d.type == SettingType::SFloat ? "float"
                                                         : "enum";
-        s.Set("type", Json::Str(ty));
-        s.Set("apply_mode", Json::Str(ApplyModeWire(d.apply_mode)));
-        s.Set("read_only", Json::Bool(d.read_only));
-        if (d.type == SettingType::Int) {
-            s.Set("min", Json::Int(d.min_int));
-            s.Set("max", Json::Int(d.max_int));
-            s.Set("step", Json::Int(d.step_int));
-            s.Set("recommended", Json::Int(d.default_int));
-        } else if (d.type == SettingType::Float) {
-            s.Set("min", Json::Real(d.min_float));
-            s.Set("max", Json::Real(d.max_float));
-            s.Set("step", Json::Real(d.step_float));
-            s.Set("recommended", Json::Real(d.default_float));
-        } else if (d.type == SettingType::Enum) {
-            Json opts = Json::Arr();
+        s.Set("type", Json::OfStr(ty));
+        s.Set("apply_mode", Json::OfStr(ApplyModeWire(d.apply_mode)));
+        s.Set("read_only", Json::OfBool(d.read_only));
+        if (d.type == SettingType::SInt) {
+            s.Set("min", Json::OfInt(d.min_int));
+            s.Set("max", Json::OfInt(d.max_int));
+            s.Set("step", Json::OfInt(d.step_int));
+            s.Set("recommended", Json::OfInt(d.default_int));
+        } else if (d.type == SettingType::SFloat) {
+            s.Set("min", Json::OfReal(d.min_float));
+            s.Set("max", Json::OfReal(d.max_float));
+            s.Set("step", Json::OfReal(d.step_float));
+            s.Set("recommended", Json::OfReal(d.default_float));
+        } else if (d.type == SettingType::SEnum) {
+            Json opts = Json::OfArr();
             for (const auto& o : d.options) {
-                Json opt = Json::Obj();
-                opt.Set("value", Json::Str(o.value));
-                opt.Set("supported", Json::Bool(o.supported));
-                if (!o.reason.empty()) opt.Set("reason", Json::Str(o.reason));
+                Json opt = Json::OfObj();
+                opt.Set("value", Json::OfStr(o.value));
+                opt.Set("supported", Json::OfBool(o.supported));
+                if (!o.reason.empty()) opt.Set("reason", Json::OfStr(o.reason));
                 opts.array.push_back(std::move(opt));
             }
             s.Set("options", std::move(opts));
-            s.Set("recommended", Json::Str(d.default_string));
+            s.Set("recommended", Json::OfStr(d.default_string));
         } else {
-            s.Set("recommended", Json::Bool(d.default_bool));
+            s.Set("recommended", Json::OfBool(d.default_bool));
         }
         if (!d.depends_on.empty()) {
-            Json dep = Json::Obj();
-            dep.Set("id", Json::Str(d.depends_on));
+            Json dep = Json::OfObj();
+            dep.Set("id", Json::OfStr(d.depends_on));
             dep.Set("equals", d.depends_equal);
             s.Set("depends_on", std::move(dep));
         }
@@ -375,20 +375,20 @@ Json ControlServer::CapabilitiesDoc() const {
 }
 
 Json ControlServer::StateDoc() const {
-    Json doc = Json::Obj();
-    doc.Set("type", Json::Str("state"));
-    Json arr = Json::Arr();
+    Json doc = Json::OfObj();
+    doc.Set("type", Json::OfStr("state"));
+    Json arr = Json::OfArr();
     for (const auto& d : settings_->Schema()) {
-        Json s = Json::Obj();
-        s.Set("id", Json::Str(d.id));
+        Json s = Json::OfObj();
+        s.Set("id", Json::OfStr(d.id));
         s.Set("requested", settings_->GetRequested(d.id));
         s.Set("effective", settings_->GetEffective(d.id));
-        s.Set("pending", Json::Bool(settings_->IsPending(d.id)));
-        s.Set("apply_mode", Json::Str(ApplyModeWire(d.apply_mode)));
+        s.Set("pending", Json::OfBool(settings_->IsPending(d.id)));
+        s.Set("apply_mode", Json::OfStr(ApplyModeWire(d.apply_mode)));
         arr.array.push_back(std::move(s));
     }
     doc.Set("settings", std::move(arr));
-    doc.Set("recovered_from_corrupt_settings", Json::Bool(settings_->WasRecoveredFromCorrupt()));
+    doc.Set("recovered_from_corrupt_settings", Json::OfBool(settings_->WasRecoveredFromCorrupt()));
     return doc;
 }
 
@@ -427,14 +427,14 @@ void ControlServer::HandleSet(Client* client, const Json& doc, const Json* reqId
                   out.detail.empty() ? std::string("change refused") : out.detail);
         return;
     }
-    Json ack = Json::Obj();
-    ack.Set("type", Json::Str("ack"));
+    Json ack = Json::OfObj();
+    ack.Set("type", Json::OfStr("ack"));
     if (reqId && reqId->IsNumber()) ack.Set("req", *reqId);
     ack.Set("id", *id);
     ack.Set("requested", *value);
     ack.Set("effective", settings_->GetEffective(id->text));
-    ack.Set("pending", Json::Bool(out.pending));
-    ack.Set("restart", Json::Str(out.restart));
+    ack.Set("pending", Json::OfBool(out.pending));
+    ack.Set("restart", Json::OfStr(out.restart));
     {
         std::lock_guard<std::mutex> lock(client->write_mutex);
         SendJsonLocked(client, ack);
@@ -450,14 +450,14 @@ void ControlServer::HandleResetDefaults(Client* client, const Json* reqId) {
         SendError(client, reqId, "internal", out.detail.empty() ? "reset failed" : out.detail);
         return;
     }
-    Json ack = Json::Obj();
-    ack.Set("type", Json::Str("ack"));
+    Json ack = Json::OfObj();
+    ack.Set("type", Json::OfStr("ack"));
     if (reqId && reqId->IsNumber()) ack.Set("req", *reqId);
-    ack.Set("id", Json::Str("*reset"));
-    ack.Set("requested", Json::Null());
-    ack.Set("effective", Json::Null());
-    ack.Set("pending", Json::Bool(out.pending));
-    ack.Set("restart", Json::Str(out.restart));
+    ack.Set("id", Json::OfStr("*reset"));
+    ack.Set("requested", Json::OfNull());
+    ack.Set("effective", Json::OfNull());
+    ack.Set("pending", Json::OfBool(out.pending));
+    ack.Set("restart", Json::OfStr(out.restart));
     {
         std::lock_guard<std::mutex> lock(client->write_mutex);
         SendJsonLocked(client, ack);
@@ -481,12 +481,12 @@ void ControlServer::HandleSetPreset(Client* client, const Json& doc, const Json*
                   out.detail.empty() ? std::string("preset refused") : out.detail);
         return;
     }
-    Json ack = Json::Obj();
-    ack.Set("type", Json::Str("ack"));
+    Json ack = Json::OfObj();
+    ack.Set("type", Json::OfStr("ack"));
     if (reqId && reqId->IsNumber()) ack.Set("req", *reqId);
-    ack.Set("id", Json::Str("*preset:" + name->text));
-    ack.Set("pending", Json::Bool(out.pending));
-    ack.Set("restart", Json::Str(out.restart));
+    ack.Set("id", Json::OfStr("*preset:" + name->text));
+    ack.Set("pending", Json::OfBool(out.pending));
+    ack.Set("restart", Json::OfStr(out.restart));
     {
         std::lock_guard<std::mutex> lock(client->write_mutex);
         SendJsonLocked(client, ack);
@@ -502,8 +502,8 @@ void ControlServer::HandleExportProfile(Client* client, const Json* reqId) {
         SendError(client, reqId, "internal", "profile serialization failed");
         return;
     }
-    Json doc = Json::Obj();
-    doc.Set("type", Json::Str("profile"));
+    Json doc = Json::OfObj();
+    doc.Set("type", Json::OfStr("profile"));
     if (reqId && reqId->IsNumber()) doc.Set("req", *reqId);
     doc.Set("profile", std::move(profile));
     std::lock_guard<std::mutex> lock(client->write_mutex);
@@ -539,12 +539,12 @@ void ControlServer::HandleImportProfile(Client* client, const Json& doc, const J
                   "profile contained rejected values: " + firstReason);
         return;
     }
-    Json ack = Json::Obj();
-    ack.Set("type", Json::Str("ack"));
+    Json ack = Json::OfObj();
+    ack.Set("type", Json::OfStr("ack"));
     if (reqId && reqId->IsNumber()) ack.Set("req", *reqId);
-    ack.Set("id", Json::Str("*profile"));
-    ack.Set("pending", Json::Bool(false));
-    ack.Set("restart", Json::Str(""));
+    ack.Set("id", Json::OfStr("*profile"));
+    ack.Set("pending", Json::OfBool(false));
+    ack.Set("restart", Json::OfStr(""));
     {
         std::lock_guard<std::mutex> lock(client->write_mutex);
         SendJsonLocked(client, ack);
@@ -568,20 +568,20 @@ void ControlServer::BroadcastJson(const Json& doc) {
 }
 
 void ControlServer::BroadcastChanged(const std::string& id) {
-    Json doc = Json::Obj();
-    doc.Set("type", Json::Str("changed"));
-    doc.Set("id", Json::Str(id));
+    Json doc = Json::OfObj();
+    doc.Set("type", Json::OfStr("changed"));
+    doc.Set("id", Json::OfStr(id));
     doc.Set("requested", settings_->GetRequested(id));
     doc.Set("effective", settings_->GetEffective(id));
-    doc.Set("pending", Json::Bool(settings_->IsPending(id)));
+    doc.Set("pending", Json::OfBool(settings_->IsPending(id)));
     BroadcastJson(doc);
 }
 
 void ControlServer::BroadcastRestartRequired(const std::string& level, const std::string& id) {
-    Json doc = Json::Obj();
-    doc.Set("type", Json::Str("restart_required"));
-    doc.Set("level", Json::Str(level));
-    doc.Set("id", Json::Str(id));
+    Json doc = Json::OfObj();
+    doc.Set("type", Json::OfStr("restart_required"));
+    doc.Set("level", Json::OfStr(level));
+    doc.Set("id", Json::OfStr(id));
     BroadcastJson(doc);
 }
 

@@ -60,7 +60,7 @@ void HmdDriver::ApplyRuntimeEncoderFallback()
     if (!m_settings) {
         return;
     }
-    const cbpp::SetOutcome out = m_settings->RequestChange("encoder.name", cbpp::Json::Str("libx264"));
+    const cbpp::SetOutcome out = m_settings->RequestChange("encoder.name", cbpp::Json::OfStr("libx264"));
     if (out.result == cbpp::SetValueResult::Ok) {
         DriverLog("runtime fallback: encoder.name=libx264 requested through the settings store");
     } else {
