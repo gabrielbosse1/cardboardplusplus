@@ -312,9 +312,15 @@ int main() {
         bool allCorrelated = true;
         for (int i = 0; i < 100; i++) {
             Json doc = c.Rpc("{\"type\":\"get_capabilities\",\"req\":" + std::to_string(1000 + i) + "}");
-            allCorrelated = allCorrelated && doc.Find("req") &&
-                            doc.Find("req")->integer == (int64_t)(1000 + i) &&
-                            doc.Find("type") && doc.Find("type")->text == "capabilities";
+            bool ok = doc.Find("req") &&
+                      doc.Find("req")->integer == (int64_t)(1000 + i) &&
+                      doc.Find("type") && doc.Find("type")->text == "capabilities";
+            if (!ok && allCorrelated) {
+                printf("correlation mismatch at i=%d: type=%s req=%lld\n", i,
+                       doc.Find("type") ? doc.Find("type")->text.c_str() : "(none)",
+                       doc.Find("req") ? doc.Find("req")->integer : -1LL);
+            }
+            allCorrelated = allCorrelated && ok;
         }
         Check(allCorrelated, "100 sequential requests keep req correlation exact");
         c.Close();
