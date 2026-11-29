@@ -24,3 +24,13 @@ anyhow = "1"
 [build-dependencies]
 slint-build = { workspace = true }
 embed-resource = "3"
+
+[dev-dependencies]
+# Reusable binds for the fixed wire-contract ports in the test fixtures:
+# sockets from a finished run sit in TIME_WAIT and block a plain rebind.
+socket2 = "0.5"
+
+[target.'cfg(unix)'.dev-dependencies]
+# killpg for the e2e harness: the bridge under test runs in its own process
+# group so a killed bridge cannot leave a spawned sidecar behind.
+libc = "0.2"

@@ -40,15 +40,21 @@ VideoEncoder::~VideoEncoder()
 }
 // Builds the FFmpeg codec, the Vulkan compose/conversion pipeline and the software frame buffers for width x height at fps/bitrate.
 bool VideoEncoder::Initialize(int width, int height, int fps, int bitrate, bool useGpuEncoding,
-                             VulkanContext* pVulkan, const char* codec)
+                             VulkanContext* pVulkan, const char* codec, const char* preset,
+                             const char* rateControl, int gop)
 {
     m_pVulkan = pVulkan;
+    m_preset = preset ? preset : "auto";
+    m_rateControl = rateControl ? rateControl : "cbr";
+    m_gop = gop > 0 ? gop : 10;
     ENCODER_LOG("========================================");
     ENCODER_LOG("Initializing VideoEncoder");
     ENCODER_LOG("  Resolution: %dx%d", width, height);
     ENCODER_LOG("  FPS: %d", fps);
     ENCODER_LOG("  Bitrate: %d kbps", bitrate / 1000);
     ENCODER_LOG("  GPU Encoding: %s", useGpuEncoding ? "YES" : "NO");
+    ENCODER_LOG("  Preset: %s  Rate control: %s  GOP: %d", m_preset.c_str(),
+                m_rateControl.c_str(), m_gop);
     ENCODER_LOG("========================================");
     if (m_initialized) {
         ENCODER_ERROR("Encoder already initialized!");

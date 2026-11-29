@@ -2,6 +2,10 @@
 #include "DriverLog.h"
 #include "DebugLog.h"
 #include "CardboardWire.h"
+#include "DriverSettings.h"
+#include "ControlServer.h"
+#include "EncoderProbe.h"
+#include "DriverVersion.h"
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -12,6 +16,156 @@ using namespace vr;
 #ifndef _WIN32
 static void cbpp_dl_anchor() {}
 #endif
+
+// ---------------------------------------------------------------------------
+// Driver-owned settings (schema + persistence + protocol v2 apply hooks).
+// ---------------------------------------------------------------------------
+
+// Creates the settings store, loads persisted values, and caches the
+// render/IPD values SteamVR reads synchronously.
+bool HmdDriver::InitializeSettings()
+{
+    std::string dir = cbpp::DriverSettings::DefaultStorageDir();
+    if (dir.empty()) {
+        DriverLog("settings: no user-data directory resolved; defaults only");
+        m_settings = std::make_unique<cbpp::DriverSettings>(std::string());
+        return false;
+    }
+    m_settings = std::make_unique<cbpp::DriverSettings>(dir);
+    bool loaded = m_settings->Load();
+    if (loaded) {
+        DriverLog("settings: loaded %s", (dir + "/driver_settings.json").c_str());
+    } else {
+        DriverLog("settings: no persisted file; built-in defaults active (%s)", dir.c_str());
+    }
+    if (m_settings->WasRecoveredFromCorrupt()) {
+        DriverLog("settings: recovered from corrupt configuration; defaults partially applied");
+    }
+    // Route settings logs into the SteamVR driver log.
+    cbpp::SetSettingsLogSink([](const char* line) { DriverLog("%s", line); });
+    // Cache the SteamVR-facing geometry (SteamVRRestart settings: read once).
+    {
+        const cbpp::RenderGeometry g = cbpp::ResolveRenderGeometry(*m_settings);
+        m_renderW = g.width_per_eye;
+        m_renderH = g.height_per_eye;
+        m_ipdMeters = g.ipd_meters;
+        DriverLog("render geometry: %dx%d per eye, ipd %.3f m (stream size is separate: %s)",
+                  m_renderW, m_renderH, m_ipdMeters,
+                  m_settings->GetEffective("stream.width").Dump().c_str());
+    }
+    WireSettingsApply();
+    return loaded;
+}
+
+// Applies one settings change to live behavior. Called from the settings
+// store (protocol v2, legacy UDP/SHM paths) on the caller's thread; encoder
+// work goes through ApplyEncoderSettings, which serializes on m_encoderMutex.
+bool HmdDriver::SettingsApplyHook(const std::string& id, const cbpp::Json& value, std::string& err)
+{
+    if (id == "stream.enabled") {
+        bool on = value.IsBool() && value.boolean;
+        int old = m_streamEnabled.exchange(on ? 1 : 0, std::memory_order_relaxed);
+        DriverLog("settings: stream %s (was %s)", on ? "enabled" : "disabled",
+                  old ? "enabled" : "disabled");
+        return true;
+    }
+    if (id == "preview.enabled") {
+        bool on = value.IsBool() && value.boolean;
+        m_previewEnabled.store(on, std::memory_order_relaxed);
+        return true;
+    }
+    if (id == "hands.enabled") {
+        bool on = value.IsBool() && value.boolean;
+        m_handsEnabled.store(on, std::memory_order_relaxed);
+        return true;
+    }
+    if (id == "debug.log_level") {
+        std::string level = value.IsString() ? value.text : "";
+        cbpp_debug::set_runtime_verbose(level == "verbose");
+        DriverLog("settings: driver log level %s", level.c_str());
+        return true;
+    }
+    // Encode-session settings (stream.*, encoder.*): one encoder rebuild from
+    // the store's current requested values.
+    if (id.rfind("stream.", 0) == 0 || id.rfind("encoder.", 0) == 0) {
+        if (!ApplyEncoderFromSettings("settings-change")) {
+            err = "encoder re-initialization failed; previous effective values kept";
+            return false;
+        }
+        return true;
+    }
+    err = "no runtime apply for '" + id + "'";
+    return false;
+}
+
+// Installs the apply hook on the settings store.
+void HmdDriver::WireSettingsApply()
+{
+    m_settings->SetApplyFn([this](const std::string& id, const cbpp::Json& value, std::string& err) {
+        return SettingsApplyHook(id, value, err);
+    });
+}
+
+// Rebuilds the encoder from the settings store's requested stream/encoder
+// values. This is the apply path for every StreamRestart setting.
+bool HmdDriver::ApplyEncoderFromSettings(const char* reason)
+{
+    double w, h, fps, kbps;
+    m_settings->GetRequested("stream.width").AsNumber(w);
+    m_settings->GetRequested("stream.height").AsNumber(h);
+    m_settings->GetRequested("stream.fps").AsNumber(fps);
+    m_settings->GetRequested("stream.bitrate_kbps").AsNumber(kbps);
+    std::string encoder = m_settings->GetRequested("encoder.name").IsString()
+                              ? m_settings->GetRequested("encoder.name").text
+                              : "auto";
+    bool useGpu;
+    const char* codec;
+    std::string resolved;
+    if (encoder == "auto") {
+        useGpu = true;
+        codec = nullptr;  // candidate list in the encoder
+    } else if (encoder == "libx264") {
+        useGpu = false;
+        codec = "libx264";
+    } else {
+        useGpu = true;
+        // A name outside the platform candidate list (another platform's
+        // encoder, a stale persisted value) resolves to a working candidate —
+        // probe evidence prunes the walk — instead of hard-locking the
+        // explicit path onto a codec this machine can never open.
+        resolved = cbpp::ResolveExplicitEncoderChoice(encoder,
+#ifdef _WIN32
+            true,
+#else
+            false,
+#endif
+            &m_encoderProbes);
+        if (resolved != encoder) {
+            DriverLog("encoder '%s' is not usable on this platform; using '%s'",
+                      encoder.c_str(), resolved.c_str());
+        }
+        codec = resolved.c_str();
+    }
+    return ApplyEncoderSettings((int)w, (int)h, (int)fps, (int)kbps * 1000, useGpu, reason, codec);
+}
+
+// One-per-second protocol v2 stats broadcast so connected clients see live
+// counters without polling (the legacy BRIDGE_STATS UDP line continues too).
+void HmdDriver::BroadcastStreamStats()
+{
+    if (m_controlServer.client_count() == 0) return;
+    long long nowNs = std::chrono::steady_clock::now().time_since_epoch().count();
+    if (m_lastStatsBroadcastNs != 0 && nowNs - m_lastStatsBroadcastNs < 1'000'000'000LL) return;
+    m_lastStatsBroadcastNs = nowNs;
+    cbpp::Json doc = cbpp::Json::OfObj();
+    doc.Set("type", cbpp::Json::OfStr("stream_stats"));
+    doc.Set("fps", cbpp::Json::OfInt(m_encoderFps));
+    doc.Set("bitrate_kbps", cbpp::Json::OfInt(m_encoderBitrate / 1000));
+    doc.Set("frames", cbpp::Json::OfInt((int64_t)m_udpFramesSent.load(std::memory_order_relaxed)));
+    doc.Set("drops", cbpp::Json::OfInt((int64_t)(m_udpDroppedPreview + m_udpDroppedPhone)));
+    doc.Set("encoder", cbpp::Json::OfStr(m_encoderChoice));
+    m_controlServer.BroadcastJson(doc);
+}
 // Called by SteamVR to register the HMD; creates D3D, encoder, UDP/discovery/sensor sockets, encoding thread, bridge SHM, and device properties.
 EVRInitError HmdDriver::Activate(uint32_t unObjectId)
 {
@@ -38,6 +192,11 @@ EVRInitError HmdDriver::Activate(uint32_t unObjectId)
     m_lastHeartbeatNs = 0;
     m_submitLayers.clear();
     DriverLog("HmdDriver::Activate called");
+    // Settings load before any subsystem: the driver is the settings source of
+    // truth, so persisted values (not hardcodes) drive encoder/geometry setup.
+    if (!InitializeSettings()) {
+        DriverLog("WARNING: settings storage unavailable; running on built-in defaults");
+    }
 #ifdef _WIN32
     D3D_FEATURE_LEVEL featureLevel;
     HRESULT hr = D3D11CreateDevice(
@@ -58,6 +217,24 @@ EVRInitError HmdDriver::Activate(uint32_t unObjectId)
     }
     DriverLog("host device initialized successfully");
 #endif
+    // Runtime encoder probing: every candidate encoder must actually open
+    // before get_capabilities advertises it. Runs before encoder init and
+    // control server start so the schema reflects reality from the start.
+    {
+        auto probes = cbpp::ProbeEncoders();
+        const std::string recommended = cbpp::RecommendEncoder(probes,
+#ifdef _WIN32
+            true
+#else
+            false
+#endif
+        );
+        DriverLog("encoder recommendation (deterministic): %s", recommended.c_str());
+        m_encoderProbes = probes;
+        if (m_settings) {
+            cbpp::ApplyProbeToSettings(*m_settings, probes);
+        }
+    }
     if (!InitializeVulkan()) {
         DriverLog("WARNING: Vulkan initialization failed. Vulkan path disabled.");
     }
@@ -78,6 +255,12 @@ EVRInitError HmdDriver::Activate(uint32_t unObjectId)
     DriverLog("Background encoding thread started");
     if (!InitializeBridge()) {
         DriverLog("WARNING: Bridge shared-memory initialization failed. Telemetry disabled.");
+    }
+    // Protocol v2 control server (TCP): schema/state/set with acknowledgements.
+    if (!m_controlServer.Start(cbpp::ControlServer::kDefaultPort, m_settings.get(), DRIVER_BUILD_VERSION)) {
+        DriverLog("WARNING: control server failed to start; bridge falls back to UDP-only control");
+    } else {
+        DriverLog("Control server listening on port %d (protocol v2)", (int)cbpp::ControlServer::kDefaultPort);
     }
     PropertyContainerHandle_t props = VRProperties()->TrackedDeviceToPropertyContainer(m_driverId);
     VRProperties()->SetStringProperty(props, Prop_ModelNumber_String, "CardboardPlusPlus");
@@ -114,7 +297,7 @@ EVRInitError HmdDriver::Activate(uint32_t unObjectId)
         }
     }
 #endif
-    VRProperties()->SetFloatProperty(props, Prop_UserIpdMeters_Float, 0.064f);
+    VRProperties()->SetFloatProperty(props, Prop_UserIpdMeters_Float, m_ipdMeters);
     // SteamVR defaults this to true for direct-mode drivers, which makes it
     // pass small client-owned indices instead of our shared texture handles.
     VRProperties()->SetBoolProperty(props, (ETrackedDeviceProperty)2116, false);
@@ -208,6 +391,7 @@ void HmdDriver::Deactivate()
     }
     m_layerCopies.clear();
 #endif
+    m_controlServer.Stop();
     ShutdownDiscovery();
     ShutdownSensorSocket();
     ShutdownUDP();
@@ -348,6 +532,7 @@ void HmdDriver::RunFrame()
         }
         RunBridgeHeartbeat();
     }
+    BroadcastStreamStats();
 }
 // Returns a snapshot of the skeleton hand data for the given hand (0=left, 1=right).
 // Returns false when no data ever arrived or the last packet is older than
@@ -365,13 +550,14 @@ bool HmdDriver::GetSkeletonHand(int handId, SkeletonHand& out)
     out = hand;
     return true;
 }
-// Reports the virtual window origin/size to SteamVR; pnX/pnY/pnWidth/pnHeight receive 0,0,1920,1080.
+// Reports the virtual window origin/size; the SBS frame is two eye widths wide.
+// Values come from the driver-owned settings (render.*), not hardcodes.
 void HmdDriver::GetWindowBounds( int32_t *pnX, int32_t *pnY, uint32_t *pnWidth, uint32_t *pnHeight )
 {
     if (pnX) *pnX = 0;
     if (pnY) *pnY = 0;
-    if (pnWidth) *pnWidth = 1920;
-    if (pnHeight) *pnHeight = 1080;
+    if (pnWidth) *pnWidth = (uint32_t)(m_renderW * 2);
+    if (pnHeight) *pnHeight = (uint32_t)m_renderH;
 }
 // Reports that the display is a direct-mode panel rather than a desktop mirror.
 // Reports that the display is virtual rather than a physical monitor.
@@ -384,24 +570,26 @@ bool HmdDriver::IsDisplayRealDisplay()
 {
     return false;
 }
-// Provides the per-eye render size (960x1080 half-SBS) the VR app should render into.
-// Provides the left/right viewport rectangles tiling the 1920x1080 SBS frame; eEye selects the half.
+// Per-eye render size from the driver-owned settings (render.width_per_eye /
+// render.height_per_eye). This is the value SteamVR scales with its own render
+// scale; it is unrelated to the encoded stream size (stream.*). Loaded at
+// Activate because changes are SteamVRRestart-applied.
 void HmdDriver::GetRecommendedRenderTargetSize( uint32_t *pnWidth, uint32_t *pnHeight )
 {
-    if (pnWidth) *pnWidth = 1920 / 2;
-    if (pnHeight) *pnHeight = 1080;
+    if (pnWidth) *pnWidth = (uint32_t)m_renderW;
+    if (pnHeight) *pnHeight = (uint32_t)m_renderH;
 }
-// Provides the left/right viewport rectangles tiling the 1920x1080 SBS frame; eEye selects the half.
+// Left/right viewports tile the SBS frame; geometry follows the settings.
 void HmdDriver::GetEyeOutputViewport( EVREye eEye, uint32_t *pnX, uint32_t *pnY, uint32_t *pnWidth, uint32_t *pnHeight )
 {
     *pnY = 0;
-    *pnWidth = 1920 / 2;
-    *pnHeight = 1080;
+    *pnWidth = (uint32_t)m_renderW;
+    *pnHeight = (uint32_t)m_renderH;
     if (eEye == Eye_Left) {
         *pnX = 0;
     }
     else {
-        *pnX = 1920 / 2;
+        *pnX = (uint32_t)m_renderW;
     }
 }
 // Provides a symmetric 90-degree frustum per eye; eEye is ignored because both eyes share it.
@@ -440,23 +628,49 @@ void HmdDriver::RunBridgeHeartbeat()
         }
     }
 }
-// Applies a bridge settings slot: toggles streaming and forwards geometry/bitrate/encoder choice to ApplyEncoderSettings.
+// Applies a legacy bridge settings slot (SHM command ring, bridge-ui client).
+// Values are written through the driver-owned store (validated + persisted),
+// then ONE encoder rebuild applies the whole group.
 void HmdDriver::ApplyStreamSettings(const cbpp::PayloadSettingsChange& settings)
 {
-    int newStream = settings.stream_enabled ? 1 : 0;
-    int oldStream = m_streamEnabled.exchange(newStream, std::memory_order_relaxed);
-    if (newStream != oldStream) {
-        DriverLog("Bridge stream switch: %s -> %s",
-                  oldStream ? "ON" : "OFF", newStream ? "ON" : "OFF");
-    }
+    if (!m_settings) return;
     DriverLog("Bridge settings (seq=%llu): %ux%u @%u fps, %u kbps, encoder=%u, stream=%s",
               (unsigned long long)settings.seq, settings.width, settings.height, settings.fps,
               settings.bitrate_kbps, settings.encoder,
               settings.stream_enabled ? "ON" : "OFF");
-    int bps = (settings.bitrate_kbps >= 1 && settings.bitrate_kbps <= 100000)
-        ? (int)settings.bitrate_kbps * 1000 : -1;
-    ApplyEncoderSettings((int)settings.width, (int)settings.height, (int)settings.fps,
-                         bps, settings.encoder != 0, "bridge-settings", settings.encoder ? "gpu" : "cpu");
+    m_settings->RequestChange("stream.enabled",
+                              cbpp::Json::OfBool(settings.stream_enabled != 0));
+    auto deferred = [&](const char* id, double v) {
+        return m_settings->RequestChangeDeferred(id, cbpp::Json::OfInt((int64_t)v)).result ==
+               cbpp::SetValueResult::Ok;
+    };
+    bool allOk = true;
+    if (settings.width > 0) allOk &= deferred("stream.width", settings.width);
+    if (settings.height > 0) allOk &= deferred("stream.height", settings.height);
+    if (settings.fps > 0) allOk &= deferred("stream.fps", settings.fps);
+    if (settings.bitrate_kbps > 0) allOk &= deferred("stream.bitrate_kbps", settings.bitrate_kbps);
+    // Legacy clients speak gpu/cpu, the store speaks auto/libx264.
+    allOk &= m_settings->RequestChangeDeferred(
+                 "encoder.name", cbpp::Json::OfStr(settings.encoder != 0 ? "auto" : "libx264"))
+                 .result == cbpp::SetValueResult::Ok;
+    if (!allOk) {
+        DriverLog("Bridge settings: some values rejected by validation; applied none of the group");
+        return;
+    }
+    if (ApplyEncoderFromSettings("bridge-settings")) {
+        MarkStreamSettingsEffective();
+    } else {
+        DriverLog("Bridge settings: encoder rebuild failed; values stay pending");
+    }
+}
+
+// Reports the stream/encoder settings as effective after a successful rebuild.
+void HmdDriver::MarkStreamSettingsEffective()
+{
+    if (!m_settings) return;
+    m_settings->MarkSettingsEffective({"stream.width", "stream.height", "stream.fps",
+                                       "stream.bitrate_kbps", "encoder.name", "encoder.preset",
+                                       "encoder.rate_control", "encoder.gop"});
 }
 // Creates the telemetry SHM region and emits an initial status; called from Activate.
 bool HmdDriver::InitializeBridge()
@@ -606,7 +820,7 @@ void HmdDriver::SensorThreadFunc()
             recvCount++;
             DebugLog("Rotation pkt #%d: quat=(%.3f,%.3f,%.3f,%.3f) ts=%llu",
                 recvCount, quat[0], quat[1], quat[2], quat[3], (unsigned long long)timestamp);
-        } else if (bytesReceived >= 4 && buffer[0] == 0x13) {
+        } else if (bytesReceived >= 4 && buffer[0] == 0x13 && m_handsEnabled.load(std::memory_order_relaxed)) {
             // Skeleton packet: [tag=0x13][timestamp_ms u64 LE][hand_id u8][num_bones u8][bone0..boneN as 7�f32 LE]
             // Convention (parent-relative, like Valve's sample driver):
             // bone 0 (root) = absolute wrist position (device pose anchor,

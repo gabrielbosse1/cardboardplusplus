@@ -24,6 +24,12 @@ pub fn handle(mut request: Request, core: &AppCore) {
         (Method::Get, "/logs") => ok_json(&logs_payload(core, query.as_deref())),
         (Method::Get, "/preview") => ok_json(&preview_payload(core)),
         (Method::Post, "/settings") => apply_settings(&mut request, core),
+        (Method::Get, "/settings/state") => ok_json(&settings_state(core)),
+        (Method::Post, "/settings/set") => settings_set_v2(&mut request, core),
+        (Method::Post, "/settings/reset") => settings_reset_v2(core),
+        (Method::Post, "/settings/preset") => settings_preset_v2(&mut request, core),
+        (Method::Get, "/settings/profile") => settings_export_v2(core),
+        (Method::Post, "/settings/profile") => settings_import_v2(&mut request, core),
         (Method::Get, "/debug") => ok_json(&debug_payload()),
         (Method::Post, "/debug") => set_debug(&mut request),
         _ => text(StatusCode(404), NOT_FOUND_BODY),
@@ -156,4 +162,102 @@ fn set_debug(request: &mut Request) -> Response<std::io::Cursor<Vec<u8>>> {
         "ok": true,
         "debug": parsed.enabled,
     }))
+}
+/// GET /settings/state shape: the settings-plane snapshot from the v2
+/// supervisor (status machine, stale flag, and the joined schema+state rows).
+fn settings_state(core: &AppCore) -> serde_json::Value {
+    let s = core.status();
+    serde_json::json!({
+        "status": s.settings_status,
+        "stale": s.settings_stale,
+        "error": s.settings_error,
+        "restart_level": s.settings_restart_level,
+        "driver_version": s.settings_driver_version,
+        "recovered_from_corrupt_settings": s.settings_recovered_from_corrupt,
+        "rows": s.settings_rows,
+    })
+}
+
+/// POST /settings/set {"id": "...", "value": ...}: one v2 set with the
+/// driver's authoritative ack. 503 while offline, 400 on schema/parse
+/// failures, 200 with the ack otherwise.
+fn settings_set_v2(request: &mut Request, core: &AppCore) -> Response<std::io::Cursor<Vec<u8>>> {
+    let body = read_body_bytes(request);
+    let parsed: Result<(String, serde_json::Value), String> =
+        serde_json::from_slice::<serde_json::Value>(&body)
+            .map_err(|e| format!("body must be JSON: {e}"))
+            .and_then(|doc| {
+                let id = doc
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing string id".to_string())?
+                    .to_string();
+                let value = doc.get("value").cloned().ok_or_else(|| "missing value".to_string())?;
+                Ok((id, value))
+            });
+    let (id, value) = match parsed {
+        Ok(v) => v,
+        Err(e) => return json(StatusCode(400), &serde_json::json!({"error": e})),
+    };
+    match core.settings_set_json_blocking(&id, value) {
+        Ok(out) => ok_json(&serde_json::json!({
+            "ok": true,
+            "id": out.id,
+            "requested": out.requested,
+            "effective": out.effective,
+            "pending": out.pending,
+            "restart": out.restart,
+        })),
+        Err(e) => json(StatusCode(503), &serde_json::json!({"error": e})),
+    }
+}
+
+/// POST /settings/reset: driver-authoritative defaults.
+fn settings_reset_v2(core: &AppCore) -> Response<std::io::Cursor<Vec<u8>>> {
+    match core.settings_reset_blocking() {
+        Ok(out) => ok_json(&serde_json::json!({"ok": true, "pending": out.pending, "restart": out.restart})),
+        Err(e) => json(StatusCode(503), &serde_json::json!({"error": e})),
+    }
+}
+
+/// POST /settings/preset {"name": "potato"}: driver-owned preset.
+fn settings_preset_v2(request: &mut Request, core: &AppCore) -> Response<std::io::Cursor<Vec<u8>>> {
+    let body = read_body_bytes(request);
+    let name = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|doc| doc.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()));
+    let Some(name) = name else {
+        return json(StatusCode(400), &serde_json::json!({"error": "body must be {\"name\":\"potato|balanced|quality\"}"}));
+    };
+    match core.settings_preset_blocking(&name) {
+        Ok(out) => ok_json(&serde_json::json!({"ok": true, "preset": name, "pending": out.pending, "restart": out.restart})),
+        Err(e) => json(StatusCode(503), &serde_json::json!({"error": e})),
+    }
+}
+
+/// GET /settings/profile: exports the driver's portable profile document.
+fn settings_export_v2(core: &AppCore) -> Response<std::io::Cursor<Vec<u8>>> {
+    match core.settings_export_profile() {
+        Ok(profile) => ok_json(&serde_json::json!({"ok": true, "profile": profile})),
+        Err(e) => json(StatusCode(503), &serde_json::json!({"error": e})),
+    }
+}
+
+/// POST /settings/profile: imports a profile document (same shape export
+/// returns, in "profile" or bare).
+fn settings_import_v2(request: &mut Request, core: &AppCore) -> Response<std::io::Cursor<Vec<u8>>> {
+    let body = read_body_bytes(request);
+    let parsed: Result<serde_json::Value, String> = serde_json::from_slice::<serde_json::Value>(&body)
+        .map_err(|e| format!("body must be JSON: {e}"))
+        .and_then(|doc| {
+            doc.get("profile").cloned().or(Some(doc)).ok_or_else(|| "missing profile".to_string())
+        });
+    let profile = match parsed {
+        Ok(p) => p,
+        Err(e) => return json(StatusCode(400), &serde_json::json!({"error": e})),
+    };
+    match core.settings_import_profile(profile) {
+        Ok(()) => ok_json(&serde_json::json!({"ok": true})),
+        Err(e) => json(StatusCode(503), &serde_json::json!({"error": e})),
+    }
 }

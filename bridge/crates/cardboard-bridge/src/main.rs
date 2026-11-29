@@ -215,7 +215,94 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
                 core.apply_hand_model(det, pres, track);
             });
     }
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>().on_settings_edit(move |id, value| {
+            core.settings_set_text(id.as_str(), value.as_str());
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>().on_settings_reset(move || {
+            core.settings_reset();
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>()
+            .on_settings_preset(move |name| {
+                core.settings_preset(name.as_str());
+            });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>().on_settings_export_profile(move || {
+            let core = core.clone();
+            std::thread::spawn(move || {
+                let path = settings_profile_path();
+                match core.settings_export_profile() {
+                    Ok(profile) => {
+                        let text = serde_json::to_string_pretty(&profile).unwrap_or_else(|_| "{}".into());
+                        match std::fs::write(&path, text) {
+                            Ok(()) => {
+                                core.note_settings_info(
+                                    "export",
+                                    format!("profile exported to {}", path.display()),
+                                );
+                                core.push_log(format!("[settings] profile exported to {}", path.display()));
+                            }
+                            Err(e) => {
+                                core.push_log(format!("[settings] profile export failed: {e}"));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        core.push_log(format!("[settings] profile export failed: {e}"));
+                    }
+                }
+            });
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>().on_settings_import_profile(move || {
+            let core = core.clone();
+            std::thread::spawn(move || {
+                let path = settings_profile_path();
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        core.push_log(format!("[settings] profile import failed: {} ({e})", path.display()));
+                        return;
+                    }
+                };
+                let profile: serde_json::Value = match serde_json::from_str(&text) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        core.push_log(format!("[settings] profile import failed: not JSON ({e})"));
+                        return;
+                    }
+                };
+                match core.settings_import_profile(profile) {
+                    Ok(()) => {
+                        core.note_settings_info("import", format!("profile imported from {}", path.display()));
+                        core.push_log(format!("[settings] profile imported from {}", path.display()));
+                    }
+                    Err(e) => {
+                        core.push_log(format!("[settings] profile import failed: {e}"));
+                    }
+                }
+            });
+        });
+    }
     seed_staged_ui(ui, core);
+}
+
+/// Shared hand-off file for the profile export/import buttons (REST covers
+/// real flows; the buttons give the rough UI a working path without a file
+/// dialog).
+fn settings_profile_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("cbpp-driver-profile.json")
 }
 
 /// One-time seed for every value the user edits. The 50ms poller must not write these
@@ -249,6 +336,7 @@ fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
             slow_core.refresh_driver_present();
             ui.global::<BridgeState>()
                 .set_log_text(slow_core.logs(200).join("\n").into());
+            push_settings_snapshot(&slow_core, &ui.global::<BridgeState>());
         });
     }
     Box::leak(Box::new(slow));
@@ -313,4 +401,74 @@ fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>, last_test_res
     if let Some(img) = core.take_camera_frame() {
         global.set_camera_frame(img);
     }
+}
+
+/// Copies the settings-plane snapshot into the UI: status machine, banners,
+/// and the schema-driven rows. The rows model is only swapped when content
+/// actually changed (fingerprint compare) so a user typing into a value box
+/// is not reset by the 1s poll.
+fn push_settings_snapshot(core: &AppCore, state: &BridgeState) {
+    let snap = core.status();
+    state.set_settings_status(snap.settings_status.as_str().into());
+    state.set_settings_stale(snap.settings_stale);
+    state.set_settings_error(snap.settings_error.clone().into());
+    state.set_settings_restart_level(snap.settings_restart_level.clone().into());
+    state.set_settings_recovered(snap.settings_recovered_from_corrupt);
+    state.set_settings_driver_version(snap.settings_driver_version.clone().into());
+    match &snap.settings_last_result {
+        Some((_id, _ok, text)) => {
+            state.set_settings_last_note(text.clone().into());
+        }
+        None => state.set_settings_last_note("".into()),
+    }
+    let mut fingerprint = String::new();
+    let rows: Vec<SettingsRowModel> = snap
+        .settings_rows
+        .iter()
+        .map(|r| {
+            fingerprint.push_str(&r.id);
+            fingerprint.push('\x1f');
+            fingerprint.push_str(&r.value_text);
+            fingerprint.push('\x1f');
+            fingerprint.push_str(&r.effective_text);
+            fingerprint.push(r.pending as u8 as char);
+            fingerprint.push(r.editable as u8 as char);
+            let options: Vec<SettingsOptionModel> = r
+                .options
+                .iter()
+                .map(|o| SettingsOptionModel {
+                    value: o.value.clone().into(),
+                    supported: o.supported,
+                    reason: o.reason.clone().into(),
+                    current: o.value == r.value_text,
+                })
+                .collect();
+            SettingsRowModel {
+                id: r.id.clone().into(),
+                label: r.label.clone().into(),
+                description: r.description.clone().into(),
+                kind: r.kind.clone().into(),
+                value: r.value_text.clone().into(),
+                effective: r.effective_text.clone().into(),
+                pending: r.pending,
+                editable: r.editable,
+                read_only: r.read_only,
+                apply_mode: r.apply_mode.clone().into(),
+                restart_note: r.restart_note.clone().into(),
+                depends_note: r.depends_note.clone().into(),
+                min: r.min_text.clone().into(),
+                max: r.max_text.clone().into(),
+                step: r.step_text.clone().into(),
+                options_note: r.options_note.clone().into(),
+                options: slint::ModelRc::new(slint::VecModel::from(options)),
+            }
+        })
+        .collect();
+    if fingerprint != SETTINGS_FINGERPRINT.with(|f| f.borrow().clone()) {
+        SETTINGS_FINGERPRINT.with(|f| *f.borrow_mut() = fingerprint.clone());
+        state.set_settings_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+    }
+}
+thread_local! {
+    static SETTINGS_FINGERPRINT: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
 }

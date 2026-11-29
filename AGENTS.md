@@ -96,7 +96,7 @@ Each component is tested against **mocked collaborators**:
 | 8567 | HTTP REST | External → Bridge |
 
 ### Key Commands
-- `cargo test --manifest-path bridge/Cargo.toml` — bridge unit + integration tests
+- `cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1` — bridge unit + integration tests (single-threaded: the e2e fixtures bind fixed machine-wide ports)
 - `scripts/compile-all.ps1` — build everything
 - `scripts/install-driver.ps1` — install driver to SteamVR
 - `scripts/install-app.ps1` — install APK to phone
@@ -466,6 +466,25 @@ wire constant, update ALL of:
 7. **Don't remove the ring log cap** — `MAX_LOG_LINES = 200` in `app.rs` prevents memory growth. If you increase it, justify why.
 
 8. **Don't change `$ErrorActionPreference = "Stop"` in scripts** — it's there for a reason. Always add `$LASTEXITCODE` checks after external commands (cargo, msbuild, gradlew, adb).
+
+9. **Bind fixed test ports with SO_REUSEADDR; never `std::mem::forget` a socket** — the
+   wire-contract ports (42070–42074) are reused by every `cargo test` run, and sockets left
+   in TIME_WAIT block a plain rebind for ~60s on Linux and minutes on Windows. Test
+   listeners on those ports bind through `bridge/crates/cardboard-bridge/tests/support/mod.rs`
+   (`bind_reusable_tcp_listener`); `tests/sidecar_rebind.rs` fails if back-to-back binds stop
+   working. Do not "keep" sockets alive with `mem::forget` to dodge TIME_WAIT — process exit
+   closes them anyway, and a leaked fd hides real disconnect handling.
+
+10. **Never spawn the real MediaPipe sidecar during tests; always reap it** —
+   `spawn_mediapipe_server` refuses to spawn when `CARDBOARD_TEST_MODE=1` (set by the e2e
+   harness on every bridge it launches) or under `cfg!(test)` (in-process `AppCore::new`
+   in lib unittests). A real sidecar spawned by one test target outlives its bridge by
+   seconds and holds 42073 LISTEN, which fails the next target's fake-sidecar bind with
+   AddrInUse across the board (SO_REUSEADDR does not help against a live LISTEN). The
+   sidecar child is killed/reaped in `AppCore::drop`; the e2e harness starts the bridge
+   in its own process group and SIGKILLs the group on drop. The CI runs the suite twice
+   back-to-back and `tests/sidecar_rebind.rs` runs first, so any port-ownership
+   regression fails CI instead of the next local run.
 
 ---
 

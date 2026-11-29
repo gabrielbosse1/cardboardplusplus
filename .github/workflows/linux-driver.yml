@@ -198,6 +198,20 @@ jobs:
           tail -6 /tmp/enc_e2e.log | while IFS= read -r line; do echo "::error::tail: ${line:0:200}"; done
           exit $E2ERC
         fi
+        # Encoder capability probe: real avcodec opens (no GPU-name guessing).
+        # On a GPU-less runner the hardware probes must degrade to honest
+        # unsupported reasons while libx264 stays supported; the deterministic
+        # recommendation and the schema publication are asserted either way.
+        g++ -std=c++17 -O2 -Wall -Wextra -DCBPP_PROBE_RUNTIME \
+          -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/encoder_probe_tests \
+          driver_cardboardplusplus/tests/encoder_probe_test.cpp \
+          driver_cardboardplusplus/src/EncoderProbe.cpp \
+          driver_cardboardplusplus/src/DriverSettings.cpp \
+          driver_cardboardplusplus/src/Json.cpp \
+          -lavcodec -lavutil
+        run_test encoder_probe_tests ./driver_cardboardplusplus/build/encoder_probe_tests
+
         # Vulkan compose matrix: resolution/layer/degenerate/subrect policy on
         # the real VulkanCompose, determinism, fd-leak soak, and (when the
         # runner has it) the KHRONOS validation layer as the multi-hardware
@@ -250,37 +264,80 @@ jobs:
 
     - name: Driver wire-protocol tests (g++)
       run: |
+        # Every binary logs to its own file; a failure dumps the tail as
+        # ::error:: annotations so silent aborts (exit 134) are attributable.
+        # The ERR trap names whichever command fails (compile or run).
+        set -e
+        trap 'echo "::error::driver-test step failed at: ${BASH_COMMAND:-unknown}"' ERR
+        run_test() {
+          local name="$1"; shift
+          local rc=0
+          # || rc=$? keeps this exempt from set -e AND from bash's
+          # signal-death fast-exit (a SIGABRT child must reach the handler).
+          "$@" > "/tmp/t_$name.log" 2>&1 || rc=$?
+          tail -4 "/tmp/t_$name.log"
+          if [ $rc -ne 0 ]; then
+            echo "::error::$name exited $rc"
+            tail -20 "/tmp/t_$name.log" | while IFS= read -r line; do echo "::error::$name: ${line:0:200}"; done
+            exit "$rc"
+          fi
+        }
         g++ -std=c++17 -O2 -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/driver_tests \
           driver_cardboardplusplus/tests/test_wire_protocol.cpp
-        ./driver_cardboardplusplus/build/driver_tests
+        run_test driver_tests ./driver_cardboardplusplus/build/driver_tests
         g++ -std=c++17 -O2 -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/eye_format_tests \
           driver_cardboardplusplus/tests/test_eye_format.cpp
-        ./driver_cardboardplusplus/build/eye_format_tests
+        run_test eye_format_tests ./driver_cardboardplusplus/build/eye_format_tests
         # UDP transport: real loopback sockets exercising the send chunker,
         # pacing, buffer-overflow shapes and the IDR resync policy.
         g++ -std=c++17 -O2 -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/udp_tests \
           driver_cardboardplusplus/tests/udp_transport_test.cpp
-        ./driver_cardboardplusplus/build/udp_tests
+        run_test udp_tests ./driver_cardboardplusplus/build/udp_tests
         # Encoder unit tests: H.264 helper matrix (IDR insertion points, BE
         # framing) — pure phase; the CBPP_ENCODER_E2E_TEST phase links the real
         # encoder sources in the smoke step below.
         g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/encoder_unit_tests \
           driver_cardboardplusplus/tests/encoder_unit_test.cpp
-        ./driver_cardboardplusplus/build/encoder_unit_tests
+        run_test encoder_unit_tests ./driver_cardboardplusplus/build/encoder_unit_tests
         # Compose fence-wait policy: transient timeouts must not kill the stream.
         g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/fence_wait_policy_tests \
           driver_cardboardplusplus/tests/fence_wait_policy_test.cpp
-        ./driver_cardboardplusplus/build/fence_wait_policy_tests
+        run_test fence_wait_policy_tests ./driver_cardboardplusplus/build/fence_wait_policy_tests
         # Inverted V bounds from SteamVR Media Player must normalize, not skip.
         g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/bounds_normalize_tests \
           driver_cardboardplusplus/tests/bounds_normalize_test.cpp
-        ./driver_cardboardplusplus/build/bounds_normalize_tests
+        run_test bounds_normalize_tests ./driver_cardboardplusplus/build/bounds_normalize_tests
+        # JSON strict parser/serializer: round-trips plus hostile-input
+        # rejections (truncation, depth, escapes, number edge shapes).
+        g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/json_tests \
+          driver_cardboardplusplus/tests/json_test.cpp \
+          driver_cardboardplusplus/src/Json.cpp
+        run_test json_tests ./driver_cardboardplusplus/build/json_tests
+        # Driver settings store: schema, defaults, validation, apply modes,
+        # persistence, corrupt recovery, migrations, presets, profiles.
+        g++ -std=c++17 -O2 -Wall -Wextra -pthread -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/driver_settings_tests \
+          driver_cardboardplusplus/tests/driver_settings_test.cpp \
+          driver_cardboardplusplus/src/DriverSettings.cpp \
+          driver_cardboardplusplus/src/Json.cpp
+        run_test driver_settings_tests ./driver_cardboardplusplus/build/driver_settings_tests
+        # Protocol v2 control server over real loopback TCP: handshake,
+        # schema/state/set flows, broadcasts, malformed/oversized/truncated
+        # frames, unknown types/fields, concurrent clients, disconnects.
+        g++ -std=c++17 -O2 -Wall -Wextra -pthread -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/control_protocol_tests \
+          driver_cardboardplusplus/tests/control_protocol_test.cpp \
+          driver_cardboardplusplus/src/ControlServer.cpp \
+          driver_cardboardplusplus/src/DriverSettings.cpp \
+          driver_cardboardplusplus/src/Json.cpp
+        run_test control_protocol_tests ./driver_cardboardplusplus/build/control_protocol_tests
 
     - name: Validate driver manifest and profile
       run: |
@@ -366,11 +423,20 @@ jobs:
     - name: Run bridge tests and e2e suite
       run: |
         # Same annotation-diagnostics pattern as the driver build step.
+        cargo check --manifest-path bridge/Cargo.toml --all-targets --message-format=short 2> /tmp/check.log || true
+        sed 's/\x1b\[[0-9;]*m//g' /tmp/check.log | grep -E "^[^ ].*error" | head -30 | while IFS= read -r line; do echo "::error::bridge: $line"; done
+        if grep -qE "error(\[|:)" /tmp/check.log; then
+          echo "cargo check failed; see ::error:: annotations above"
+          exit 1
+        fi
         if ! cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 \
             > /tmp/bridge_test.log 2>&1; then
           tail -40 /tmp/bridge_test.log
-          grep -E "^error" /tmp/bridge_test.log | head -8 | while IFS= read -r line; do echo "::error::bridge: ${line:0:220}"; done
-          grep -E "^test .* FAILED|panicked at" /tmp/bridge_test.log | head -8 | while IFS= read -r line; do echo "::error::bridge: ${line:0:220}"; done
+          grep -aA1 -E "^error\[E" /tmp/bridge_test.log | head -32 | while IFS= read -r line; do echo "::error::bridge: ${line:0:220}"; done
+          # Panic messages carry the assertion detail. One annotation per
+          # panic (name+message pairs) to respect the per-job annotation cap.
+          grep -a -A2 "panicked at" /tmp/bridge_test.log | grep -av "RUST_BACKTRACE" | head -50 | paste -d'|' - - | while IFS= read -r line; do echo "::error::bridge: $(echo "$line" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-300)"; done
+          grep -aE "^test .* FAILED" /tmp/bridge_test.log | head -30 | while IFS= read -r line; do echo "::error::bridge: ${line:0:160}"; done
           # Fall back to raw tail lines so non-standard failures (aborts,
           # kills, harness exits) are visible through annotations too.
           tail -12 /tmp/bridge_test.log | while IFS= read -r line; do echo "::error::tail: ${line:0:220}"; done

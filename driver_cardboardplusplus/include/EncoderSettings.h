@@ -10,6 +10,17 @@
 // CARDBOARD_CAP echo reports what actually runs.
 namespace cbpp {
 
+// Pure compose-recovery policy. The Vulkan compose pipeline is built once per
+// encoder build; when it loses readiness mid-session (a transient Vulkan
+// device loss while a VR app presents), the frame path re-attempts setup at
+// this drop cadence instead of dropping frames for the encoder's whole
+// lifetime. ~10s of dropped frames at 60 fps between attempts.
+constexpr unsigned kComposeReinitDrops = 600;
+inline bool ShouldAttemptComposeReinit(unsigned drops_since_ready)
+{
+    return drops_since_ready >= kComposeReinitDrops;
+}
+
 // Validates w/h against the 320x180..7680 range and rounds down to multiples
 // of 16; false means "reject, caller keeps its current dimensions".
 inline bool SanitizeEncoderDims(int& w, int& h)
@@ -19,6 +30,35 @@ inline bool SanitizeEncoderDims(int& w, int& h)
     w = (w / 16) * 16;
     h = (h / 16) * 16;
     return w >= 320 && h >= 160;
+}
+
+// Scales w/h down so the encoded frame fits inside the phone-reported decoder
+// cap, keeping 16-pixel macroblock alignment. capW/capH <= 0 disables the
+// clamp. Returns false when the cap would clamp to degenerate dimensions and
+// the caller should keep its current size instead of shrinking.
+inline bool ClampDimsToCap(int capW, int capH, int& w, int& h)
+{
+    if (capW <= 0 || capH <= 0) {
+        return true;
+    }
+    double scale = 1.0;
+    double sx = (double)capW / (double)w;
+    double sy = (double)capH / (double)h;
+    if (sx < scale) scale = sx;
+    if (sy < scale) scale = sy;
+    if (scale >= 0.999) {
+        return true;
+    }
+    int newW = (int)(w * scale);
+    int newH = (int)(h * scale);
+    newW = (newW / 16) * 16;
+    newH = (newH / 16) * 16;
+    if (newW < 320 || newH < 160) {
+        return false;
+    }
+    w = newW;
+    h = newH;
+    return true;
 }
 
 // Result of validating one ApplyEncoderSettings request: the values to apply
