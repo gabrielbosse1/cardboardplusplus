@@ -125,8 +125,10 @@ struct TestClient {
     // The requester also receives broadcasts of its own change; skip frames
     // until the direct reply for this request arrives. `accept` names the
     // reply types that count (error replies always match via their "code").
+    std::vector<std::string> last_scan; // diagnostic: types seen by the last RpcReply
     Json RpcReply(const std::string& text, const std::vector<std::string>& accept = {"ack"}) {
         SendText(text);
+        last_scan.clear();
         // CI machines stall: a read timeout is retried once before it burns a
         // scan attempt (two empty reads still mean the socket closed).
         for (int i = 0; i < 12; i++) {
@@ -136,6 +138,7 @@ struct TestClient {
             std::string err;
             Json::Parse(reply, doc, err);
             const Json* t = doc.Find("type");
+            last_scan.push_back(t ? t->text : "(unparseable)");
             if (doc.Find("code")) return doc;
             if (t) {
                 for (const auto& ok : accept) {
@@ -143,6 +146,9 @@ struct TestClient {
                 }
             }
         }
+        printf("rpc_reply scan exhausted for '%s'; accept=%zu; frames seen:", text.c_str(), accept.size());
+        for (const auto& ty : last_scan) printf(" %s", ty.c_str());
+        printf("\n");
         return Json::OfObj();
     }
 };
