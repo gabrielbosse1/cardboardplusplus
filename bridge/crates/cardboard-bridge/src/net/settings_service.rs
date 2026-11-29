@@ -756,7 +756,6 @@ mod tests {
                 serve_client(stream, control_thread.clone());
             }
         });
-        doc.to_string()
     }
 
     fn serve_client(stream: std::net::TcpStream, control: Arc<Control>) {
