@@ -58,6 +58,46 @@ inline std::string RecommendEncoder(const std::vector<EncoderProbeResult>& probe
     return "libx264";
 }
 
+// Resolves an explicit encoder request against the platform candidate list
+// and the probe evidence. A request passes through only when it is a platform
+// candidate (or libx264) AND the probe opened it; anything else — another
+// platform's name, a stale persisted value, an unknown id, a candidate the
+// probe could not open — resolves to the first probe-supported platform
+// candidate, or libx264 when none opened or no probe evidence exists, so the
+// stream ends on a working encoder instead of a codec this platform can never
+// open. Settings validation already refuses probe-unsupported values; this is
+// the same evidence applied where stale values could bypass it. Pure.
+inline std::string ResolveExplicitEncoderChoice(
+    const std::string& requested, bool windows,
+    const std::vector<EncoderProbeResult>* probes) {
+    const auto candidates = CandidateEncoders(windows);
+    auto in_list = [&](const std::string& n) {
+        if (n == "libx264") return true;
+        for (const char* c : candidates) {
+            if (n == c) return true;
+        }
+        return false;
+    };
+    auto probe_supported = [&](const char* n) {
+        if (!probes) return true;  // no evidence: settings validation governs
+        for (const auto& p : *probes) {
+            if (std::strcmp(p.name, n) == 0) return p.supported;
+        }
+        return true;  // never probed: not the resolver's call
+    };
+    if (in_list(requested) && probe_supported(requested.c_str())) return requested;
+    if (probes) {
+        for (const char* candidate : candidates) {
+            for (const auto& probe : *probes) {
+                if (std::strcmp(probe.name, candidate) == 0 && probe.supported) {
+                    return candidate;
+                }
+            }
+        }
+    }
+    return "libx264";
+}
+
 // Real probing via libavcodec: every candidate must actually initialize
 // (find -> alloc -> open with a minimal YUV420P context; VAAPI additionally
 // builds a hwdevice + hwframes). A codec that exists in the FFmpeg build but

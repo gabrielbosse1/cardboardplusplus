@@ -2,6 +2,7 @@
 #include "VideoEncoderFFmpeg.h"
 #include "VideoEncoderLog.h"
 #include "VulkanCompose.h"
+#include "EncoderSettings.h"
 #define DRIVER_DIAG
 #include <cassert>
 #include <cstdio>
@@ -260,8 +261,18 @@ bool VideoEncoder::ComposeSBSGPU(const std::vector<GpuImage>& lefts,
     // No software fallback exists; a Vulkan failure drops the frame.
     if (!m_pVkCompose || !m_pVkCompose->IsReady()) {
         static unsigned s_noCompose = 0;
-        if (++s_noCompose <= 3 || s_noCompose % 300 == 0) {
+        ++s_noCompose;
+        if (s_noCompose <= 3 || s_noCompose % 300 == 0) {
             ENCODER_ERROR("Vulkan compose unavailable (drop=%u)", s_noCompose);
+        }
+        // A compose target that lost readiness mid-session gets its setup
+        // re-attempted at the policy cadence; when the device is really gone
+        // the attempt fails and the cadence repeats. Setup is bounded work and
+        // leaves a clean (null) composer behind on failure.
+        if (ShouldAttemptComposeReinit(s_noCompose)) {
+            s_noCompose = 0;
+            ShutdownCompose();
+            InitializeCompose();
         }
         m_composedOnVulkan = false;
         return false;

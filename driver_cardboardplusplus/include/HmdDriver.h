@@ -10,6 +10,7 @@
 #include "BridgeServer.h"
 #include "DriverSettings.h"
 #include "ControlServer.h"
+#include "EncoderProbe.h"
 #include <map>
 #include <vector>
 #include <utility>
@@ -136,6 +137,9 @@ private:
 // Driver-owned settings (schema, persistence, protocol v2). Created at the top
 // of Activate so every subsystem below reads persisted values, not hardcodes.
     std::unique_ptr<cbpp::DriverSettings> m_settings;
+    // Boot-time probe results; the explicit-encoder fallback consults them so
+    // a request resolves to a candidate that actually opened on this machine.
+    std::vector<cbpp::EncoderProbeResult> m_encoderProbes;
     cbpp::ControlServer m_controlServer;
     int m_renderW = 960;   // per-eye render target reported to SteamVR
     int m_renderH = 1080;

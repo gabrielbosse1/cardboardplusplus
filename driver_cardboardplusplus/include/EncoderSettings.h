@@ -10,6 +10,17 @@
 // CARDBOARD_CAP echo reports what actually runs.
 namespace cbpp {
 
+// Pure compose-recovery policy. The Vulkan compose pipeline is built once per
+// encoder build; when it loses readiness mid-session (a transient Vulkan
+// device loss while a VR app presents), the frame path re-attempts setup at
+// this drop cadence instead of dropping frames for the encoder's whole
+// lifetime. ~10s of dropped frames at 60 fps between attempts.
+constexpr unsigned kComposeReinitDrops = 600;
+inline bool ShouldAttemptComposeReinit(unsigned drops_since_ready)
+{
+    return drops_since_ready >= kComposeReinitDrops;
+}
+
 // Validates w/h against the 320x180..7680 range and rounds down to multiples
 // of 16; false means "reject, caller keeps its current dimensions".
 inline bool SanitizeEncoderDims(int& w, int& h)
