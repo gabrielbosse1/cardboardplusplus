@@ -5,6 +5,8 @@
 //! driving a real bridge + SteamVR driver through REST only.
 mod fakes;
 mod harness;
+#[path = "../support/mod.rs"]
+mod support;
 use fakes::{sidecar, FakeDriver, FakeShm, Phone};
 use harness::{
     artifacts, decode_frame_ppm, ffmpeg_available, live_mode, make_test_stream, serial,

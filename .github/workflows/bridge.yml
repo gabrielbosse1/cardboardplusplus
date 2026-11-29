@@ -73,7 +73,9 @@ jobs:
 
     - name: Run bridge tests
       run: |
-        cargo test --manifest-path bridge/Cargo.toml 2>&1 | tee cargo-test.log
+        # --test-threads=1: the e2e fixtures bind fixed wire-contract ports,
+        # so the suite is serialized by design (see harness::serial).
+        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
         exit ${PIPESTATUS[0]}
     - name: Bridge failure annotations
       if: failure()

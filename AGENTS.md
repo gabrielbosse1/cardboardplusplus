@@ -96,7 +96,7 @@ Each component is tested against **mocked collaborators**:
 | 8567 | HTTP REST | External → Bridge |
 
 ### Key Commands
-- `cargo test --manifest-path bridge/Cargo.toml` — bridge unit + integration tests
+- `cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1` — bridge unit + integration tests (single-threaded: the e2e fixtures bind fixed machine-wide ports)
 - `scripts/compile-all.ps1` — build everything
 - `scripts/install-driver.ps1` — install driver to SteamVR
 - `scripts/install-app.ps1` — install APK to phone
@@ -466,6 +466,14 @@ wire constant, update ALL of:
 7. **Don't remove the ring log cap** — `MAX_LOG_LINES = 200` in `app.rs` prevents memory growth. If you increase it, justify why.
 
 8. **Don't change `$ErrorActionPreference = "Stop"` in scripts** — it's there for a reason. Always add `$LASTEXITCODE` checks after external commands (cargo, msbuild, gradlew, adb).
+
+9. **Bind fixed test ports with SO_REUSEADDR; never `std::mem::forget` a socket** — the
+   wire-contract ports (42070–42074) are reused by every `cargo test` run, and sockets left
+   in TIME_WAIT block a plain rebind for ~60s on Linux and minutes on Windows. Test
+   listeners on those ports bind through `bridge/crates/cardboard-bridge/tests/support/mod.rs`
+   (`bind_reusable_tcp_listener`); `tests/sidecar_rebind.rs` fails if back-to-back binds stop
+   working. Do not "keep" sockets alive with `mem::forget` to dodge TIME_WAIT — process exit
+   closes them anyway, and a leaked fd hides real disconnect handling.
 
 ---
 
