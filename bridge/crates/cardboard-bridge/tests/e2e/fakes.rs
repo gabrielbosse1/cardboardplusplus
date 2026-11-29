@@ -1,4 +1,4 @@
-﻿//! Fake collaborators for the e2e run: a fake SteamVR driver (UDP 42070 +
+//! Fake collaborators for the e2e run: a fake SteamVR driver (UDP 42070 +
 //! 42074, replies like the real Discovery.cpp), a fake phone (telemetry +
 //! camera sender on 42071/42072), a fake MediaPipe sidecar (TCP 42073 that
 //! acks the config handshake and returns fake hands), and a fake driver-side
@@ -290,9 +290,10 @@ impl Drop for FakeDriver {
 /// Fake MediaPipe sidecar on TCP 42073: acks the config sentinel frame and
 /// answers every detect request with `hands` synthetic hands. Binding this
 /// before the bridge also stops the bridge from spawning real Python.
-/// One per test process (see `sidecar()`): the accepted sockets sit in
-/// TIME_WAIT after a bridge dies, and Windows refuses to rebind 42073 until
-/// they expire, so the listener is created once and never dropped.
+/// One per test process (see `sidecar()`): the listener binds through
+/// `support::bind_reusable_tcp_listener`, so the TIME_WAIT entries its
+/// closed sockets leave behind never block the next test process from
+/// binding the port.
 pub struct FakeSidecar {
     listener: TcpListener,
     stop: Arc<AtomicBool>,
@@ -306,7 +307,8 @@ pub fn sidecar() -> &'static FakeSidecar {
 }
 impl FakeSidecar {
     fn new() -> FakeSidecar {
-        let listener = TcpListener::bind(("127.0.0.1", MEDIAPIPE_PORT)).expect("fake sidecar bind 42073 (stop mediapipe python)");
+        let listener = crate::support::bind_reusable_tcp_listener(MEDIAPIPE_PORT)
+            .expect("fake sidecar bind 42073 (stop mediapipe python)");
         let accept_side = listener.try_clone().unwrap();
         accept_side.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
@@ -343,13 +345,13 @@ impl FakeSidecar {
 /// One sidecar connection: config sentinel -> 0x00 ack; jpeg request ->
 /// fake-hand records; runs until EOF, disconnect, or stop. Read timeouts are
 /// only retried at frame boundaries so framing can never desync. The socket
-/// is never dropped on purpose: an active close after the bridge dies would
-/// leave a TIME_WAIT on 42073 and block the next test process from binding.
+/// closes normally at the end of the loop; the TIME_WAIT entries its closes
+/// create on 42073 are harmless because the sidecar listener binds with
+/// SO_REUSEADDR (see `FakeSidecar::new`).
 fn serve_conn(stream: TcpStream, hands: Arc<AtomicUsize>, detects: Arc<AtomicUsize>, stop: Arc<AtomicBool>) {
     let mut stream = stream;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     serve_loop(&mut stream, &hands, &detects, &stop);
-    std::mem::forget(stream);
 }
 fn serve_loop(stream: &mut TcpStream, hands: &Arc<AtomicUsize>, detects: &Arc<AtomicUsize>, stop: &Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) {
