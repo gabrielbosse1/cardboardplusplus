@@ -269,7 +269,7 @@ bool VideoEncoder::ComposeSBSGPU(const std::vector<GpuImage>& lefts,
         // re-attempted at the policy cadence; when the device is really gone
         // the attempt fails and the cadence repeats. Setup is bounded work and
         // leaves a clean (null) composer behind on failure.
-        if (ShouldAttemptComposeReinit(s_noCompose)) {
+        if (cbpp::ShouldAttemptComposeReinit(s_noCompose)) {
             s_noCompose = 0;
             ShutdownCompose();
             InitializeCompose();
