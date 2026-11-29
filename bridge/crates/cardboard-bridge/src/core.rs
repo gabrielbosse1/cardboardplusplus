@@ -17,6 +17,42 @@ pub const PREVIEW_H: u32 = 270;
 pub const APPLIED_DEFAULTS: (i32, i32, i32, i32) = (2880, 1620, 60, 20);
 /// JSON-serializable copy of AppState for GET /status and the Slint pollers.
 /// Field order is covered by a stability test (hub bindings depend on it).
+/// One enum option of a settings row (UI/REST boundary). Unsupported options
+/// carry the driver's reason verbatim.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SettingsOptionSnapshot {
+    pub value: String,
+    pub supported: bool,
+    pub reason: String,
+}
+
+/// One render-ready settings row for the UI/REST boundary: display strings
+/// are precomputed here so the pollers stay dumb copies. The label keeps both
+/// locales; the active UI picks one.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SettingsRowSnapshot {
+    pub id: String,
+    pub label: String,
+    pub label_pt_br: String,
+    pub description: String,
+    pub kind: String,
+    pub value_text: String,
+    pub effective_text: String,
+    pub pending: bool,
+    pub editable: bool,
+    pub read_only: bool,
+    pub apply_mode: String,
+    pub restart_note: String,
+    pub options_text: String,
+    pub depends_note: String,
+    pub min_text: String,
+    pub max_text: String,
+    pub step_text: String,
+    pub options_note: String,
+    pub options: Vec<SettingsOptionSnapshot>,
+}
+
+/// JSON-serializable copy of AppState for GET /status and the Slint pollers.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct StatusSnapshot {
     pub app_version: String,
@@ -70,7 +106,98 @@ pub struct StatusSnapshot {
     pub phone_version: String,
     pub install_progress: f32,
     pub steamvr_running: bool,
+    pub settings_status: String,
+    pub settings_stale: bool,
+    pub settings_error: String,
+    pub settings_restart_level: String,
+    pub settings_driver_version: String,
+    pub settings_recovered_from_corrupt: bool,
+    pub settings_last_result: Option<(String, bool, String)>,
+    pub settings_rows: Vec<SettingsRowSnapshot>,
 }
+
+/// Renders one row into its display snapshot. `ready` gates editability:
+/// nothing is editable before a full state load or while stale.
+fn settings_row_snapshot(row: &crate::app::SettingsRow, ready: bool) -> SettingsRowSnapshot {
+    use crate::net::settings_client::{ApplyMode, SettingKind};
+    use crate::net::settings_service::value_text;
+    let kind_str = row.cap.kind.as_str().to_string();
+    let restart_note = match row.cap.apply_mode {
+        ApplyMode::Hot => String::new(),
+        ApplyMode::StreamRestart => "stream restart".into(),
+        ApplyMode::SteamVRRestart => "SteamVR restart".into(),
+    };
+    let options_text = row
+        .cap
+        .options
+        .iter()
+        .map(|o| {
+            if o.supported {
+                format!("{} ✓", o.value)
+            } else {
+                format!("{} ✗ ({})", o.value, o.reason)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let depends_note = row
+        .cap
+        .depends_on
+        .as_ref()
+        .map(|(id, equals)| format!("requires {id} = {}", crate::net::settings_service::value_text(equals)))
+        .unwrap_or_default();
+    let fmt_dim = |v: f64| {
+        if v.fract() == 0.0 {
+            format!("{}", v as i64)
+        } else {
+            format!("{v}")
+        }
+    };
+    let (min_text, max_text, step_text) = match row.cap.kind {
+        SettingKind::Int | SettingKind::Float => (
+            fmt_dim(row.cap.min),
+            fmt_dim(row.cap.max),
+            fmt_dim(row.cap.step),
+        ),
+        _ => (String::new(), String::new(), String::new()),
+    };
+    let options = row
+        .cap
+        .options
+        .iter()
+        .map(|o| SettingsOptionSnapshot { value: o.value.clone(), supported: o.supported, reason: o.reason.clone() })
+        .collect();
+    let options_note = row
+        .cap
+        .options
+        .iter()
+        .filter(|o| !o.supported)
+        .map(|o| format!("{} unavailable: {}", o.value, o.reason))
+        .collect::<Vec<_>>()
+        .join("; ");
+    SettingsRowSnapshot {
+        id: row.cap.id.clone(),
+        label: row.cap.label.clone(),
+        label_pt_br: row.cap.label_pt_br.clone(),
+        description: row.cap.description.clone(),
+        kind: kind_str,
+        value_text: value_text(&row.requested),
+        effective_text: value_text(&row.effective),
+        pending: row.pending,
+        editable: ready && !row.cap.read_only,
+        read_only: row.cap.read_only,
+        apply_mode: row.cap.apply_mode.as_str().to_string(),
+        restart_note,
+        options_text,
+        depends_note,
+        min_text,
+        max_text,
+        step_text,
+        options,
+        options_note,
+    }
+}
+
 impl From<&AppState> for StatusSnapshot {
     /// Snapshots live state for the UI/REST boundary. Copies every field so
     /// readers never hold the state lock while rendering.
@@ -127,6 +254,22 @@ impl From<&AppState> for StatusSnapshot {
             phone_version: s.phone_version.clone(),
             install_progress: s.install_progress,
             steamvr_running: s.steamvr_running,
+            settings_status: s.settings.status.as_str().to_string(),
+            settings_stale: s.settings.stale,
+            settings_error: s.settings.error.clone(),
+            settings_restart_level: s.settings.restart_level.clone(),
+            settings_driver_version: s.settings.driver_version.clone(),
+            settings_recovered_from_corrupt: s.settings.recovered_from_corrupt,
+            settings_last_result: s
+                .settings
+                .last_result
+                .as_ref()
+                .filter(|r| r.fresh())
+                .map(|r| (r.id.clone(), r.ok, r.text.clone())),
+            settings_rows: {
+                let ready = s.settings.status == crate::app::SettingsConnStatus::Ready;
+                s.settings.rows.iter().map(|row| settings_row_snapshot(row, ready)).collect()
+            },
         }
     }
 }
@@ -369,6 +512,7 @@ pub struct AppCore {
     preview_decode: Arc<Mutex<Option<PreviewDecodeHandle>>>,
     mediapipe_proc: Arc<Mutex<Option<Child>>>,
     mediapipe_client: Arc<Mutex<Option<MediapipeClient>>>,
+    settings_tx: std::sync::mpsc::Sender<crate::net::settings_service::SettingsCommand>,
 }
 /// ffmpeg preview decode child handle. Killed on shutdown/restart.
 struct PreviewDecodeHandle {
@@ -438,12 +582,16 @@ impl AppCore {
             mediapipe_client.clone(),
             mediapipe_proc.clone(),
         );
+        // Settings v2 supervisor: owns the TCP control connection and folds
+        // schema/state/broadcasts into the shared state.
+        let settings_tx = net::settings_service::spawn(state.clone());
         let core = Arc::new(Self {
             state,
             preview_frame: Arc::new(Mutex::new(None)),
             preview_decode: Arc::new(Mutex::new(None)),
             mediapipe_proc,
             mediapipe_client: Arc::new(Mutex::new(mediapipe_client)),
+            settings_tx,
         });
         core.start_preview_decode();
         core
@@ -454,6 +602,170 @@ impl AppCore {
             s.push_log(line);
         }
     }
+    /// Submits a settings change from UI text. The text is parsed against the
+    /// driver's schema for that setting (never against bridge-side defaults);
+    /// parse failures land in the settings status line, not a panic. The
+    /// command is fire-and-forget: the UI renders the authoritative outcome
+    /// from the folded state.
+    pub fn settings_set_text(&self, id: &str, text: &str) {
+        self.settings_set_common(id, |rows, id| {
+            rows.iter().find(|r| r.cap.id == id).map(|r| {
+                crate::net::settings_service::parse_value_text(&r.cap, text)
+            })
+        });
+    }
+
+    /// Submits a settings change with a wire JSON value (REST path). The
+    /// driver validates; a value that does not parse against the schema here
+    /// is refused before touching the wire.
+    pub fn settings_set_json(&self, id: &str, value: serde_json::Value) {
+        self.settings_set_common(id, move |rows, id| {
+            rows.iter().find(|r| r.cap.id == id).map(|r| {
+                crate::net::settings_service::check_json_value(&r.cap, &value)
+            })
+        });
+    }
+
+    fn settings_set_common<F>(&self, id: &str, parse: F)
+    where
+        F: FnOnce(&[crate::app::SettingsRow], &str) -> Option<Result<serde_json::Value, String>>,
+    {
+        let parsed = {
+            match self.state.lock() {
+                Ok(s) => parse(&s.settings.rows, id),
+                Err(_) => Some(Err("bridge state unavailable".into())),
+            }
+        };
+        match parsed {
+            None => {
+                self.note_settings_rejection(id, format!("unknown setting '{id}' (schema not loaded?)"));
+            }
+            Some(Err(reason)) => {
+                self.note_settings_rejection(id, reason);
+            }
+            Some(Ok(value)) => {
+                let _ = self.settings_tx.send(crate::net::settings_service::SettingsCommand::Set {
+                    id: id.to_string(),
+                    value,
+                    reply: None,
+                });
+            }
+        }
+    }
+
+    /// Records a successful informational settings event (exports, imports)
+    /// into the settings status line.
+    pub fn note_settings_info(&self, id: &str, text: String) {
+        if let Ok(mut s) = self.state.lock() {
+            s.settings.last_result = Some(crate::app::SettingsOpResult {
+                id: id.to_string(),
+                ok: true,
+                text,
+                at: std::time::Instant::now(),
+            });
+        }
+    }
+
+    fn note_settings_rejection(&self, id: &str, reason: String) {
+        if let Ok(mut s) = self.state.lock() {
+            s.settings.last_result = Some(crate::app::SettingsOpResult {
+                id: id.to_string(),
+                ok: false,
+                text: reason,
+                at: std::time::Instant::now(),
+            });
+            s.push_log(format!("[settings] {id}: {reason}"));
+        }
+    }
+
+    /// Driver-authoritative reset to defaults. Fire-and-forget from the UI.
+    pub fn settings_reset(&self) {
+        let _ = self.settings_tx.send(crate::net::settings_service::SettingsCommand::ResetDefaults { reply: None });
+    }
+
+    /// Applies a driver-owned preset by name. Fire-and-forget from the UI.
+    pub fn settings_preset(&self, name: &str) {
+        let _ = self.settings_tx.send(crate::net::settings_service::SettingsCommand::SetPreset {
+            name: name.to_string(),
+            reply: None,
+        });
+    }
+
+    /// Submits a settings change with a wire JSON value and waits for the
+    /// authoritative ack. REST-only path: the HTTP thread can block.
+    pub fn settings_set_json_blocking(
+        &self,
+        id: &str,
+        value: serde_json::Value,
+    ) -> Result<crate::net::settings_client::SetOutcome, String> {
+        let parsed = match self.state.lock() {
+            Ok(s) => s
+                .settings
+                .rows
+                .iter()
+                .find(|r| r.cap.id == id)
+                .map(|r| crate::net::settings_service::check_json_value(&r.cap, &value)),
+            Err(_) => Some(Err("bridge state unavailable".into())),
+        };
+        let value = match parsed {
+            None => return Err(format!("unknown setting '{id}' (schema not loaded?)")),
+            Some(Err(reason)) => return Err(reason),
+            Some(Ok(v)) => v,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = self
+            .settings_tx
+            .send(crate::net::settings_service::SettingsCommand::Set { id: id.to_string(), value, reply: Some(tx) });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| "settings supervisor did not answer (offline or busy)".to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    /// reset_defaults with a blocking ack for the REST plane.
+    pub fn settings_reset_blocking(&self) -> Result<crate::net::settings_client::SetOutcome, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = self
+            .settings_tx
+            .send(crate::net::settings_service::SettingsCommand::ResetDefaults { reply: Some(tx) });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| "settings supervisor did not answer".to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    /// Applies a preset with a blocking ack for the REST plane.
+    pub fn settings_preset_blocking(&self, name: &str) -> Result<crate::net::settings_client::SetOutcome, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = self
+            .settings_tx
+            .send(crate::net::settings_service::SettingsCommand::SetPreset { name: name.to_string(), reply: Some(tx) });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| "settings supervisor did not answer".to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    /// Exports the driver profile. Blocking: REST-only path.
+    pub fn settings_export_profile(&self) -> Result<serde_json::Value, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = self
+            .settings_tx
+            .send(crate::net::settings_service::SettingsCommand::ExportProfile { reply: Some(tx) });
+        rx.recv_timeout(std::time::Duration::from_secs(8))
+            .map_err(|_| "settings supervisor did not answer".to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    /// Imports a profile document. Blocking: REST-only path.
+    pub fn settings_import_profile(&self, profile: serde_json::Value) -> Result<(), String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = self
+            .settings_tx
+            .send(crate::net::settings_service::SettingsCommand::ImportProfile { profile, reply: Some(tx) });
+        rx.recv_timeout(std::time::Duration::from_secs(8))
+            .map_err(|_| "settings supervisor did not answer".to_string())?
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     /// Applies Stream-tab settings: pushes CARDBOARD_CAP + BRIDGE_CFG to the
     /// driver, records them for partial merges, and returns the echo for
     /// POST /settings. Called from the hub callback and the REST handler.

@@ -32,7 +32,9 @@ public:
     VideoEncoder();
     ~VideoEncoder();
     bool Initialize(int width, int height, int fps, int bitrate, bool useGpuEncoding,
-                    VulkanContext* pVulkan = nullptr, const char* codec = nullptr);
+                    VulkanContext* pVulkan = nullptr, const char* codec = nullptr,
+                    const char* preset = nullptr, const char* rateControl = nullptr,
+                    int gop = 0);
     void Shutdown();
     // Evicts cached GPU-eye imports for retired shared-handle values (see
     // VulkanCompose::InvalidateEyesByHandles). No-op without a GPU composer.
@@ -77,6 +79,9 @@ private:
     bool m_initialized;
     bool m_useGpuEncoding;
     std::string m_codecChoice;
+    std::string m_preset;        // speed|balanced|quality|auto
+    std::string m_rateControl;   // cbr|vbr
+    int m_gop = 10;
 // Vulkan composer state; the encoder has no graphics device of its own.
     VulkanContext* m_pVulkan = nullptr;
     VulkanCompose* m_pVkCompose = nullptr;

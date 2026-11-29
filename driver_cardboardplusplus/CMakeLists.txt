@@ -58,6 +58,9 @@ set(CBPP_SOURCES
     src/Discovery.cpp
     src/UdpTransport.cpp
     src/BridgeServer.cpp
+    src/Json.cpp
+    src/DriverSettings.cpp
+    src/ControlServer.cpp
     src/EncoderSetup.cpp
     src/EncodingThread.cpp
     src/VideoEncoder.cpp

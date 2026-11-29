@@ -2,6 +2,8 @@ pub mod camera;
 pub mod driver;
 pub mod mediapipe;
 pub mod phone;
+pub mod settings_client;
+pub mod settings_service;
 pub mod telemetry;
 
 /// Enlarges a UDP socket's receive buffer. The driver bursts a whole encoded
