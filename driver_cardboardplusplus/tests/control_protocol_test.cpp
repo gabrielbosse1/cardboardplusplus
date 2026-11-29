@@ -167,18 +167,6 @@ struct TestClient {
         printf("rpc_reply scan exhausted for '%s'; accept=%zu; frames seen:", text.c_str(), accept.size());
         for (const auto& ty : last_scan) printf(" %s", ty.c_str());
         printf("\nlast_read_error: %s\n", last_read_error.c_str());
-        // Is the server itself still healthy for a FRESH client?
-        TestClient probe;
-        if (probe.Connect(kPort)) {
-            Json ph = probe.Hello();
-            Json ps = probe.RpcReply("{\"type\":\"get_state\"}", {"state"});
-            printf("probe: hello=%s state=%s settings=%s\n",
-                   ph.Find("type") ? ph.Find("type")->text.c_str() : "none",
-                   ps.Find("type") ? ps.Find("type")->text.c_str() : "none",
-                   ps.Find("settings") ? "present" : "missing");
-        } else {
-            printf("probe: connect refused\n");
-        }
         return Json::OfObj();
     }
 };
@@ -632,6 +620,20 @@ int main() {
         a.DrainBroadcasts();
         Json st = a.RpcReply("{\"type\":\"get_state\"}", {"state"});
         const Json* sarr = st.Find("settings");
+        if (sarr == nullptr) {
+            // Is the server itself still healthy for a FRESH client?
+            TestClient probe;
+            if (probe.Connect(kPort)) {
+                Json ph = probe.Hello();
+                Json ps = probe.RpcReply("{\"type\":\"get_state\"}", {"state"});
+                printf("probe: hello=%s state=%s settings=%s\n",
+                       ph.Find("type") ? ph.Find("type")->text.c_str() : "none",
+                       ps.Find("type") ? ps.Find("type")->text.c_str() : "none",
+                       ps.Find("settings") ? "present" : "missing");
+            } else {
+                printf("probe: connect refused\n");
+            }
+        }
         Check(sarr != nullptr, "get_state answers after concurrent writes");
         double w = -1, f = -1;
         for (const auto& s : sarr ? sarr->array : Json::OfArr().array) {
