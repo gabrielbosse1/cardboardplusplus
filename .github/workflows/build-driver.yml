@@ -161,7 +161,7 @@ jobs:
         if ($LASTEXITCODE -ne 0) { throw "driver settings test compile failed (cl exit $LASTEXITCODE)" }
         .\driver_settings_tests.exe
         if ($LASTEXITCODE -ne 0) { throw "driver settings tests failed" }
-        cmd /c "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:control_protocol_tests.exe /Fo:control_protocol_tests_ driver_cardboardplusplus\tests\control_protocol_test.cpp driver_cardboardplusplus\src\ControlServer.cpp driver_cardboardplusplus\src\DriverSettings.cpp driver_cardboardplusplus\src\Json.cpp driver_cardboardplusplus\src\DriverLog.cpp ws2_32.lib /link /MACHINE:X64"
+        cmd /c "`"$devCmd`" -arch=x64 >nul && cl /nologo /EHsc /std:c++17 /I driver_cardboardplusplus\include /Fe:control_protocol_tests.exe /Fo:control_protocol_tests_ driver_cardboardplusplus\tests\control_protocol_test.cpp driver_cardboardplusplus\src\ControlServer.cpp driver_cardboardplusplus\src\DriverSettings.cpp driver_cardboardplusplus\src\Json.cpp ws2_32.lib /link /MACHINE:X64"
         if ($LASTEXITCODE -ne 0) { throw "control protocol test compile failed (cl exit $LASTEXITCODE)" }
         .\control_protocol_tests.exe
         if ($LASTEXITCODE -ne 0) { throw "control protocol tests failed" }

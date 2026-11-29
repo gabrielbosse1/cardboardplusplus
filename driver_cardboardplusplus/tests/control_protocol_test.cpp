@@ -3,10 +3,16 @@
 // frames, unknown types/fields, concurrent clients, disconnects). Real sockets,
 // no SteamVR. CI runs this in .github/workflows/linux-driver.yml.
 #include "ControlServer.h"
+#include "Platform.h"
+#ifdef _WIN32
+#include <ws2tcpip.h>
+using ssize_t = SSIZE_T;
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -92,7 +98,7 @@ struct TestClient {
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }
     void Close() {
-        if (sock >= 0) close(sock);
+        if (sock >= 0) cbpp::PlatformCloseSocket(sock);
         sock = -1;
         open = false;
     }

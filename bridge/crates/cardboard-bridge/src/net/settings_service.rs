@@ -473,19 +473,19 @@ fn answer_offline_commands(rx: &Receiver<SettingsCommand>) {
     loop {
         match rx.try_recv() {
             Ok(cmd) => {
-                let err = Err(ClientError::Offline("driver settings are not connected".into()));
+                let offline = || ClientError::Offline("driver settings are not connected".into());
                 match cmd {
                     SettingsCommand::Set { reply, .. }
                     | SettingsCommand::ResetDefaults { reply }
                     | SettingsCommand::SetPreset { reply, .. }
                     | SettingsCommand::ImportProfile { reply, .. } => {
                         if let Some(tx) = reply {
-                            let _ = tx.send(err);
+                            let _ = tx.send(Err::<SetOutcome, ClientError>(offline()));
                         }
                     }
                     SettingsCommand::ExportProfile { reply } => {
                         if let Some(tx) = reply {
-                            let _ = tx.send(err);
+                            let _ = tx.send(Err::<Json, ClientError>(offline()));
                         }
                     }
                 }
