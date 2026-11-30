@@ -184,19 +184,23 @@ python3 scripts/mcp_client.py initialize                    # once
       `t9_mirror.png`, `t9_final.png`.
 
 ### T10 — §8 Controls layout + hover highlight restoration (controls_page.slint)
-- [ ] Hover: replace `moved`-based hovered-hand/hovered-part with unique `hover-token`
+- [x] Hover: replace `moved`-based hovered-hand/hovered-part with unique `hover-token`
       (hand*16+target+1; `changed has-hover` set/clear with own-token check) — fixes
       enter-without-move and shared-part (trackpad-x/y) collisions; parent derives
       active part via `target-part`. Works both hands; editor-open still overrides
       with sel-*.
-- [ ] Layout: flatten to one surface — toolbar row (Input mode segmented + compact
+- [x] Layout: flatten to one surface — toolbar row (Input mode segmented + compact
       desc + Mirror + Reset to defaults + Apply), then 3-column main: bindings |
       **centerpiece controller diagram** (taller ~560px, stretch priority, max ~420) |
       bindings. Skeletal note (mode 2) as slim inline banner, not a card.
-- [ ] Keep GestureEditor popover + all editing paths working (close buttons,
-      backdrop, reset paths in app.slint).
-- [ ] Test: harness — hover each row type (incl. trackpad-x then y, grip→palm),
-      screenshot highlight, click row → editor, edit, close, apply; suite green.
+- [x] Keep GestureEditor popover + all editing paths working (close buttons,
+      backdrop, reset paths in app.slint) — verified open/close via IconButton.
+- [x] Test: harness — hover Trackpad X → Y keeps part-5 highlight (shared-part
+      fix, `t10_hover_ty.png`), Grip hover fires on enter (`t10_hover_grip.png`),
+      click row → editor opens, close → gone; mode 2 shows slim banner with all
+      3 strings + "Gesture Overrides" (`t10_mode2_v3.png`); diagram measured
+      420×560; single-surface toolbar (`t10_fresh_0247.png`); suite green
+      (18/18) + COMPILE OK.
 
 ### T11 — §9 General Settings redesign (general_page.slint)
 - [ ] Page header using existing (unused) `I18n.general-title` + about line.

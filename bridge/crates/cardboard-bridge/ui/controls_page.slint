@@ -87,8 +87,8 @@ component BindingRow inherits Rectangle {
     in property <int> target-idx;
     in property <string> label;
     in property <bool> selected: false;
-    in-out property <int> hovered-part;
-    in-out property <int> hovered-hand;
+    // Unique hover token shared with the page (0 = none): hand*16+target+1.
+    in-out property <int> hover-token;
 
     property <string> raw-summary: BridgeState.row-summary(root.hand, root.target-idx, BridgeState.gesture-generation);
     property <bool> is-bound: BridgeState.row-bound(root.hand, root.target-idx);
@@ -123,10 +123,6 @@ component BindingRow inherits Rectangle {
             width: 100%;
             height: 100%;
             mouse-cursor: pointer;
-            moved => {
-                root.hovered-part = BridgeState.target-part(root.target-idx);
-                root.hovered-hand = root.hand;
-            }
             clicked => {
                 fs.focus();
                 BridgeState.editor-anchor-x = root.absolute-position.x;
@@ -137,14 +133,18 @@ component BindingRow inherits Rectangle {
         }
     }
 
+    // Token-based hover: entering a row counts without pointer movement, and
+    // rows sharing a diagram part (trackpad-x/y both → part 5) can't clear
+    // each other — a leaving row only clears its own token.
+    property <bool> has-hover: ta.has-hover;
+    property <int> my-token: root.hand * 16 + root.target-idx + 1;
     changed has-hover => {
-        if !ta.has-hover
-            && root.hovered-hand == root.hand
-            && root.hovered-part == BridgeState.target-part(root.target-idx) {
-            root.hovered-part = 0;
+        if ta.has-hover {
+            root.hover-token = root.my-token;
+        } else if root.hover-token == root.my-token {
+            root.hover-token = 0;
         }
     }
-    property <bool> has-hover: ta.has-hover;
 
     HorizontalLayout {
         padding-left: 10px;
@@ -191,8 +191,7 @@ component BindingRow inherits Rectangle {
 component HandBindingsColumn inherits VerticalLayout {
     in property <int> hand;
     in property <string> heading;
-    in-out property <int> hovered-part;
-    in-out property <int> hovered-hand;
+    in-out property <int> hover-token;
 
     property <[string]> names: [
         I18n.tgt-trigger,
@@ -227,8 +226,7 @@ component HandBindingsColumn inherits VerticalLayout {
         selected: BridgeState.editor-open
             && BridgeState.sel-hand == root.hand
             && BridgeState.sel-target == idx;
-        hovered-part <=> root.hovered-part;
-        hovered-hand <=> root.hovered-hand;
+        hover-token <=> root.hover-token;
     }
 }
 
@@ -402,12 +400,18 @@ export component GestureEditor inherits Rectangle {
 
 // Controls tab — responsive 3-mode SteamVR controller & skeletal configuration.
 export component ControlsPage inherits ScrollView {
-    property <int> hovered-part: 0;
-    property <int> hovered-hand: 0;
+    // Hover state: rows publish one unique token (hand*16+target+1); the
+    // page derives hand/target/part from it. Editor selection overrides.
+    property <int> hover-token: 0;
+    property <int> hover-rel: root.hover-token - 1;
+    property <int> hovered-hand: root.hover-rel >= 0 ? root.hover-rel / 16 : 0;
+    property <int> hovered-target: root.hover-rel >= 0
+        ? root.hover-rel - (root.hover-rel / 16) * 16
+        : 0;
     property <int> active-hand: BridgeState.editor-open ? BridgeState.sel-hand : root.hovered-hand;
     property <int> active-part: BridgeState.editor-open
         ? BridgeState.target-part(BridgeState.sel-target)
-        : root.hovered-part;
+        : (root.hover-rel >= 0 ? BridgeState.target-part(root.hovered-target) : 0);
 
     horizontal-scrollbar-policy: always-off;
     viewport-width: self.visible-width;
@@ -423,7 +427,8 @@ export component ControlsPage inherits ScrollView {
         padding-bottom: 20px;
         spacing: 18px;
 
-        // 1. SteamVR Input Mode selector
+        // One flat surface: toolbar (mode + compact desc + mirror + reset +
+        // apply), optional skeletal banner, then the 3-column main.
         Rectangle {
             border-radius: Theme.radius-lg;
             background: Theme.surface;
@@ -432,131 +437,120 @@ export component ControlsPage inherits ScrollView {
 
             VerticalLayout {
                 padding: 16px;
-                spacing: 12px;
+                spacing: 14px;
 
+                // Toolbar row
                 HorizontalLayout {
-                    spacing: 16px;
+                    spacing: 10px;
+
+                    SegmentedTrack {
+                        horizontal-stretch: 1;
+                        SegmentOption {
+                            text: I18n.mode-controller;
+                            active: BridgeState.input-mode == 0;
+                            horizontal-stretch: 1;
+                            clicked => {
+                                if BridgeState.input-mode != 0 {
+                                    BridgeState.input-mode = 0;
+                                    BridgeState.controls-applied = false;
+                                    BridgeState.editor-open = false;
+                                }
+                            }
+                        }
+                        SegmentOption {
+                            text: I18n.mode-hybrid;
+                            active: BridgeState.input-mode == 1;
+                            horizontal-stretch: 1;
+                            clicked => {
+                                if BridgeState.input-mode != 1 {
+                                    BridgeState.input-mode = 1;
+                                    BridgeState.controls-applied = false;
+                                    BridgeState.editor-open = false;
+                                }
+                            }
+                        }
+                        SegmentOption {
+                            text: I18n.mode-full-finger;
+                            active: BridgeState.input-mode == 2;
+                            horizontal-stretch: 1;
+                            clicked => {
+                                if BridgeState.input-mode != 2 {
+                                    BridgeState.input-mode = 2;
+                                    BridgeState.controls-applied = false;
+                                    BridgeState.editor-open = false;
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: BridgeState.input-mode == 0 ? I18n.mode-desc-0
+                            : BridgeState.input-mode == 1 ? I18n.mode-desc-1
+                            : I18n.mode-desc-2;
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 110px;
+                        vertical-alignment: center;
+                    }
+
                     VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 4px;
-                        Text {
-                            text: I18n.section-input-mode;
-                            color: Theme.text-primary;
-                            font-size: 14px;
-                            font-weight: 600;
-                        }
-                        Text {
-                            text: BridgeState.input-mode == 0 ? I18n.mode-desc-0
-                                : BridgeState.input-mode == 1 ? I18n.mode-desc-1
-                                : I18n.mode-desc-2;
-                            color: Theme.text-secondary;
-                            font-size: 12px;
-                            wrap: word-wrap;
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ToggleRow {
+                            label: I18n.mirror-label;
+                            checked <=> BridgeState.gesture-mirror;
+                            toggled(b) => { BridgeState.mirror-gestures(b); }
                         }
                     }
-
-                    VerticalLayout {
-                        alignment: start;
-                        ActionButton {
-                            text: BridgeState.controls-applied ? I18n.apply-controls-btn : I18n.apply-controls-dirty-btn;
-                            primary: true;
-                            clicked => { BridgeState.apply-controls(); }
-                        }
-                    }
-                }
-
-                SegmentedTrack {
-                    SegmentOption {
-                        text: I18n.mode-controller;
-                        active: BridgeState.input-mode == 0;
-                        horizontal-stretch: 1;
-                        clicked => {
-                            if BridgeState.input-mode != 0 {
-                                BridgeState.input-mode = 0;
-                                BridgeState.controls-applied = false;
-                                BridgeState.editor-open = false;
-                            }
-                        }
-                    }
-                    SegmentOption {
-                        text: I18n.mode-hybrid;
-                        active: BridgeState.input-mode == 1;
-                        horizontal-stretch: 1;
-                        clicked => {
-                            if BridgeState.input-mode != 1 {
-                                BridgeState.input-mode = 1;
-                                BridgeState.controls-applied = false;
-                                BridgeState.editor-open = false;
-                            }
-                        }
-                    }
-                    SegmentOption {
-                        text: I18n.mode-full-finger;
-                        active: BridgeState.input-mode == 2;
-                        horizontal-stretch: 1;
-                        clicked => {
-                            if BridgeState.input-mode != 2 {
-                                BridgeState.input-mode = 2;
-                                BridgeState.controls-applied = false;
-                                BridgeState.editor-open = false;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Skeletal Output summary (shown in Full Finger mode)
-        if BridgeState.input-mode == 2 : Rectangle {
-            border-radius: Theme.radius-lg;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
-
-            VerticalLayout {
-                padding: 16px;
-                spacing: 8px;
-                SectionHeader {
-                    title: I18n.section-skeletal;
-                    StateTag { text: I18n.skeletal-desc-2; tone: "ok"; }
-                }
-                Text {
-                    text: I18n.overrides-desc;
-                    color: Theme.text-secondary;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-            }
-        }
-
-        // 3. Responsive Left Bindings + Dual Controller Diagram + Right Bindings
-        Rectangle {
-            border-radius: Theme.radius-lg;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
-
-            VerticalLayout {
-                padding: 16px;
-                spacing: 16px;
-
-                SectionHeader {
-                    title: BridgeState.input-mode == 2 ? I18n.section-overrides : I18n.section-bindings;
-                    subtitle: I18n.bindings-hint;
 
                     ActionButton {
                         text: I18n.reset-gestures-btn;
                         clicked => { BridgeState.reset-gestures(); }
                     }
+                    ActionButton {
+                        text: BridgeState.controls-applied ? I18n.apply-controls-btn : I18n.apply-controls-dirty-btn;
+                        primary: true;
+                        clicked => { BridgeState.apply-controls(); }
+                    }
                 }
 
-                ToggleRow {
-                    label: I18n.mirror-label;
-                    checked <=> BridgeState.gesture-mirror;
-                    toggled(b) => { BridgeState.mirror-gestures(b); }
+                // Skeletal output note — slim inline banner, not a card.
+                if BridgeState.input-mode == 2 : Rectangle {
+                    border-radius: Theme.radius-sm;
+                    background: Theme.surface-subtle;
+                    HorizontalLayout {
+                        padding: 8px;
+                        spacing: 10px;
+                        Text {
+                            text: I18n.section-skeletal;
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-stretch: 0;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            StateTag { text: I18n.skeletal-desc-2; tone: "ok"; }
+                        }
+                        Text {
+                            text: I18n.overrides-desc;
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
 
-                Divider {}
+                SectionHeader {
+                    title: BridgeState.input-mode == 2 ? I18n.section-overrides : I18n.section-bindings;
+                    subtitle: I18n.bindings-hint;
+                }
 
                 HorizontalLayout {
                     spacing: 14px;
@@ -564,19 +558,19 @@ export component ControlsPage inherits ScrollView {
                     HandBindingsColumn {
                         hand: 0;
                         heading: I18n.left-controller-heading;
-                        hovered-part <=> root.hovered-part;
-                        hovered-hand <=> root.hovered-hand;
+                        hover-token <=> root.hover-token;
                     }
 
-                    // Dual Valve Index diagram column (scales cleanly from compact to wide)
+                    // Centerpiece dual-controller diagram: tallest element,
+                    // stretch priority, capped so the binding columns keep
+                    // their readable width.
                     VerticalLayout {
-                        horizontal-stretch: 1.1;
-                        min-width: 180px;
-                        max-width: 320px;
-                        padding-top: 22px;
+                        horizontal-stretch: 2;
+                        min-width: 200px;
+                        max-width: 420px;
                         KnucklesPairDiagram {
                             width: 100%;
-                            height: 460px;
+                            height: 560px;
                             left-part: root.active-hand == 0 ? root.active-part : 0;
                             right-part: root.active-hand == 1 ? root.active-part : 0;
                         }
@@ -585,8 +579,7 @@ export component ControlsPage inherits ScrollView {
                     HandBindingsColumn {
                         hand: 1;
                         heading: I18n.right-controller-heading;
-                        hovered-part <=> root.hovered-part;
-                        hovered-hand <=> root.hovered-hand;
+                        hover-token <=> root.hover-token;
                     }
                 }
             }
