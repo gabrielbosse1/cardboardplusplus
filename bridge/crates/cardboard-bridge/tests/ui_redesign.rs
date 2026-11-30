@@ -170,3 +170,56 @@ fn stream_restart_warning_is_absent_but_steamvr_restart_warning_remains() {
     assert!(all.contains("Restart SteamVR to apply pending changes."));
     assert!(service.contains("needs steamvr restart"));
 }
+
+#[test]
+fn gesture_callbacks_are_declared_and_wired() {
+    // FFI parity: every Controls gesture callback the Slint side declares
+    // must be registered by main.rs (and vice versa — no dead handlers).
+    let root = repo_root();
+    let ui_dir = root.join("bridge/crates/cardboard-bridge/ui");
+    let all = read_all_slint(&ui_dir);
+    let main = fs::read_to_string(
+        root.join("bridge/crates/cardboard-bridge/src/main.rs"),
+    )
+    .expect("read main.rs");
+
+    let callbacks = [
+        "callback row-summary",
+        "callback row-bound",
+        "callback target-part",
+        "callback target-name",
+        "callback select-gesture-target",
+        "callback set-gesture-target",
+        "callback mirror-gestures",
+        "callback reset-gestures",
+        "callback apply-controls",
+    ];
+    for cb in callbacks {
+        assert!(all.contains(cb), "state.slint must declare {cb}");
+    }
+
+    let handlers = [
+        "on_row_summary",
+        "on_row_bound",
+        "on_target_part",
+        "on_target_name",
+        "on_select_gesture_target",
+        "on_set_gesture_target",
+        "on_mirror_gestures",
+        "on_reset_gestures",
+        "on_apply_controls",
+    ];
+    for h in handlers {
+        assert!(main.contains(h), "main.rs must register {h}");
+    }
+
+    // The gesture store persists beside the other per-user files.
+    let paths = fs::read_to_string(root.join("bridge/crates/bridge-core/src/paths.rs"))
+        .expect("read paths.rs");
+    assert!(paths.contains("gesture_bindings.json"));
+    let gestures = fs::read_to_string(
+        root.join("bridge/crates/cardboard-bridge/src/gestures.rs"),
+    )
+    .expect("read gestures.rs");
+    assert!(gestures.contains("gesture_bindings.json"));
+}

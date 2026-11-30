@@ -1,6 +1,6 @@
 slint::include_modules!();
 mod server;
-use cardboard_bridge::{app, core, net};
+use cardboard_bridge::{app, core, gestures, net};
 use std::sync::Arc;
 use std::time::Duration;
 use core::AppCore;
@@ -411,6 +411,104 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
             });
         });
     }
+    // ---- Controls tab: gesture store callbacks (T9) ----------------------
+    // Bridge-side persistence only — no driver gesture protocol exists.
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>()
+            .on_row_summary(move |hand, target, _gen| {
+                slint::SharedString::from(core.gesture_summary(hand, target))
+            });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>()
+            .on_row_bound(move |hand, target| core.gesture_bound(hand, target));
+    }
+    ui.global::<BridgeState>()
+        .on_target_part(move |target| gestures::GestureStore::target_part(target));
+    ui.global::<BridgeState>()
+        .on_target_name(move |target| slint::SharedString::from(gestures::GestureStore::target_name(target)));
+    {
+        let core = std::sync::Arc::clone(core);
+        let ui_weak = ui.as_weak();
+        ui.global::<BridgeState>()
+            .on_select_gesture_target(move |hand, target| {
+                let (kinds, threshes) = core.gesture_binding(hand, target);
+                if let Some(u) = ui_weak.upgrade() {
+                    let s = u.global::<BridgeState>();
+                    s.set_sel_hand(hand);
+                    s.set_sel_target(target);
+                    s.set_sel_c0_kind(kinds[0]);
+                    s.set_sel_c0_thresh(threshes[0]);
+                    s.set_sel_c1_kind(kinds[1]);
+                    s.set_sel_c1_thresh(threshes[1]);
+                    s.set_sel_c2_kind(kinds[2]);
+                    s.set_sel_c2_thresh(threshes[2]);
+                    s.set_sel_c3_kind(kinds[3]);
+                    s.set_sel_c3_thresh(threshes[3]);
+                    s.set_sel_alt_kind(kinds[4]);
+                    s.set_sel_alt_thresh(threshes[4]);
+                    s.set_editor_open(true);
+                }
+            });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        let ui_weak = ui.as_weak();
+        ui.global::<BridgeState>().on_set_gesture_target(
+            move |c0k, c0t, c1k, c1t, c2k, c2t, c3k, c3t, ak, at| {
+                if let Some(u) = ui_weak.upgrade() {
+                    let s = u.global::<BridgeState>();
+                    core.gesture_set(
+                        s.get_sel_hand(),
+                        s.get_sel_target(),
+                        [c0k, c1k, c2k, c3k, ak],
+                        [c0t, c1t, c2t, c3t, at],
+                    );
+                    s.set_gesture_generation(s.get_gesture_generation() + 1);
+                    s.set_controls_applied(false);
+                }
+            },
+        );
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        let ui_weak = ui.as_weak();
+        ui.global::<BridgeState>().on_mirror_gestures(move |on| {
+            core.gesture_set_mirror(on);
+            if let Some(u) = ui_weak.upgrade() {
+                let s = u.global::<BridgeState>();
+                s.set_gesture_generation(s.get_gesture_generation() + 1);
+                s.set_controls_applied(false);
+            }
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        let ui_weak = ui.as_weak();
+        ui.global::<BridgeState>().on_reset_gestures(move || {
+            core.gesture_reset();
+            if let Some(u) = ui_weak.upgrade() {
+                let s = u.global::<BridgeState>();
+                s.set_gesture_generation(s.get_gesture_generation() + 1);
+                s.set_controls_applied(false);
+            }
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        let ui_weak = ui.as_weak();
+        ui.global::<BridgeState>().on_apply_controls(move || {
+            if let Some(u) = ui_weak.upgrade() {
+                let s = u.global::<BridgeState>();
+                match core.gesture_persist(s.get_input_mode(), s.get_gesture_mirror()) {
+                    Ok(()) => s.set_controls_applied(true),
+                    Err(e) => core.push_log(format!("gestures: save failed ({e})")),
+                }
+            }
+        });
+    }
     seed_staged_ui(ui, core);
 }
 
@@ -429,6 +527,11 @@ fn seed_staged_ui(ui: &MainWindow, core: &AppCore) {
     state.set_hand_det(snap.hand_min_detection);
     state.set_hand_pres(snap.hand_min_presence);
     state.set_hand_track(snap.hand_min_tracking);
+    // Controls tab: persisted gesture store → UI (loaded state = applied).
+    let (input_mode, mirror) = core.gesture_seed();
+    state.set_input_mode(input_mode);
+    state.set_gesture_mirror(mirror);
+    state.set_controls_applied(true);
 }
 /// Starts the two hub pollers: a 50ms fast loop for stats/preview frames and
 /// a 1s slow loop for the log view plus driver presence. Both leaked timers.
