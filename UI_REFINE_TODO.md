@@ -145,13 +145,15 @@ python3 scripts/mcp_client.py initialize                    # once
       Enter commit works with `eventType: PressAndRelease`, text `"\n"`.
 
 ### T8 — §7 Compact integrated connection status (stream_page top)
-- [ ] Replace endpoint flow (dot+label+StateTag, arrow icon, dot+label+StateTag) with
+- [x] Replace endpoint flow (dot+label+StateTag, arrow icon, dot+label+StateTag) with
       one integrated line: `● SteamVR Driver — state text —— encoder/idle label ——
       Phone — state/IP text — ●`, connecting rule colored by link state (accent when
       both ends live, dim when down), no badges/tags/boxes/arrow image.
-- [ ] State always carried by text (a11y: color not alone).
-- [ ] Test: screenshots for offline / driver-only / both-connected states (drive via
-      BridgeState props in harness).
+- [x] State always carried by text (a11y: color not alone).
+- [x] Test: screenshots for offline / driver-only / both-connected states (drive via
+      BridgeState props in harness) — `t8_offline.png` (red Offline, dim rules),
+      `t8_driver_only.png` (Connected green, dim rules), `t8_both.png` (accent rules,
+      `h264_nvenc`, Phone IP). `arrow-right.svg` kept — still used by hand_page.
 
 ### T9 — §8 Controls backend: wire gesture callbacks + persistence (Rust)
 - [ ] New `src/gestures.rs`: `GestureStore` — 2 hands × 12 targets × (4 AND conds +

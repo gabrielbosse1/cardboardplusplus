@@ -51,72 +51,87 @@ component StreamStatusCard inherits Rectangle {
         padding: 14px;
         spacing: 10px;
 
-        // Endpoint flow: PC Driver -> Phone Headset
+        // §7 one integrated line: ● SteamVR Driver <state> — encoder/idle —
+        // Phone <state/ip> ●. The connecting rule is accent while both ends
+        // are live and dim otherwise; state is always carried by text (never
+        // color alone) — no badges, boxes, or arrow image.
         HorizontalLayout {
             spacing: 8px;
-            alignment: start;
 
-            HorizontalLayout {
-                spacing: 6px;
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 4px;
-                        background: BridgeState.driver-connected ? Theme.ok : Theme.err;
-                    }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: BridgeState.driver-connected ? Theme.ok : Theme.err;
                 }
-                Text {
-                    text: I18n.endpoint-driver;
-                    color: Theme.text-primary;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                StateTag {
-                    text: BridgeState.driver-connected
-                        ? (BridgeState.encoder-active ? BridgeState.encoder-name : I18n.status-online)
-                        : I18n.status-offline;
-                    tone: BridgeState.driver-connected ? "ok" : "err";
-                }
+            }
+            Text {
+                text: I18n.endpoint-driver;
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: BridgeState.driver-connected ? I18n.status-online : I18n.status-offline;
+                color: BridgeState.driver-connected ? Theme.ok : Theme.err;
+                font-size: 12px;
+                vertical-alignment: center;
             }
 
             VerticalLayout {
                 alignment: center;
-                Image {
-                    source: @image-url("icons/arrow-right.svg");
-                    width: 14px;
-                    height: 14px;
-                    colorize: Theme.text-muted;
+                horizontal-stretch: 1;
+                Rectangle {
+                    height: 1px;
+                    background: BridgeState.driver-connected && BridgeState.phone-connected
+                        ? Theme.accent
+                        : Theme.text-disabled;
                 }
             }
 
-            HorizontalLayout {
-                spacing: 6px;
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 4px;
-                        background: BridgeState.phone-connected ? Theme.ok : Theme.text-disabled;
-                    }
-                }
-                Text {
-                    text: I18n.endpoint-phone;
-                    color: Theme.text-primary;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                StateTag {
-                    text: BridgeState.phone-connected ? BridgeState.phone-ip : I18n.status-offline;
-                    tone: BridgeState.phone-connected ? "ok" : "neutral";
+            Text {
+                text: BridgeState.encoder-active ? BridgeState.encoder-name : I18n.status-idle;
+                color: BridgeState.encoder-active ? Theme.text-secondary : Theme.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Rectangle {
+                    height: 1px;
+                    background: BridgeState.driver-connected && BridgeState.phone-connected
+                        ? Theme.accent
+                        : Theme.text-disabled;
                 }
             }
 
-            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: I18n.endpoint-phone;
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: BridgeState.phone-connected ? BridgeState.phone-ip : I18n.status-offline;
+                color: BridgeState.phone-connected ? Theme.ok : Theme.text-secondary;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: BridgeState.phone-connected ? Theme.ok : Theme.text-disabled;
+                }
+            }
         }
 
         Divider {}
