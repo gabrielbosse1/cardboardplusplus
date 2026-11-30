@@ -560,9 +560,16 @@ component StreamSettingsColumn inherits VerticalLayout {
 
             Divider {}
 
-            for r in BridgeState.settings-rows : VerticalLayout {
+            // Zero-spacing holder: without it the `for` iterations become
+            // direct children of the spacing:16px group layout and the eight
+            // empty wrappers each punch a 16px hole (128px of dead space
+            // between the resolution control and the IPD row).
+            VerticalLayout {
                 spacing: 0px;
-                if r.id == "headset.ipd_meters" : SchemaSettingRow { setting: r; }
+                for r in BridgeState.settings-rows : VerticalLayout {
+                    spacing: 0px;
+                    if r.id == "headset.ipd_meters" : SchemaSettingRow { setting: r; }
+                }
             }
         }
 

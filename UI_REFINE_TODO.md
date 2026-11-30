@@ -280,6 +280,30 @@ python3 scripts/mcp_client.py initialize                    # once
       — written to `FINAL_REPORT.md` (repo root); evidence `t*.png` shots
       deleted from the workspace before this final commit.
 
+### T15 — Post-report feedback round (resolution/IPD/camera/hand layout)
+- [x] Resolution control: two stacked mechanisms felt wrong — now mode-based
+      behind the link toggle: LINKED = preset dropdown only (pair follows the
+      preset), UNLINKED = free W × H + Set. Aspect chips removed (duplicated
+      the dropdown). Verified: linked shows both dropdowns and no W×H fields;
+      unlink swaps the stream control to `Stream width/height` fields with the
+      dropdown gone; relink restores. Both controls (stream + render) share
+      `ResolutionControlInner`.
+- [x] IPD dead space (128px): the `headset.ipd_meters` `for` sat bare in the
+      `spacing: 16px` group — eight empty iteration wrappers each punched a
+      16px hole. Added the T6 zero-spacing holder; dropdown→IPD gap now 71px
+      (was 265) at 1400px window.
+- [x] Camera preview sized to the camera stream: frame box derives its aspect
+      from `camera-frame.width/height` (16:9 empty-state fallback), same
+      centered-letterbox treatment as the headset preview.
+- [x] Hand page restructured (no L-shape): status row ~1/5 (endpoint chain +
+      telemetry + no-hands note), preview ~3/5 (bigger), settings bar ~1/5
+      (line A: Tracking header · enable+pending · overlay · Apply; line B:
+      three confidence steppers) with internal ScrollView. Row math at 760:
+      status 139px / preview ≈375px / settings 139px. Empty-state copy
+      "on the right" → "below" (EN+PT).
+- [x] Gates: COMPILE OK + suite ALL PASS after each edit batch; evidence
+      shots `t17_*` pixel-verified on disk (nav selection + column diff).
+
 ## Hard rules (from spec)
 - Refine only — no design-system/identity change; keep palette, tokens, voice.
 - One task at a time; test before marking done; implement, don't just plan.

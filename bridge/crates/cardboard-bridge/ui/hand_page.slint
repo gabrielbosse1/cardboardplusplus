@@ -6,145 +6,161 @@ import {
     Divider,
     SectionHeader,
     StateTag,
-    InlineBanner,
     ActionButton,
     SwitchControl,
-    ToggleRow,
     StepperRow,
     TelemetryCell,
 } from "widgets.slint";
 
-// Hand Tracking tab — mirrors the L-shaped preview composition:
-//   * Top-left: compact Camera -> Hand Tracker telemetry strip (zero duplicate tiles).
-//   * Bottom-left: live Phone Camera viewport with inline skeleton-overlay switch.
-//   * Right column: unified Enable Hand Tracking (`hands.enabled` + MediaPipe) and
-//     live confidence threshold steppers.
-export component HandPage inherits HorizontalLayout {
-    spacing: 16px;
+// Hand Tracking tab — stacked rows (no L-shape):
+//   * Top ~1/5: status strip — Camera → Hand Tracker endpoints, live
+//     telemetry cells, and the no-hands note when it applies.
+//   * Middle ~3/5: camera preview, its frame sized to the camera stream's
+//     aspect (same letterbox treatment as the headset preview).
+//   * Bottom ~1/5: compact settings bar — enable/overlay toggles, the three
+//     confidence steppers, and Apply in one organized surface.
+export component HandPage inherits VerticalLayout {
     padding: 16px;
+    spacing: 16px;
 
-    // ========== LEFT SIDE OF L: Camera Telemetry Strip (top) + Camera Preview (bottom-left) ==========
-    VerticalLayout {
-        horizontal-stretch: 1.35;
-        min-width: 0px;
-        spacing: 14px;
+    // Camera frame aspect. The Slint image carries its pixel size; until the
+    // first frame arrives the empty state falls back to a 16:9 viewport.
+    property <int> cam-w: BridgeState.camera-frame.width > 0 ? BridgeState.camera-frame.width : 16;
+    property <int> cam-h: BridgeState.camera-frame.width > 0 ? BridgeState.camera-frame.height : 9;
 
-        Rectangle {
-            height: cam-top.preferred-height;
-            border-radius: Theme.radius-lg;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
-            clip: true;
+    // ========== ROW 1: status (~1/5 of the tab) ==========
+    Rectangle {
+        height: Math.max(116px, (root.height - 64px) * 0.2);
+        border-radius: Theme.radius-lg;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+        clip: true;
 
-            cam-top := VerticalLayout {
-                width: 100%;
-                padding: 14px;
-                spacing: 10px;
+        cam-top := VerticalLayout {
+            width: 100%;
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
 
                 HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: BridgeState.camera-connected ? Theme.ok : Theme.text-disabled;
-                            }
-                        }
-                        Text {
-                            text: I18n.endpoint-camera;
-                            color: Theme.text-primary;
-                            font-size: 12px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        StateTag {
-                            text: BridgeState.camera-connected ? I18n.camera-sending : I18n.status-offline;
-                            tone: BridgeState.camera-connected ? "ok" : "neutral";
-                        }
-                    }
-
+                    spacing: 6px;
                     VerticalLayout {
                         alignment: center;
-                        Image {
-                            source: @image-url("icons/arrow-right.svg");
-                            width: 14px;
-                            height: 14px;
-                            colorize: Theme.text-muted;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: BridgeState.camera-connected ? Theme.ok : Theme.text-disabled;
                         }
                     }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: !BridgeState.hand-enabled ? Theme.text-disabled
-                                          : BridgeState.hands-detected > 0 ? Theme.ok
-                                          : Theme.warn;
-                            }
-                        }
-                        Text {
-                            text: I18n.endpoint-tracker;
-                            color: Theme.text-primary;
-                            font-size: 12px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        StateTag {
-                            text: !BridgeState.hand-enabled ? I18n.status-off
-                                : BridgeState.hands-detected > 0 ? I18n.tracker-active
-                                : I18n.status-idle;
-                            tone: !BridgeState.hand-enabled ? "neutral"
-                                : BridgeState.hands-detected > 0 ? "ok"
-                                : "warn";
-                        }
+                    Text {
+                        text: I18n.endpoint-camera;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
                     }
-
-                    Rectangle { horizontal-stretch: 1; }
+                    StateTag {
+                        text: BridgeState.camera-connected ? I18n.camera-sending : I18n.status-offline;
+                        tone: BridgeState.camera-connected ? "ok" : "neutral";
+                    }
                 }
 
-                Divider {}
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("icons/arrow-right.svg");
+                        width: 14px;
+                        height: 14px;
+                        colorize: Theme.text-muted;
+                    }
+                }
 
                 HorizontalLayout {
-                    spacing: 10px;
-                    TelemetryCell {
-                        label: I18n.metric-cam-fps;
-                        value: BridgeState.camera-fps + " fps";
-                        tone: BridgeState.camera-fps > 0 ? "ok" : "normal";
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: !BridgeState.hand-enabled ? Theme.text-disabled
+                                      : BridgeState.hands-detected > 0 ? Theme.ok
+                                      : Theme.warn;
+                        }
                     }
-                    Rectangle { width: 1px; height: 32px; background: Theme.border; }
-                    TelemetryCell {
-                        label: I18n.metric-hands-count;
-                        value: BridgeState.hands-detected + "";
-                        tone: BridgeState.hands-detected > 0 ? "ok" : "normal";
+                    Text {
+                        text: I18n.endpoint-tracker;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
                     }
-                    Rectangle { width: 1px; height: 32px; background: Theme.border; }
-                    TelemetryCell {
-                        label: I18n.metric-hand-fps;
-                        value: BridgeState.hand-fps + " fps";
+                    StateTag {
+                        text: !BridgeState.hand-enabled ? I18n.status-off
+                            : BridgeState.hands-detected > 0 ? I18n.tracker-active
+                            : I18n.status-idle;
+                        tone: !BridgeState.hand-enabled ? "neutral"
+                            : BridgeState.hands-detected > 0 ? "ok"
+                            : "warn";
                     }
-                    Rectangle { width: 1px; height: 32px; background: Theme.border; }
-                    TelemetryCell {
-                        label: I18n.metric-landmarks;
-                        value: BridgeState.landmark-count + "";
-                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                // Actionable status note — only when tracking is on but the
+                // camera sees nothing.
+                if BridgeState.hand-enabled && BridgeState.camera-connected && BridgeState.hands-detected == 0 : Text {
+                    text: I18n.cam-no-hands-note;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    // Keeps the endpoint chain + note inside the status row
+                    // even at the 900px window (content ≈ 684px).
+                    max-width: 240px;
+                }
+            }
+
+            Divider {}
+
+            HorizontalLayout {
+                spacing: 10px;
+                TelemetryCell {
+                    label: I18n.metric-cam-fps;
+                    value: BridgeState.camera-fps + " fps";
+                    tone: BridgeState.camera-fps > 0 ? "ok" : "normal";
+                }
+                Rectangle { width: 1px; height: 32px; background: Theme.border; }
+                TelemetryCell {
+                    label: I18n.metric-hands-count;
+                    value: BridgeState.hands-detected + "";
+                    tone: BridgeState.hands-detected > 0 ? "ok" : "normal";
+                }
+                Rectangle { width: 1px; height: 32px; background: Theme.border; }
+                TelemetryCell {
+                    label: I18n.metric-hand-fps;
+                    value: BridgeState.hand-fps + " fps";
+                }
+                Rectangle { width: 1px; height: 32px; background: Theme.border; }
+                TelemetryCell {
+                    label: I18n.metric-landmarks;
+                    value: BridgeState.landmark-count + "";
                 }
             }
         }
+    }
 
-        // Bottom-left camera preview well
+    // ========== ROW 2: preview (~3/5 of the tab) ==========
+    Rectangle {
+        vertical-stretch: 1;
+        min-height: 200px;
+
         VerticalLayout {
-            vertical-stretch: 1;
             spacing: 8px;
 
             HorizontalLayout {
@@ -182,72 +198,79 @@ export component HandPage inherits HorizontalLayout {
                 }
             }
 
+            // Aspect-fit viewport frame, centered in the row: the box takes
+            // the camera stream's proportions (16:9 empty-state fallback),
+            // mirroring the headset preview's letterbox treatment.
             Rectangle {
                 vertical-stretch: 1;
-                min-height: 180px;
-                border-radius: Theme.radius-lg;
-                background: Theme.viewport-bg;
-                border-width: 1px;
-                border-color: Theme.viewport-border;
-                clip: true;
 
-                if BridgeState.camera-has-frame : Image {
-                    source: BridgeState.camera-frame;
-                    width: 100%;
-                    height: 100%;
-                    image-fit: contain;
-                }
+                cam-box := Rectangle {
+                    width: Math.min(parent.width, parent.height * root.cam-w / root.cam-h);
+                    height: self.width * root.cam-h / root.cam-w;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: Theme.radius-lg;
+                    background: Theme.viewport-bg;
+                    border-width: 1px;
+                    border-color: Theme.viewport-border;
+                    clip: true;
 
-                if !BridgeState.camera-has-frame : VerticalLayout {
-                    alignment: center;
-                    spacing: 10px;
-                    padding: 24px;
+                    if BridgeState.camera-has-frame : Image {
+                        source: BridgeState.camera-frame;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: contain;
+                    }
 
-                    HorizontalLayout {
+                    if !BridgeState.camera-has-frame : VerticalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: 44px;
-                            height: 44px;
-                            border-radius: Theme.radius-lg;
-                            background: Theme.viewport-surface;
-                            Image {
-                                source: @image-url("icons/hand.svg");
-                                width: 22px;
-                                height: 22px;
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                colorize: Theme.viewport-text-dim;
+                        spacing: 10px;
+                        padding: 24px;
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 44px;
+                                height: 44px;
+                                border-radius: Theme.radius-lg;
+                                background: Theme.viewport-surface;
+                                Image {
+                                    source: @image-url("icons/hand.svg");
+                                    width: 22px;
+                                    height: 22px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    colorize: Theme.viewport-text-dim;
+                                }
                             }
                         }
-                    }
 
-                    Text {
-                        text: !BridgeState.hand-enabled ? I18n.cam-disabled-title : I18n.cam-offline-title;
-                        color: Theme.viewport-text;
-                        font-size: 13px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                    }
+                        Text {
+                            text: !BridgeState.hand-enabled ? I18n.cam-disabled-title : I18n.cam-offline-title;
+                            color: Theme.viewport-text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
 
-                    Text {
-                        text: !BridgeState.hand-enabled ? I18n.cam-disabled-sub : I18n.cam-offline-sub;
-                        color: Theme.viewport-text-dim;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
+                        Text {
+                            text: !BridgeState.hand-enabled ? I18n.cam-disabled-sub : I18n.cam-offline-sub;
+                            color: Theme.viewport-text-dim;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
                     }
                 }
             }
         }
     }
 
-    // ========== RIGHT SIDE OF L: Unified Hand Tracking & Threshold Controls ==========
+    // ========== ROW 3: settings (~1/5 of the tab) ==========
     Rectangle {
-        horizontal-stretch: 1.0;
-        min-width: 268px;
-        max-width: 410px;
-        background: Theme.surface;
+        height: Math.max(110px, (root.height - 64px) * 0.2);
         border-radius: Theme.radius-lg;
+        background: Theme.surface;
         border-width: 1px;
         border-color: Theme.border;
         clip: true;
@@ -257,111 +280,82 @@ export component HandPage inherits HorizontalLayout {
             height: 100%;
             horizontal-scrollbar-policy: always-off;
             viewport-width: self.visible-width;
-            viewport-height: hand-col.preferred-height;
+            viewport-height: settings-bar.preferred-height;
 
-            hand-col := VerticalLayout {
+            settings-bar := VerticalLayout {
                 x: 0px;
                 y: 0px;
                 width: parent.visible-width;
                 padding-left: 16px;
                 padding-right: 18px;
-                padding-top: 16px;
-                padding-bottom: 18px;
-                spacing: 16px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 10px;
 
-                if BridgeState.hand-enabled && BridgeState.camera-connected && BridgeState.hands-detected == 0 : InlineBanner {
-                    text: I18n.cam-no-hands-note;
-                    tone: "info";
-                }
+                // Line A: section title · enable · overlay · Apply.
+                HorizontalLayout {
+                    spacing: 14px;
 
-                // 1. Unified Tracking Enable (drives both MediaPipe and driver `hands.enabled`)
-                VerticalLayout {
-                    spacing: 12px;
-                    SectionHeader { title: I18n.section-hand-tracking; }
-
-                    ToggleRow {
-                        label: I18n.hand-enable-label;
-                        description: I18n.hand-enable-desc;
-                        checked: BridgeState.hand-enabled;
-                        toggled(b) => { BridgeState.hand-toggled(b); }
+                    SectionHeader {
+                        title: I18n.section-hand-tracking;
                     }
 
-                    // Zero-spacing wrapper so non-matching rows add 0px
-                    VerticalLayout {
-                        spacing: 0px;
-                        for r in BridgeState.settings-rows : VerticalLayout {
+                    Rectangle { horizontal-stretch: 1; }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: I18n.hand-enable-label;
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                        // Pending tag + running value for the driver row
+                        // (zero-spacing holder: empty matches add 0px).
+                        VerticalLayout {
                             spacing: 0px;
-                            // §4: concise pending pattern — one tag plus the
-                            // running value only (configured lives in control).
-                            if r.id == "hands.enabled" && r.pending : HorizontalLayout {
-                                spacing: 10px;
-                                padding-top: 4px;
-                                StateTag {
-                                    text: r.apply-mode == "steamvr_restart"
-                                        ? I18n.pending-restart-tag
-                                        : I18n.pending-tag;
-                                    tone: "warn";
-                                }
-                                if r.effective != "" && r.effective != r.value : Text {
-                                    text: I18n.current-prefix + r.effective;
-                                    color: Theme.text-muted;
-                                    font-size: 11px;
-                                    font-family: Theme.font-mono;
-                                    vertical-alignment: center;
+                            for r in BridgeState.settings-rows : VerticalLayout {
+                                spacing: 0px;
+                                if r.id == "hands.enabled" && r.pending : HorizontalLayout {
+                                    spacing: 6px;
+                                    StateTag {
+                                        text: r.apply-mode == "steamvr_restart"
+                                            ? I18n.pending-restart-tag
+                                            : I18n.pending-tag;
+                                        tone: "warn";
+                                    }
+                                    if r.effective != "" && r.effective != r.value : Text {
+                                        text: I18n.current-prefix + r.effective;
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        font-family: Theme.font-mono;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                         }
+                        SwitchControl {
+                            accessible-name: I18n.hand-enable-label;
+                            checked: BridgeState.hand-enabled;
+                            toggled(b) => { BridgeState.hand-toggled(b); }
+                        }
                     }
 
-                    ToggleRow {
-                        label: I18n.hand-overlay-full-label;
-                        checked: BridgeState.hand-overlay;
-                        enabled: BridgeState.hand-enabled;
-                        toggled(b) => { BridgeState.overlay-toggled(b); }
-                    }
-                }
-
-                Divider {}
-
-                // 2. Detection Confidence Thresholds
-                VerticalLayout {
-                    spacing: 12px;
-                    SectionHeader {
-                        title: I18n.section-hand-thresholds;
-                        subtitle: I18n.hand-thresholds-desc;
-                    }
-
-                    StepperRow {
-                        label: I18n.hand-det-label;
-                        value: BridgeState.hand-det;
-                        min: 5;
-                        max: 95;
-                        step: 5;
-                        unit: "%";
-                        enabled: BridgeState.hand-enabled;
-                        changed(v) => { BridgeState.hand-det = v; }
-                    }
-
-                    StepperRow {
-                        label: I18n.hand-pres-label;
-                        value: BridgeState.hand-pres;
-                        min: 5;
-                        max: 95;
-                        step: 5;
-                        unit: "%";
-                        enabled: BridgeState.hand-enabled;
-                        changed(v) => { BridgeState.hand-pres = v; }
-                    }
-
-                    StepperRow {
-                        label: I18n.hand-track-label;
-                        value: BridgeState.hand-track;
-                        min: 5;
-                        max: 95;
-                        step: 5;
-                        unit: "%";
-                        enabled: BridgeState.hand-enabled;
-                        changed(v) => { BridgeState.hand-track = v; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: I18n.hand-overlay-full-label;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        SwitchControl {
+                            accessible-name: I18n.hand-overlay-full-label;
+                            checked: BridgeState.hand-overlay;
+                            enabled: BridgeState.hand-enabled;
+                            toggled(b) => { BridgeState.overlay-toggled(b); }
+                        }
                     }
 
                     ActionButton {
@@ -375,6 +369,47 @@ export component HandPage inherits HorizontalLayout {
                                 BridgeState.hand-track
                             );
                         }
+                    }
+                }
+
+                // Line B: the three confidence thresholds side by side.
+                HorizontalLayout {
+                    spacing: 14px;
+
+                    StepperRow {
+                        horizontal-stretch: 1;
+                        label: I18n.hand-det-label;
+                        value: BridgeState.hand-det;
+                        min: 5;
+                        max: 95;
+                        step: 5;
+                        unit: "%";
+                        enabled: BridgeState.hand-enabled;
+                        changed(v) => { BridgeState.hand-det = v; }
+                    }
+
+                    StepperRow {
+                        horizontal-stretch: 1;
+                        label: I18n.hand-pres-label;
+                        value: BridgeState.hand-pres;
+                        min: 5;
+                        max: 95;
+                        step: 5;
+                        unit: "%";
+                        enabled: BridgeState.hand-enabled;
+                        changed(v) => { BridgeState.hand-pres = v; }
+                    }
+
+                    StepperRow {
+                        horizontal-stretch: 1;
+                        label: I18n.hand-track-label;
+                        value: BridgeState.hand-track;
+                        min: 5;
+                        max: 95;
+                        step: 5;
+                        unit: "%";
+                        enabled: BridgeState.hand-enabled;
+                        changed(v) => { BridgeState.hand-track = v; }
                     }
                 }
             }

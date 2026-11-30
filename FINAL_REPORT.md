@@ -76,3 +76,22 @@ Branch: `arena/f51061c8-cardboardplusplus` (PR #16) · Base: `0c6fccd` · 9 comm
 - **Driver C++ (tests/protocol only):** `driver_settings_test.cpp` (+63), `control_protocol_test.cpp` (+4), `ControlServer`/`HmdDriver`/`EncoderSetup` (ack detail + casts).
 - **Tooling:** `scripts/mcp_harness.py` (+115: bs.* kwargs, --setup, --ui/--root, snap_dim/settings_edit sims), `mcp_client.py`, `shot.py`, `scenario_gestures.py`, `scenario_general.py`, `scenario_pending_rows.py`.
 - **Tests/docs:** `ui_slint_runtime_test.py` (+88: sections 9–11), `UI_REFINE_TODO.md` (task log), this report.
+
+## Addendum — T15 post-report feedback round
+
+Four review fixes shipped after this report (see `UI_REFINE_TODO.md` T15):
+
+1. **Resolution control modes** — the link toggle now switches between *linked*
+   (preset dropdown only; W×H follow the preset) and *unlinked* (free W × H +
+   Set). The aspect-chip row was removed as redundant.
+2. **IPD dead space** — the settings `for` around `headset.ipd_meters` was
+   missing the zero-spacing holder, so eight empty wrappers × 16px spacing =
+   128px of gap before Advanced Encoder; fixed (gap now 71px, matches sibling
+   sections).
+3. **Camera preview aspect** — the camera viewport box now sizes itself from
+   the camera frame's pixel dimensions (16:9 fallback before the first frame),
+   mirroring the headset preview's stream-sized treatment.
+4. **Hand page layout** — L-shape dropped for three stacked rows: status ~1/5
+   (endpoints + telemetry + no-hands note), preview ~3/5 (frame aspect-fit to
+   the camera stream), settings ~1/5 (one organized bar: enable/overlay/Apply
+   + three confidence steppers). Empty-state copy updated EN/PT.

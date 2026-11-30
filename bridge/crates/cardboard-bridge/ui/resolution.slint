@@ -1,9 +1,10 @@
 // resolution.slint — §6 unified resolution control: one themed control for
 // any width/height pair that carries driver bounds (min/max/step in the
-// SettingsRowModel). Preset dropdown (custom button + PopupWindow), custom
-// W/H entry with grid snap + clamp + numeric validation (parsing goes
-// through BridgeState.snap-dim — Slint has no string→number conversion),
-// aspect-link toggle with ratio chips, and pending/effective state.
+// SettingsRowModel). Two mutually exclusive modes behind the aspect-link
+// toggle: LINKED = preset dropdown only (values follow the picked preset);
+// UNLINKED = free W/H entry with grid snap + clamp + numeric validation
+// (parsing goes through BridgeState.snap-dim — Slint has no string→number
+// conversion). Pending/effective state shows in both modes.
 //
 // Usage: pass the full settings-rows array plus the two row ids; the
 // nested `for`/`if` resolves the pair (Slint cannot index models by id).
@@ -17,55 +18,6 @@ export struct ResolutionPresetModel {
     label: string,
     w: int,
     h: int,
-}
-
-// Small aspect-ratio chip (linked mode only).
-component AspectChip inherits Rectangle {
-    in property <string> label;
-    callback clicked;
-
-    height: 22px;
-    min-width: 44px;
-    preferred-width: Math.max(44px, chip-txt.preferred-width + 14px);
-    border-radius: Theme.radius-sm;
-    background: chip-ta.has-hover ? Theme.control-hover : Theme.control-bg;
-    border-width: chip-fs.has-focus ? 2px : 1px;
-    border-color: chip-fs.has-focus ? Theme.focus-ring : Theme.border;
-    accessible-role: button;
-    accessible-label: root.label;
-
-    chip-fs := FocusScope {
-        width: 100%;
-        height: 100%;
-        key-pressed(event) => {
-            if event.text == " " || event.text == "\n" {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-        chip-ta := TouchArea {
-            width: 100%;
-            height: 100%;
-            mouse-cursor: MouseCursor.pointer;
-            clicked => {
-                chip-fs.focus();
-                root.clicked();
-            }
-        }
-    }
-
-    chip-txt := Text {
-        width: 100%;
-        height: 100%;
-        text: root.label;
-        color: Theme.text-primary;
-        font-size: 11px;
-        font-weight: 500;
-        font-family: Theme.font-mono;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
 }
 
 // Link/unlink toggle with an accent-tinted "linked" state.
@@ -157,8 +109,9 @@ component ResolutionControlInner inherits VerticalLayout {
         }
     }
 
-    // Preset dropdown + aspect link.
-    HorizontalLayout {
+    // LINKED mode: the preset dropdown only — width and height follow the
+    // picked preset (aspect chips removed: they duplicated the dropdown's job).
+    if root.linked : HorizontalLayout {
         spacing: 8px;
 
         preset-btn := Rectangle {
@@ -286,8 +239,9 @@ component ResolutionControlInner inherits VerticalLayout {
         }
     }
 
-    // Custom W × H entry with Set (Enter also commits the focused side).
-    HorizontalLayout {
+    // UNLINKED mode: free W × H entry with Set (Enter also commits the
+    // focused side). The link toggle on the right returns to preset mode.
+    if !root.linked : HorizontalLayout {
         spacing: 6px;
 
         ThemedField {
@@ -336,15 +290,12 @@ component ResolutionControlInner inherits VerticalLayout {
             enabled: root.editable;
             clicked => { root.commit(); }
         }
-    }
 
-    // Aspect chips: set height from the current width (grid-snapped).
-    if root.linked : HorizontalLayout {
-        spacing: 6px;
-        AspectChip { label: "16:9"; clicked => { root.apply-chip(9, 16); } }
-        AspectChip { label: "4:3"; clicked => { root.apply-chip(3, 4); } }
-        AspectChip { label: "21:9"; clicked => { root.apply-chip(9, 21); } }
-        AspectChip { label: "1:1"; clicked => { root.apply-chip(1, 1); } }
+        LinkToggle {
+            linked: root.linked;
+            enabled: root.editable;
+            clicked => { root.linked = !root.linked; }
+        }
     }
 
     if root.any-pending : Text {
@@ -485,31 +436,6 @@ component ResolutionControlInner inherits VerticalLayout {
         if root.draft-w != root.row-w.value {
             BridgeState.settings-edit(root.row-w.id, root.draft-w);
         }
-        if root.draft-h != root.row-h.value {
-            BridgeState.settings-edit(root.row-h.id, root.draft-h);
-        }
-    }
-
-    // Chip: height = width × num/den, both grid-snapped and committed.
-    function apply-chip(num: int, den: int) {
-        let w = BridgeState.snap-dim(root.draft-w, "1", "1",
-            root.row-w.min-value, root.row-w.max-value, root.row-w.step-value);
-        if w == "" {
-            root.error-text = I18n.err-number;
-            return;
-        }
-        root.draft-w = w;
-        if root.draft-w != root.row-w.value {
-            BridgeState.settings-edit(root.row-w.id, root.draft-w);
-        }
-        let h = BridgeState.snap-dim(root.draft-w, num + "", den + "",
-            root.row-h.min-value, root.row-h.max-value, root.row-h.step-value);
-        if h == "" {
-            root.error-text = I18n.err-number;
-            return;
-        }
-        root.error-text = "";
-        root.draft-h = h;
         if root.draft-h != root.row-h.value {
             BridgeState.settings-edit(root.row-h.id, root.draft-h);
         }
