@@ -25,8 +25,17 @@ UI = ROOT / "bridge" / "crates" / "cardboard-bridge" / "ui" / "app.slint"
 
 
 def main():
-    mod = slint.load_file(str(UI))
-    win = mod.MainWindow()
+    # --ui=<file> / --root=<Component> load a different window (e.g. the
+    # standalone setup wizard) instead of app.slint's MainWindow.
+    ui_path = UI
+    root_name = "MainWindow"
+    for arg in sys.argv[1:]:
+        if arg.startswith("--ui="):
+            ui_path = pathlib.Path(arg[len("--ui="):])
+        elif arg.startswith("--root="):
+            root_name = arg[len("--root="):]
+    mod = slint.load_file(str(ui_path))
+    win = getattr(mod, root_name)()
     # Apply startup kwargs passed as key=value:
     #   current_tab=1            → root property
     #   bs.active_width=1920     → BridgeState property (prefix "bs.")

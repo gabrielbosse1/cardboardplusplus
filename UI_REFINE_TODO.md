@@ -217,11 +217,27 @@ python3 scripts/mcp_client.py initialize                    # once
       1 `radius-lg` (surface only).
 
 ### T12 — §10 Visual consistency pass (all pages)
-- [ ] Walk screenshots of every tab (stream/hands/controls/general + wizard) in both
+- [x] Walk screenshots of every tab (stream/hands/controls/general + wizard) in both
       themes: spacing rhythm 4/8/12/16/24, radii 8/6/4, type hierarchy, no pill-in-
       pill / nested cards / gratuitous gradients, every state color paired with text,
       focus rings + accessible-* on custom controls.
-- [ ] Fix findings; re-run suite after each fix batch.
+      — 4 tabs × 2 themes verified (labels + brightness + 1180×760 dims per shot,
+      `t12b_*`), wizard via new `--ui/--root` harness args (`t12_wizard_win.png`,
+      680×500): step tag, EN/PT, progress bar, 18px title. Radii: only
+      circle-geometry (dots/knobs/4px bars) off-scale; no nested radius-lg; no
+      gradients; no ALL-CAPS; no Unicode symbols (≥/… in gesture summaries remain
+      the spec exception); every state color carries text (Offline, Not installed,
+      Driver offline, Unbound); focus rings present on all interactive custom
+      controls (ActionButton/SegmentOption/Disclosure/IconButton/Switch/steppers).
+- [x] Fix findings; re-run suite after each fix batch.
+      — Batch 1 type hierarchy (10 sites): SectionHeader 14→13/600, TelemetryCell
+      14→13/700 mono, restart-modal title 16/600→18/700, wizard step title
+      20→18/700, preview/cam/editor headings 14→13/600, wizard brand 14→15 to
+      match app bar (15/700 wordmark = brand exception, only off-scale size left).
+      Batch 2 Controls toolbar: mode desc was squeezed to ~115px (5-line wrap) and
+      Mirror label to 6 lines — desc moved to its own full-width caption row
+      (926px), Mirror VL min-width 150 (`t12b_controls_black.png` pre-fix →
+      programmatic post-fix proof). Suite 18/18 + COMPILE OK after each batch.
 
 ### T13 — §12 Multi-size + flow testing
 - [ ] Harness screenshots: 1180×760, ~1044×700, ~900×600 (stacked), wide ~1600 —
