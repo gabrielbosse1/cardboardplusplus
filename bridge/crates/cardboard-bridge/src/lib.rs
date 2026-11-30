@@ -3,6 +3,7 @@
 pub mod app;
 pub mod net;
 pub mod core;
+pub mod gestures;
 pub mod hand_overlay;
 pub mod hand_slots;
 pub mod ovr_bones;

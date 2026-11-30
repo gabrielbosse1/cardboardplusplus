@@ -569,6 +569,7 @@ impl AppCore {
         let state: SharedState = Arc::new(Mutex::new(AppState::default()));
         {
             let mut s = state.lock().expect("state lock");
+            s.gestures = crate::gestures::GestureStore::load();
             s.push_log(format!("bridge v{APP_VERSION}"));
             s.push_log(format!(
                 "driver discovery: sending BRIDGE_HELLO on udp {DRIVER_DISCOVERY_PORT} (waits for BRIDGE_ACK protocol support)"
@@ -934,6 +935,70 @@ impl AppCore {
         } else {
             "sidecar not running — model applies on next bridge start".into()
         });
+    }
+    // ---- Controls-tab gesture store (T9) --------------------------------
+    // Bridge-side persistence only — no driver gesture protocol exists.
+
+    /// Row summary for the bindings list (`"unbound"` sentinel included).
+    pub fn gesture_summary(&self, hand: i32, target: i32) -> String {
+        self.state
+            .lock()
+            .map(|s| s.gestures.summary(hand, target))
+            .unwrap_or_else(|_| "unbound".into())
+    }
+
+    /// Whether a row has any live clause (main or alternate).
+    pub fn gesture_bound(&self, hand: i32, target: i32) -> bool {
+        self.state.lock().map(|s| s.gestures.is_bound(hand, target)).unwrap_or(false)
+    }
+
+    /// Reads one binding as (kinds, threshes) arrays for the `sel-*` props.
+    pub fn gesture_binding(&self, hand: i32, target: i32) -> ([i32; 5], [i32; 5]) {
+        self.state
+            .lock()
+            .map(|s| s.gestures.binding_kinds(hand, target))
+            .unwrap_or(([-1; 5], [70; 5]))
+    }
+
+    /// Writes the edited binding (called by `set-gesture-target`).
+    pub fn gesture_set(&self, hand: i32, target: i32, kinds: [i32; 5], threshes: [i32; 5]) {
+        if let Ok(mut s) = self.state.lock() {
+            s.gestures.set_binding(hand, target, kinds, threshes);
+        }
+    }
+
+    /// Mirror toggle: record the flag and copy left → right when enabled.
+    pub fn gesture_set_mirror(&self, on: bool) {
+        if let Ok(mut s) = self.state.lock() {
+            s.gestures.set_mirror(on);
+        }
+    }
+
+    /// Reset gesture bindings to defaults (mode + mirror untouched).
+    pub fn gesture_reset(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.gestures.reset_defaults();
+        }
+    }
+
+    /// Apply: fold the UI's input-mode/mirror into the store and persist
+    /// `<user_data>/gesture_bindings.json`.
+    pub fn gesture_persist(&self, input_mode: i32, mirror: bool) -> Result<(), String> {
+        {
+            let mut s = self.state.lock().map_err(|e| e.to_string())?;
+            s.gestures.input_mode = input_mode.clamp(0, 2);
+            s.gestures.mirror = mirror;
+            s.gestures.save().map_err(|e| e.to_string())?
+        }
+        Ok(())
+    }
+
+    /// Startup seed: (input_mode, mirror) for the Controls UI.
+    pub fn gesture_seed(&self) -> (i32, bool) {
+        self.state
+            .lock()
+            .map(|s| (s.gestures.input_mode, s.gestures.mirror))
+            .unwrap_or((1, true))
     }
     /// Refreshes whether the compiled driver DLL exists at the expected path.
     /// Polled by the wizard watcher and hub slow loop for the install pill.
