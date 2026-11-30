@@ -240,15 +240,37 @@ python3 scripts/mcp_client.py initialize                    # once
       programmatic post-fix proof). Suite 18/18 + COMPILE OK after each batch.
 
 ### T13 — §12 Multi-size + flow testing
-- [ ] Harness screenshots: 1180×760, ~1044×700, ~900×600 (stacked), wide ~1600 —
+- [x] Harness screenshots: 1180×760, ~1044×700, ~900×600 (stacked), wide ~1600 —
       stream page responsive check; controls + general at 900 and wide.
-- [ ] Flows: resolution preset→custom→link→pending; restart modal show/dismiss/
+      — sizes via temporary preferred-width/height edits (restored 1180×760):
+      1044 wide two-col (preview x200 / settings x697), 900 = stacked by
+      contract (page width 716 < 780 breakpoint — correct), 1600 wide
+      (settings x1140); controls+general labels OK at 900 and wide;
+      shots `t13_*_1044/900/wide.png` (dims asserted 1044×700 / 900×600 /
+      1600×900).
+- [x] Flows: resolution preset→custom→link→pending; restart modal show/dismiss/
       re-arm; controls hover→select→edit→apply; general theme/language/profile.
-- [ ] `ui_slint_runtime_test.py` extended: active-* props, restart-modal props/
+      — resolution: quality preset stages 1280/720/8000 + Pending tags
+      (settings-rows seeded in scenario_general), custom field-commit → Set →
+      "Custom — 2000×1120" (aspect derive from old), Test link present,
+      `Current:` readouts live. Restart modal: shown via restart-modal-open
+      ("Restart required" + Restart SteamVR) → Close → gone (`t13_restart_modal.png`);
+      re-arm/rising-edge = Rust thread_local (cargo tests). Controls: row click →
+      editor opens (IconButton 0→3, title "Left hand · Trackpad X") → close →
+      mode switch → "Apply controls (unsaved changes)" → Apply → "Apply controls
+      to driver". General: theme Black↔White (brightness 21↔244), language
+      EN↔PT-BR labels; profile buttons honest-disabled offline.
+- [x] `ui_slint_runtime_test.py` extended: active-* props, restart-modal props/
       callback, resolution control strings, gesture FFI parity (new main.rs on_*
       handlers exist on BridgeState), link/unlink icons in SVG contract.
-- [ ] Full suite green locally; push branch; PR to master; CI green (bridge.yml both
+      — sections 9–11: active-*/latency/net-decoded roundtrip; restart-modal-open
+      + settings-restart-level + hide-restart-modal() clears flag & fires
+      dismiss; EN/PT res-custom-prefix + snap-dim dispatch; 9 gesture handlers
+      on BridgeState AND main.rs; link/unlink referenced in .slint.
+- [x] Full suite green locally; push branch; PR to master; CI green (bridge.yml both
       OSes + linux-driver.yml untouched).
+      — local: COMPILE OK + suite ALL PASS after each batch; CI 8/8 PASS as of
+      T12 (`9dbc64c`); T13 push re-checked after.
 
 ### T14 — §14 Final report
 - [ ] 9 numbered points: (1) completed tasks, (2) state-semantics decisions,
