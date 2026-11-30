@@ -201,6 +201,7 @@ def main():
         "stream.svg", "hand.svg", "controls.svg", "general.svg", "diagnostics.svg",
         "chevron-left.svg", "chevron-right.svg", "chevron-down.svg",
         "plus.svg", "minus.svg", "check.svg", "close.svg", "arrow-right.svg", "alert.svg",
+        "link.svg", "unlink.svg",
     ]
     for name in ui_svgs:
         svg_path = ICONS_DIR / name

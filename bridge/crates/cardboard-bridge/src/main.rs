@@ -199,6 +199,33 @@ fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
 /// stream settings apply, link test, hand-tracking toggles, model retune, and
 /// persisted theme/language preferences. One closure per callback.
 fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &WizardHandle) {
+    // §5 restart-required modal: record the dismissal (Slint already hid it)
+    // so the current pending episode stays quiet, and wire SteamVR launch for
+    // the main window (previously only the wizard had it — the preview
+    // "Launch SteamVR" button was dead).
+    {
+        let ui_weak = ui.as_weak();
+        ui.global::<BridgeState>().on_dismiss_restart_modal(move || {
+            RESTART_MODAL.with(|m| m.borrow_mut().dismiss());
+            if let Some(u) = ui_weak.upgrade() {
+                u.global::<BridgeState>().set_restart_modal_open(false);
+            }
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>().on_open_steamvr(move || {
+            core.start_steamvr();
+        });
+    }
+    // §6: typed resolution values — Slint cannot parse strings, so the UI
+    // routes every parse/snap/clamp through this pure callback.
+    ui.global::<BridgeState>().on_snap_dim(|text, num, den, min, max, step| {
+        match core::snap_dim(text.as_str(), num.as_str(), den.as_str(), min, max, step) {
+            Some(v) => slint::SharedString::from(v.to_string()),
+            None => slint::SharedString::default(),
+        }
+    });
     {
         let ui_weak = ui.as_weak();
         let wiz_handle = reopen.clone();
@@ -458,6 +485,21 @@ fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>, last_test_res
     // dragging snap to the applied value. They are seeded once at startup instead.
     global.set_net_decoded_fps(snap.net_decoded_fps);
     global.set_net_stalls(snap.net_stalls as i32);
+    // §4 dashboard: runtime stream stats (effective rows → last UDP push → 0
+    // offline). Guarded so the 50 ms poll only dirties the property on change.
+    let (active_w, active_h, active_fps, active_kbps) = core::active_stream_stats(&snap);
+    if global.get_active_width() != active_w {
+        global.set_active_width(active_w);
+    }
+    if global.get_active_height() != active_h {
+        global.set_active_height(active_h);
+    }
+    if global.get_active_fps() != active_fps {
+        global.set_active_fps(active_fps);
+    }
+    if global.get_active_bitrate_kbps() != active_kbps {
+        global.set_active_bitrate_kbps(active_kbps);
+    }
     global.set_gyro_x(format!("{:.2}", snap.latest_gyro_x).into());
     global.set_gyro_y(format!("{:.2}", snap.latest_gyro_y).into());
     global.set_gyro_z(format!("{:.2}", snap.latest_gyro_z).into());
@@ -556,6 +598,9 @@ fn push_settings_snapshot(core: &AppCore, state: &BridgeState) {
                 step: r.step_text.clone().into(),
                 options_note: r.options_note.clone().into(),
                 options: slint::ModelRc::new(slint::VecModel::from(options)),
+                min_value: r.min_value,
+                max_value: r.max_value,
+                step_value: r.step_value,
             }
         })
         .collect();
@@ -563,7 +608,22 @@ fn push_settings_snapshot(core: &AppCore, state: &BridgeState) {
         SETTINGS_FINGERPRINT.with(|f| *f.borrow_mut() = fingerprint.clone());
         state.set_settings_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
     }
+
+    // §5: open the restart-required modal once per pending SteamVR-restart
+    // episode (edge detection lives in RestartModal; see core.rs).
+    let needs_steamvr_restart = snap.settings_restart_level == "steamvr"
+        && snap
+            .settings_rows
+            .iter()
+            .any(|r| r.pending && r.apply_mode == "steamvr_restart");
+    let show_modal = RESTART_MODAL.with(|m| m.borrow_mut().update(needs_steamvr_restart));
+    if state.get_restart_modal_open() != show_modal {
+        state.set_restart_modal_open(show_modal);
+    }
 }
 thread_local! {
     static SETTINGS_FINGERPRINT: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    /// §5: one restart-required modal per pending episode (see core::RestartModal).
+    static RESTART_MODAL: std::cell::RefCell<core::RestartModal> =
+        std::cell::RefCell::new(core::RestartModal::default());
 }

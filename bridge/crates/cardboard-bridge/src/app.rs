@@ -60,6 +60,9 @@ pub struct SettingsRow {
     pub requested: serde_json::Value,
     pub effective: serde_json::Value,
     pub pending: bool,
+    /// Highest request id applied to this row; older broadcasts are discarded
+    /// so a delayed event cannot resurrect a stale pending state.
+    pub last_req: u64,
 }
 
 /// The whole settings-plane view of the driver.

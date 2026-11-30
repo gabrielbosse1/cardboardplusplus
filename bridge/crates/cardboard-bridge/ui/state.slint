@@ -29,6 +29,11 @@ export struct SettingsRowModel {
     step: string,
     options-note: string,
     options: [SettingsOptionModel],
+    // Numeric driver bounds (schema truth) — Slint cannot parse the string
+    // forms above; ResolutionControl snaps/clamps with these (§6).
+    min-value: float,
+    max-value: float,
+    step-value: float,
 }
 
 export global BridgeState {
@@ -99,6 +104,13 @@ export global BridgeState {
     in-out property <int> video-height: 1620;
     in-out property <int> fps: 60;
     in-out property <int> bitrate: 20;
+    // §4 dashboard: runtime stream stats pushed by the Rust poller
+    // (effective rows → last UDP push → 0 = driver offline, shown as "—").
+    // Never seeded from staged form values above.
+    in-out property <int> active-width: 0;
+    in-out property <int> active-height: 0;
+    in-out property <int> active-fps: 0;
+    in-out property <int> active-bitrate-kbps: 0;
     in-out property <int> encoder-index: 0;
     in-out property <float> net-decoded-fps: 0.0;
     in-out property <int> net-stalls: 0;
@@ -154,6 +166,12 @@ export global BridgeState {
     pure callback target-part(int) -> int;
     pure callback target-name(int) -> string;
 
+    // §6: text × (num/den) → grid-snapped, clamped decimal against driver
+    // bounds; "" for non-numeric input. Slint cannot parse strings, so this
+    // is the only parse path (wired in main.rs; harness provides a Python
+    // implementation for UI testing).
+    pure callback snap-dim(string, string, string, float, float, float) -> string;
+
     // Driver settings protocol v2 state & callbacks (TCP 42075).
     in-out property <string> settings-status: "connecting";
     in-out property <bool> settings-stale: false;
@@ -170,4 +188,15 @@ export global BridgeState {
     callback settings-preset(string);
     callback settings-export-profile();
     callback settings-import-profile();
+
+    // §5 SteamVR restart-required modal. Visibility is driven by Rust (one
+    // modal per pending episode); `hide-restart-modal` is the Slint-side
+    // dismissal path — it only flips the flag and reports to Rust, never
+    // touches pending settings.
+    in-out property <bool> restart-modal-open: false;
+    callback dismiss-restart-modal();
+    public function hide-restart-modal() {
+        restart-modal-open = false;
+        dismiss-restart-modal();
+    }
 }

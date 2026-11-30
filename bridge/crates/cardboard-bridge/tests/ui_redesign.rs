@@ -85,7 +85,7 @@ fn driver_settings_tab_removed_and_all_18_schema_settings_relocated() {
                 let rest = &trimmed[pos + 1..];
                 if let Some(end) = rest.find('"') {
                     let id = &rest[..end];
-                    if !id.contains(' ') && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+                    if !id.contains(' ') && !id.ends_with('.') && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
                         schema_ids.insert(id.to_string());
                     }
                 }
@@ -145,4 +145,28 @@ fn centralized_tokens_localization_and_accessibility_annotations_present() {
     assert!(widgets.contains("accessible-role:"));
     assert!(widgets.contains("accessible-label:"));
     assert!(widgets.contains("FocusScope"));
+}
+
+#[test]
+fn stream_restart_warning_is_absent_but_steamvr_restart_warning_remains() {
+    let root = repo_root();
+    let ui_dir = root.join("bridge/crates/cardboard-bridge/ui");
+    let all = read_all_slint(&ui_dir);
+    let service = fs::read_to_string(
+        root.join("bridge/crates/cardboard-bridge/src/net/settings_service.rs"),
+    )
+    .expect("read settings_service.rs");
+
+    // Stream settings are applied by the driver's own encoder rebuild; there
+    // is no user action to perform and no UI control to perform it with.
+    assert!(!all.contains("banner-restart-stream"), "stale stream banner still wired");
+    assert!(!all.contains("restart-stream-tag"), "stale stream tag still wired");
+    assert!(!all.contains("Restart the stream to apply pending changes."));
+    assert!(!all.contains("Reinicie a transmissão para aplicar as alterações pendentes."));
+    assert!(!service.contains("needs stream restart"), "stale stream note still generated");
+
+    // SteamVR restart really is a user action and must stay visible.
+    assert!(all.contains("banner-restart-steamvr"));
+    assert!(all.contains("Restart SteamVR to apply pending changes."));
+    assert!(service.contains("needs steamvr restart"));
 }

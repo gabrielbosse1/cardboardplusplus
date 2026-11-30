@@ -457,6 +457,8 @@ int main() {
         Check(cdoc.Find("type") && cdoc.Find("type")->text == "changed" &&
                   cdoc.Find("id") && cdoc.Find("id")->text == "stream.width",
               "second client receives the changed broadcast");
+        Check(cdoc.Find("req") && cdoc.Find("req")->integer == 21,
+              "changed broadcast echoes the request id so stale events can be dropped");
         // rejects
         struct RejectCase {
             const char* req;
@@ -495,6 +497,8 @@ int main() {
                       doc.Find("pending")->boolean == true &&
                       doc.Find("effective")->integer == 2560,
                   "failed apply answers ack with pending=true and old effective");
+            Check(doc.Find("detail") != nullptr && !doc.Find("detail")->text.empty(),
+                  "failed apply carries the reason so clients can report it");
         }
         applyOk = true;
         a.RpcReply("{\"type\":\"set\",\"id\":\"stream.width\",\"value\":2560}");
