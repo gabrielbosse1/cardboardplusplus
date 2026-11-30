@@ -15,6 +15,14 @@ Verifies:
    `apply-settings`, `hand-toggled`, `apply-hand-model`, `apply-controls`).
 7. Unified 24x24, 1.75px-stroke monochrome SVG icon system & untouched `logo.png` / `app.ico` SHA-256.
 8. File-size modularity (`no-giant-files`: every `.slint` file < 1,000 lines).
+9. Active stream stats + telemetry FFI surface (`active-*`, `latency-ms`,
+   `net-decoded-fps`) — Rust owns effective→applied→0; Slint must expose the
+   in-out props main.rs writes.
+10. Restart-modal Slint surface (`restart-modal-open`, `settings-restart-level`,
+    `dismiss-restart-modal`, `hide-restart-modal`) — rising edge is Rust.
+11. Resolution custom-string contract (`Custom — W×H` / `Personalizado —`),
+    `snap-dim` wiring, explicit gesture-editing FFI parity (9 main.rs handlers),
+    and link/unlink icons referenced by the UI.
 """
 
 import hashlib
@@ -212,6 +220,82 @@ def main():
         check('stroke-width="1.75"' in raw, f"{name} missing unified 1.75px stroke-width")
         check('stroke="#FFFFFF"' in raw, f"{name} missing monochrome #FFFFFF stroke")
 
+    # 9. Active stream stats + telemetry FFI surface (T2 contract: the
+    #    effective -> applied -> 0 derivation lives in Rust core tests; here we
+    #    verify main.rs's write targets exist and round-trip).
+    for prop in (
+        "active_width", "active_height", "active_fps", "active_bitrate_kbps",
+        "latency_ms", "net_decoded_fps",
+    ):
+        check(prop in bs_attrs, f"BridgeState missing telemetry property `{prop}`")
+    bs.active_width = 1920
+    bs.active_height = 1080
+    bs.active_fps = 60
+    bs.active_bitrate_kbps = 20000
+    check(
+        (bs.active_width, bs.active_height, bs.active_fps, bs.active_bitrate_kbps)
+        == (1920, 1080, 60, 20000),
+        "active-* property roundtrip failed",
+    )
+    bs.active_width = 0
+    bs.active_height = 0
+    bs.active_fps = 0
+    bs.active_bitrate_kbps = 0
+    bs.latency_ms = 0
+    bs.net_decoded_fps = 0
+
+    # 10. Restart-modal Slint surface (T4). The rising edge
+    #     (restart-level == steamvr && any pending && steamvr_restart) is Rust
+    #     `thread_local` logic covered by cargo tests; Slint owns the flag,
+    #     the level prop, and the dismiss path.
+    check("restart_modal_open" in bs_attrs, "BridgeState missing restart-modal-open")
+    check("settings_restart_level" in bs_attrs, "BridgeState missing settings-restart-level")
+    check("dismiss_restart_modal" in bs_attrs, "BridgeState missing dismiss-restart-modal")
+    check(hasattr(bs, "hide_restart_modal"), "BridgeState missing hide-restart-modal function")
+    dismissed = []
+    bs.dismiss_restart_modal = lambda: dismissed.append(True)
+    bs.restart_modal_open = True
+    bs.settings_restart_level = "steamvr"
+    bs.hide_restart_modal()
+    check(bs.restart_modal_open is False, "hide-restart-modal must clear restart-modal-open")
+    check(dismissed == [True], "hide-restart-modal must fire dismiss-restart-modal")
+    bs.settings_restart_level = ""
+
+    # 11a. Resolution custom-string contract (EN + PT-BR) and composition.
+    bs.language = "en"
+    check(win.I18n.res_custom_prefix.startswith("Custom — "), "EN res-custom-prefix changed")
+    bs.language = "pt-BR"
+    check(
+        win.I18n.res_custom_prefix.startswith("Personalizado — "),
+        "PT-BR res-custom-prefix changed",
+    )
+    bs.language = "en"
+    res_src = (UI_DIR / "resolution.slint").read_text(encoding="utf-8")
+    check("res-custom-prefix" in res_src, "resolution.slint no longer uses res-custom-prefix")
+    check("×" in res_src, "resolution.slint lost the W×H multiplication composition")
+    snapped = []
+    bs.snap_dim = lambda text, num, den, mn, mx, step: snapped.append(text) or text
+    check(bs.snap_dim("1920", "2", "1", "320", "4096", "16") == "1920", "snap-dim dispatch failed")
+    check(snapped == ["1920"], f"snap-dim argument passthrough broken: {snapped}")
+
+    # 11b. Gesture-editing FFI parity (T9: nine main.rs handlers must exist on
+    #      BridgeState; input-event ingestion is intentionally absent — no
+    #      driver gesture protocol, Apply persists bridge-side).
+    for cb in (
+        "row_summary", "row_bound", "target_part", "target_name",
+        "select_gesture_target", "set_gesture_target",
+        "mirror_gestures", "reset_gestures", "apply_controls",
+    ):
+        check(cb in bs_attrs, f"BridgeState missing gesture callback `{cb}`")
+        check(
+            re.search(rf"\.on_{cb}\s*\(", rs_src) is not None,
+            f"main.rs missing on_{cb} handler",
+        )
+
+    # 11c. Link/unlink icons exist (section 8) AND are wired into the UI.
+    check("icons/link.svg" in combined_slint, "link.svg not referenced by any .slint file")
+    check("icons/unlink.svg" in combined_slint, "unlink.svg not referenced by any .slint file")
+
     if failures:
         for f in failures:
             print("FAIL:", f, file=sys.stderr)
@@ -220,7 +304,8 @@ def main():
     print(
         f"ALL RUNTIME & REGRESSION CHECKS PASSED! "
         f"({len(slint_files)} Slint modules, {len(schema_ids)}/18 driver settings relocated, "
-        f"{len(ui_svgs)} unified SVGs, WCAG AA verified in Black & White, EN & PT-BR verified)"
+        f"{len(ui_svgs)} unified SVGs, WCAG AA verified in Black & White, EN & PT-BR verified, "
+        f"active-*/restart-modal/gesture FFI + resolution strings verified)"
     )
 
 
