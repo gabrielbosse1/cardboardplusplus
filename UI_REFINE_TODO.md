@@ -156,25 +156,32 @@ python3 scripts/mcp_client.py initialize                    # once
       `h264_nvenc`, Phone IP). `arrow-right.svg` kept — still used by hand_page.
 
 ### T9 — §8 Controls backend: wire gesture callbacks + persistence (Rust)
-- [ ] New `src/gestures.rs`: `GestureStore` — 2 hands × 12 targets × (4 AND conds +
+- [x] New `src/gestures.rs`: `GestureStore` — 2 hands × 12 targets × (4 AND conds +
       1 alt), kinds −1..4 (off/pinch/index/middle/ring/pinky), sensible defaults
       (trigger=pinch, grip=4-finger, A=index, B=middle, grip-force/trigger-val mirror
       grip/trigger, rest unbound), `summary()` → "Pinch" / "Index ≥ 70% + …" /
       "unbound" (UI maps sentinel to i18n), `target_part()` per `TARGET_PART`
       (0→1,1→2,2→3,3→4,4→5,5→6,6→5,7→5,8→6,9→6,10→2,11→1), `target_name()`,
       JSON load/save `<user_data>/gesture_bindings.json` (mirror + input_mode +
-      bindings), unit tests.
-- [ ] `AppState` (core.rs): add `gestures: GestureStore`, load on startup.
-- [ ] `main.rs` wire_callbacks: `row-summary`, `row-bound`, `target-part`,
+      bindings), unit tests. — 7 tests green in CI (bridge/test/test-linux all pass).
+- [x] `AppState` (app.rs): add `gestures: GestureStore`, load on startup
+      (`AppCore::new` → `GestureStore::load()`).
+- [x] `main.rs` wire_callbacks: `row-summary`, `row-bound`, `target-part`,
       `target-name`, `select-gesture-target` (fill sel-* + editor-open=true),
       `set-gesture-target` (write sel-hand/sel-target's binding, gen++, applied=false),
       `mirror-gestures` (flag + copy left→right), `reset-gestures` (defaults),
       `apply-controls` (read input-mode/mirror from UI, persist JSON, applied=true).
-- [ ] Seed UI `input-mode` / `gesture-mirror` from store at startup.
-- [ ] NOTE: no driver gesture protocol exists — out of scope; Apply = bridge-side
+- [x] Seed UI `input-mode` / `gesture-mirror` from store at startup
+      (`seed_staged_ui`, controls-applied=true).
+- [x] NOTE: no driver gesture protocol exists — out of scope; Apply = bridge-side
       persistence (report honestly).
-- [ ] Test: cargo unit tests run in CI; FFI parity test; harness — select row opens
-      editor, edit conditions updates summary, reset/apply/mirror behavior.
+- [x] Test: cargo unit tests run in CI (all 8 jobs green on `e4e295a`);
+      FFI parity test `gesture_callbacks_are_declared_and_wired` in ui_redesign.rs;
+      harness (`--setup=scripts/scenario_gestures.py`): click Grip row → GestureEditor
+      opens with stored conds, click Pinch → push → summary "Index ≥ 70% + …" →
+      "Pinch + …" + dirty, mirror OFF→ON copies left→right (right Grip → "Pinch + …"),
+      Reset → defaults + dirty, Apply → clean label; screenshots `t9_editor.png`,
+      `t9_mirror.png`, `t9_final.png`.
 
 ### T10 — §8 Controls layout + hover highlight restoration (controls_page.slint)
 - [ ] Hover: replace `moved`-based hovered-hand/hovered-part with unique `hover-token`
