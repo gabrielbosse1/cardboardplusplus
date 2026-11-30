@@ -203,14 +203,18 @@ python3 scripts/mcp_client.py initialize                    # once
       (18/18) + COMPILE OK.
 
 ### T11 — §9 General Settings redesign (general_page.slint)
-- [ ] Page header using existing (unused) `I18n.general-title` + about line.
-- [ ] Single surface with internal sections (Appearance & Language / Setup /
+- [x] Page header using existing (unused) `I18n.general-title` + about line.
+- [x] Single surface with internal sections (Appearance & Language / Setup /
       Driver Profile / Diagnostics) separated by Dividers + SectionHeaders — no
       per-section card borders (anti nested-card/excessive-border slop).
-- [ ] Preserve every setting/control/action (theme, language, path, launch, VR,
+- [x] Preserve every setting/control/action (theme, language, path, launch, VR,
       reinstall, log level, profile export/import/reset, diagnostics disclosure).
-- [ ] Test: harness — every control present & clickable (find_elements_by_id),
-      theme/language switch live, screenshots both themes.
+- [x] Test: harness — all 6 action buttons + 4 segments present & clickable,
+      theme (Black/White) and language (EN/PT-BR) switch live with label proof,
+      diagnostics disclosure opens (log level row + phone address + IMU mono
+      box + event log verified, `t11_tall.png`), screenshots both themes
+      (`t11_white.png` / `t11_pt.png`); suite 18/18 + COMPILE OK;
+      1 `radius-lg` (surface only).
 
 ### T12 — §10 Visual consistency pass (all pages)
 - [ ] Walk screenshots of every tab (stream/hands/controls/general + wizard) in both

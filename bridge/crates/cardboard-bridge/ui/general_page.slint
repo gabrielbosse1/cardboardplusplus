@@ -55,7 +55,8 @@ export component GeneralPage inherits ScrollView {
                     tone: BridgeState.settings-last-ok ? "ok" : "err";
                 }
 
-                // 1. Appearance & Language
+                // One surface for the whole page: header + four sections
+                // separated by dividers and section headers (no nested cards).
                 Rectangle {
                     border-radius: Theme.radius-lg;
                     background: Theme.surface;
@@ -66,6 +67,23 @@ export component GeneralPage inherits ScrollView {
                         padding: 18px;
                         spacing: 14px;
 
+                        // Page header
+                        Text {
+                            text: I18n.general-title;
+                            color: Theme.text-primary;
+                            font-size: 18px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: I18n.about-line;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+
+                        Divider {}
+
+                        // 1. Appearance & Language
                         SectionHeader { title: I18n.section-appearance; }
 
                         // Theme selector: Black / White (instant + persisted)
@@ -147,20 +165,10 @@ export component GeneralPage inherits ScrollView {
                                 }
                             }
                         }
-                    }
-                }
 
-                // 2. Setup & Installation
-                Rectangle {
-                    border-radius: Theme.radius-lg;
-                    background: Theme.surface;
-                    border-width: 1px;
-                    border-color: Theme.border;
+                        Divider {}
 
-                    VerticalLayout {
-                        padding: 18px;
-                        spacing: 14px;
-
+                        // 2. Setup & Installation
                         SectionHeader { title: I18n.section-setup; }
 
                         if BridgeState.steamvr-running : InlineBanner {
@@ -293,20 +301,10 @@ export component GeneralPage inherits ScrollView {
                                 }
                             }
                         }
-                    }
-                }
 
-                // 3. Driver Profile (relocated from Driver Settings)
-                Rectangle {
-                    border-radius: Theme.radius-lg;
-                    background: Theme.surface;
-                    border-width: 1px;
-                    border-color: Theme.border;
+                        Divider {}
 
-                    VerticalLayout {
-                        padding: 18px;
-                        spacing: 12px;
-
+                        // 3. Driver Profile (relocated from Driver Settings)
                         SectionHeader {
                             title: I18n.section-profile;
                             subtitle: I18n.profile-desc;
@@ -335,20 +333,10 @@ export component GeneralPage inherits ScrollView {
                                 clicked => { BridgeState.settings-reset(); }
                             }
                         }
-                    }
-                }
 
-                // 4. Progressive Disclosure: Diagnostics & Logs (relocated `debug.log_level` + IMU + log)
-                Rectangle {
-                    border-radius: Theme.radius-lg;
-                    background: Theme.surface;
-                    border-width: 1px;
-                    border-color: Theme.border;
+                        Divider {}
 
-                    VerticalLayout {
-                        padding: 14px;
-                        spacing: 12px;
-
+                        // 4. Progressive Disclosure: Diagnostics & Logs (relocated `debug.log_level` + IMU + log)
                         DisclosureHeader {
                             title: I18n.section-diagnostics;
                             summary: BridgeState.phone-connected ? BridgeState.phone-ip : "";
@@ -469,14 +457,6 @@ export component GeneralPage inherits ScrollView {
                             }
                         }
                     }
-                }
-
-                // Subtle footer
-                Text {
-                    text: I18n.about-line;
-                    color: Theme.text-muted;
-                    font-size: 11px;
-                    horizontal-alignment: center;
                 }
             }
         }
