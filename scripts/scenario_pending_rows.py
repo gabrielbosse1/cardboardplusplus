@@ -54,7 +54,7 @@ bs.settings_rows = slint.ListModel([
         effective="1080", pending=True, apply_mode="steamvr_restart",
         min="240", max="4096", step="2",
         description="Stereo render height per eye; requires SteamVR restart."),
-    row(id="headset.ipd", label="Interpupillary distance (IPD)", kind="float",
+    row(id="headset.ipd_meters", label="Interpupillary distance (IPD)", kind="float",
         value="0.064", effective="0.064", min="0.050", max="0.080", step="0.001",
         description="In meters (e.g. 0.063 = 63 mm)."),
 ])
