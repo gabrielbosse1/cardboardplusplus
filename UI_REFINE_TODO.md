@@ -273,10 +273,12 @@ python3 scripts/mcp_client.py initialize                    # once
       T12 (`9dbc64c`); T13 push re-checked after.
 
 ### T14 — §14 Final report
-- [ ] 9 numbered points: (1) completed tasks, (2) state-semantics decisions,
+- [x] 9 numbered points: (1) completed tasks, (2) state-semantics decisions,
       (3) responsive behavior, (4) resolution control behavior + driver limits used,
       (5) restart modal behavior, (6) Controls backend truth + limitations,
       (7) test results (local + CI), (8) known limitations, (9) files changed.
+      — written to `FINAL_REPORT.md` (repo root); evidence `t*.png` shots
+      deleted from the workspace before this final commit.
 
 ## Hard rules (from spec)
 - Refine only — no design-system/identity change; keep palette, tokens, voice.
