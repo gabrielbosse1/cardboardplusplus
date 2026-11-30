@@ -389,6 +389,10 @@ component ResolutionControlInner inherits VerticalLayout {
     // Commit one side; when linked, derive the other from the current
     // (committed) ratio and snap it to that side's grid — two settings-edit
     // calls through the existing pipeline.
+    //
+    // NOTE: a local assigned into a property is consumed there (the Slint →
+    // Rust generator moves it), so every later check reads the *property*
+    // instead of the local — assign-then-reuse trips E0382 in app.rs.
     function commit-w() {
         let w = BridgeState.snap-dim(root.draft-w, "1", "1",
             root.row-w.min-value, root.row-w.max-value, root.row-w.step-value);
@@ -402,16 +406,16 @@ component ResolutionControlInner inherits VerticalLayout {
         // row immediately, and deriving from the new pair would be a no-op.
         let old-w = root.row-w.value;
         let old-h = root.row-h.value;
-        if w != old-w {
-            BridgeState.settings-edit(root.row-w.id, w);
+        if root.draft-w != old-w {
+            BridgeState.settings-edit(root.row-w.id, root.draft-w);
         }
         if root.linked {
-            let h = BridgeState.snap-dim(w, old-h, old-w,
+            let h = BridgeState.snap-dim(root.draft-w, old-h, old-w,
                 root.row-h.min-value, root.row-h.max-value, root.row-h.step-value);
             if h != "" {
                 root.draft-h = h;
-                if h != root.row-h.value {
-                    BridgeState.settings-edit(root.row-h.id, h);
+                if root.draft-h != root.row-h.value {
+                    BridgeState.settings-edit(root.row-h.id, root.draft-h);
                 }
             }
         }
@@ -429,16 +433,16 @@ component ResolutionControlInner inherits VerticalLayout {
         // Capture the old pair BEFORE the edit (see commit-w).
         let old-w = root.row-w.value;
         let old-h = root.row-h.value;
-        if h != old-h {
-            BridgeState.settings-edit(root.row-h.id, h);
+        if root.draft-h != old-h {
+            BridgeState.settings-edit(root.row-h.id, root.draft-h);
         }
         if root.linked {
-            let w = BridgeState.snap-dim(h, old-w, old-h,
+            let w = BridgeState.snap-dim(root.draft-h, old-w, old-h,
                 root.row-w.min-value, root.row-w.max-value, root.row-w.step-value);
             if w != "" {
                 root.draft-w = w;
-                if w != root.row-w.value {
-                    BridgeState.settings-edit(root.row-w.id, w);
+                if root.draft-w != root.row-w.value {
+                    BridgeState.settings-edit(root.row-w.id, root.draft-w);
                 }
             }
         }
@@ -461,11 +465,11 @@ component ResolutionControlInner inherits VerticalLayout {
             root.error-text = "";
             root.draft-w = w;
             root.draft-h = h;
-            if w != root.row-w.value {
-                BridgeState.settings-edit(root.row-w.id, w);
+            if root.draft-w != root.row-w.value {
+                BridgeState.settings-edit(root.row-w.id, root.draft-w);
             }
-            if h != root.row-h.value {
-                BridgeState.settings-edit(root.row-h.id, h);
+            if root.draft-h != root.row-h.value {
+                BridgeState.settings-edit(root.row-h.id, root.draft-h);
             }
         } else if w-dirty {
             root.commit-w();
@@ -475,16 +479,14 @@ component ResolutionControlInner inherits VerticalLayout {
     }
 
     function apply-preset(p: ResolutionPresetModel) {
-        let w = p.w + "";
-        let h = p.h + "";
         root.error-text = "";
-        root.draft-w = w;
-        root.draft-h = h;
-        if w != root.row-w.value {
-            BridgeState.settings-edit(root.row-w.id, w);
+        root.draft-w = p.w + "";
+        root.draft-h = p.h + "";
+        if root.draft-w != root.row-w.value {
+            BridgeState.settings-edit(root.row-w.id, root.draft-w);
         }
-        if h != root.row-h.value {
-            BridgeState.settings-edit(root.row-h.id, h);
+        if root.draft-h != root.row-h.value {
+            BridgeState.settings-edit(root.row-h.id, root.draft-h);
         }
     }
 
@@ -497,10 +499,10 @@ component ResolutionControlInner inherits VerticalLayout {
             return;
         }
         root.draft-w = w;
-        if w != root.row-w.value {
-            BridgeState.settings-edit(root.row-w.id, w);
+        if root.draft-w != root.row-w.value {
+            BridgeState.settings-edit(root.row-w.id, root.draft-w);
         }
-        let h = BridgeState.snap-dim(w, num + "", den + "",
+        let h = BridgeState.snap-dim(root.draft-w, num + "", den + "",
             root.row-h.min-value, root.row-h.max-value, root.row-h.step-value);
         if h == "" {
             root.error-text = I18n.err-number;
@@ -508,8 +510,8 @@ component ResolutionControlInner inherits VerticalLayout {
         }
         root.error-text = "";
         root.draft-h = h;
-        if h != root.row-h.value {
-            BridgeState.settings-edit(root.row-h.id, h);
+        if root.draft-h != root.row-h.value {
+            BridgeState.settings-edit(root.row-h.id, root.draft-h);
         }
     }
 }

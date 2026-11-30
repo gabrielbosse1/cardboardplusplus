@@ -221,7 +221,15 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     // §6: typed resolution values — Slint cannot parse strings, so the UI
     // routes every parse/snap/clamp through this pure callback.
     ui.global::<BridgeState>().on_snap_dim(|text, num, den, min, max, step| {
-        match core::snap_dim(text.as_str(), num.as_str(), den.as_str(), min, max, step) {
+        // Slint floats are f32 in generated code; snap_dim works in f64.
+        match core::snap_dim(
+            text.as_str(),
+            num.as_str(),
+            den.as_str(),
+            min as f64,
+            max as f64,
+            step as f64,
+        ) {
             Some(v) => slint::SharedString::from(v.to_string()),
             None => slint::SharedString::default(),
         }
@@ -598,9 +606,10 @@ fn push_settings_snapshot(core: &AppCore, state: &BridgeState) {
                 step: r.step_text.clone().into(),
                 options_note: r.options_note.clone().into(),
                 options: slint::ModelRc::new(slint::VecModel::from(options)),
-                min_value: r.min_value,
-                max_value: r.max_value,
-                step_value: r.step_value,
+                // Slint struct floats are f32; the snapshot keeps f64.
+                min_value: r.min_value as f32,
+                max_value: r.max_value as f32,
+                step_value: r.step_value as f32,
             }
         })
         .collect();
