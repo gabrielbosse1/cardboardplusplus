@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Headless harness: instantiate the Cardboard++ MainWindow with the Slint
+testing backend and expose the embedded MCP server for UI inspection.
+
+Env:
+  SLINT_MCP_PORT   TCP port for the MCP HTTP endpoint (default 65441); setting it
+                   also selects the slint-dev binary (system-testing + headless)
+  SLINT_BACKEND    must be "headless"
+
+Run: SLINT_MCP_PORT=65441 SLINT_BACKEND=headless \
+     LD_LIBRARY_PATH=/tmp/slintstubs /tmp/slintenv/bin/python scripts/mcp_harness.py
+"""
+import math
+import os
+import pathlib
+import sys
+
+os.environ.setdefault("SLINT_BACKEND", "headless")
+os.environ.setdefault("SLINT_MCP_PORT", "65441")
+
+import slint  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+UI = ROOT / "bridge" / "crates" / "cardboard-bridge" / "ui" / "app.slint"
+
+
+def main():
+    mod = slint.load_file(str(UI))
+    win = mod.MainWindow()
+    # Apply startup kwargs passed as key=value:
+    #   current_tab=1            → root property
+    #   bs.active_width=1920     → BridgeState property (prefix "bs.")
+    #   bs.theme_name=black      → globals work the same way
+    #   --setup=file.py          → exec'd with `win`/`mod` in scope (scenarios)
+    setup_file = None
+    for arg in sys.argv[1:]:
+        if arg.startswith("--setup="):
+            setup_file = arg[len("--setup="):]
+            continue
+        if "=" not in arg:
+            continue
+        k, v = arg.split("=", 1)
+        if v in ("true", "false"):
+            v = v == "true"
+        elif v.lstrip("-").isdigit():
+            v = int(v)
+        if k.startswith("bs."):
+            setattr(win.BridgeState, k[3:], v)
+        else:
+            setattr(win, k, v)
+    if setup_file:
+        ns = {"win": win, "mod": mod, "slint": slint}
+        with open(setup_file, encoding="utf-8") as fh:
+            exec(compile(fh.read(), setup_file, "exec"), ns)
+
+    # §6: Slint cannot parse strings — the UI routes typed resolution values
+    # through the pure snap-dim callback. Mirror core::snap_dim here so the
+    # control works under the harness (no Rust in this process).
+    def _snap_dim(text, num, den, mn, mx, step):
+        def pd(s):
+            t = str(s).strip()
+            return float(t) if t and all(c in "0123456789" for c in t) else None
+
+        v, n, d = pd(text), pd(num), pd(den)
+        if v is None or n is None or d is None or d == 0:
+            return ""
+        raw = v * n / d
+        st = step if step > 0 else 1.0
+        # floor(x + 0.5) matches Rust's f64::round() for positive values.
+        snapped = mn + math.floor((raw - mn) / st + 0.5) * st
+        return str(int(min(max(snapped, mn), mx)))
+
+    try:
+        win.BridgeState.snap_dim = _snap_dim
+    except Exception as exc:  # pragma: no cover — surfaced in harness logs
+        print(f"snap_dim registration failed: {exc}", flush=True)
+
+    # Simulate the settings pipeline: update the row's requested value in
+    # place; pending = requested differs from effective (restart-flavored
+    # rows keep their apply-mode, so the UI shows its tag).
+    def _settings_edit(id_, value):
+        try:
+            rows = win.BridgeState.settings_rows
+            for i in range(len(rows)):
+                r = rows[i]
+                if r.id == id_:
+                    r.value = str(value)
+                    r.pending = r.value != r.effective
+                    rows[i] = r
+                    break
+        except Exception as exc:  # pragma: no cover — surfaced in harness logs
+            print(f"settings_edit simulation failed: {exc}", flush=True)
+
+    try:
+        win.BridgeState.settings_edit = _settings_edit
+    except Exception as exc:  # pragma: no cover — surfaced in harness logs
+        print(f"settings_edit registration failed: {exc}", flush=True)
+
+    win.show()
+    print(f"MCP harness up on http://127.0.0.1:{os.environ['SLINT_MCP_PORT']}/mcp",
+          flush=True)
+    slint.run_event_loop()
+
+
+if __name__ == "__main__":
+    main()

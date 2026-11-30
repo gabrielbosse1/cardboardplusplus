@@ -157,6 +157,69 @@ int main() {
               "failed apply keeps requested value pending, effective untouched");
     }
 
+    // --- a change that needs no runtime work is effective, not pending ---
+    {
+        DriverSettings s("");
+        // Mirrors the production hook: intake-only settings need no action,
+        // unhandled ids report failure so they stay pending.
+        s.SetApplyFn([](const std::string& id, const Json&, std::string& err) {
+            if (id == "stream.adaptive_bitrate") return true;
+            err = "no runtime apply for '" + id + "'";
+            return false;
+        });
+        SetOutcome intake = s.RequestChange("stream.adaptive_bitrate", Json::OfBool(true));
+        Check(intake.result == SetValueResult::Ok && !intake.pending &&
+                  !s.IsPending("stream.adaptive_bitrate") &&
+                  s.GetEffective("stream.adaptive_bitrate").boolean == true,
+              "no-op setting applies immediately instead of staying pending forever");
+        SetOutcome handled = s.RequestChange("stream.enabled", Json::OfBool(false));
+        Check(handled.pending && s.IsPending("stream.enabled"),
+              "a genuinely unhandled id still reports pending, not a silent success");
+    }
+
+    // --- one encoder rebuild makes the whole stream/encoder group effective ---
+    {
+        DriverSettings s("");
+        bool rebuilt = false;
+        s.SetApplyFn([&](const std::string& id, const Json&, std::string&) {
+            if (id.rfind("stream.", 0) != 0 && id.rfind("encoder.", 0) != 0) return false;
+            rebuilt = true;
+            // The production hook marks every group member effective after a
+            // successful rebuild (the rebuild reads all of them from the store).
+            s.MarkSettingsEffective({"stream.width", "stream.height", "stream.fps",
+                                     "stream.bitrate_kbps", "encoder.name", "encoder.preset",
+                                     "encoder.rate_control", "encoder.gop"});
+            return true;
+        });
+        SetOutcome a = s.RequestChange("encoder.preset", Json::OfStr("quality"));
+        Check(a.result == SetValueResult::Ok && !a.pending && rebuilt &&
+                  s.GetEffective("encoder.preset").text == "quality",
+              "encoder preset has a runtime effect and clears its pending state");
+        // A deferred sibling (legacy path) is pending; a later successful
+        // rebuild consumes it too, so it must not stay pending forever.
+        s.RequestChangeDeferred("encoder.gop", Json::OfInt(30));
+        Check(s.IsPending("encoder.gop"), "deferred group member is pending before the rebuild");
+        s.RequestChange("stream.fps", Json::OfInt(90));
+        Check(!s.IsPending("encoder.gop") && s.GetEffective("encoder.gop").integer == 30,
+              "a successful rebuild clears pending for every group member it consumes");
+    }
+
+    // --- failure carries its reason and keeps the old effective value ---
+    {
+        DriverSettings s("");
+        s.SetApplyFn([](const std::string&, const Json&, std::string& err) {
+            err = "encoder re-initialization failed";
+            return false;
+        });
+        SetOutcome out = s.RequestChange("stream.width", Json::OfInt(1280));
+        Check(out.pending && out.detail == "encoder re-initialization failed" &&
+                  out.result == SetValueResult::Ok,
+              "failed apply reports its reason with pending=true");
+        Check(s.GetRequested("stream.width").integer == 1280 &&
+                  s.GetEffective("stream.width").integer == 1920,
+              "configured and runtime values stay distinct after a failure");
+    }
+
     // --- persistence round-trip + reload ---
     {
         std::string dir = TempDir("roundtrip");

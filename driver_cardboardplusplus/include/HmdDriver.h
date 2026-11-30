@@ -99,8 +99,11 @@ private:
     void ClampEncoderToCap();
     bool ApplyBridgeCfg(int fps, int bitrateKbps, const char* codec);
     void ApplyStreamSettings(const cbpp::PayloadSettingsChange& settings);
+    // preset/rateControl/gop are applied when non-null/non-zero; callers that
+    // do not manage them (legacy BRIDGE_CFG, hardware cap) leave them unchanged.
     bool ApplyEncoderSettings(int w, int h, int fps, int bitrateBps, bool useGpu, const char* reason,
-                              const char* codec = nullptr);
+                              const char* codec = nullptr, const char* preset = nullptr,
+                              const char* rateControl = nullptr, int gop = 0);
     static bool SanitizeEncoderDims(int& w, int& h);
     void RegisterEncoderCallbacks(VideoEncoder* enc);
     void RunBridgeHeartbeat();

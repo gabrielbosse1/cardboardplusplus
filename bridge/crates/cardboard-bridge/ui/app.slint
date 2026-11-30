@@ -1,6 +1,7 @@
 import { SettingsOptionModel, SettingsRowModel, BridgeState } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
+import { ActionButton } from "widgets.slint";
 import { StreamPage } from "stream_page.slint";
 import { HandPage } from "hand_page.slint";
 import { ControlsPage, GestureEditor } from "controls_page.slint";
@@ -307,6 +308,104 @@ export component MainWindow inherits Window {
         editor := GestureEditor {
             x: Math.clamp(BridgeState.editor-anchor-x, 24px, root.width - self.width - 24px);
             y: Math.clamp(BridgeState.editor-anchor-y + 6px, 56px, root.height - self.height - 20px);
+        }
+    }
+
+    // §5 SteamVR restart-required modal. Application-level and dismissible
+    // (scrim click, Escape, close, Later) — dismissal only hides the modal;
+    // pending settings stay applied-to-be and remain visible as row tags and
+    // the inline banner. Rust opens it once per pending episode.
+    if BridgeState.restart-modal-open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim;
+
+        // Scrim: clicking outside the dialog dismisses.
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { BridgeState.hide-restart-modal(); }
+        }
+
+        // Escape dismisses while the dialog has focus.
+        FocusScope {
+            width: 100%;
+            height: 100%;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    BridgeState.hide-restart-modal();
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        dialog := Rectangle {
+            width: 440px;
+            height: dialog-inner.preferred-height;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-lg;
+
+            // Keep clicks inside the dialog from reaching the scrim.
+            TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            dialog-inner := VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: I18n.modal-restart-title;
+                        color: Theme.text-primary;
+                        font-size: 16px;
+                        font-weight: 600;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    ActionButton {
+                        text: I18n.close;
+                        clicked => { BridgeState.hide-restart-modal(); }
+                    }
+                }
+
+                Text {
+                    text: I18n.modal-restart-body;
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+
+                if BridgeState.steamvr-note != "" : Text {
+                    text: BridgeState.steamvr-note;
+                    color: Theme.warn;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton {
+                        text: I18n.modal-restart-action;
+                        primary: true;
+                        horizontal-stretch: 1;
+                        clicked => { BridgeState.open-steamvr(); }
+                    }
+                    ActionButton {
+                        text: I18n.modal-restart-later;
+                        horizontal-stretch: 1;
+                        clicked => { BridgeState.hide-restart-modal(); }
+                    }
+                }
+            }
         }
     }
 }

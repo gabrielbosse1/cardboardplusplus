@@ -1,0 +1,540 @@
+// resolution.slint — §6 unified resolution control: one themed control for
+// any width/height pair that carries driver bounds (min/max/step in the
+// SettingsRowModel). Preset dropdown (custom button + PopupWindow), custom
+// W/H entry with grid snap + clamp + numeric validation (parsing goes
+// through BridgeState.snap-dim — Slint has no string→number conversion),
+// aspect-link toggle with ratio chips, and pending/effective state.
+//
+// Usage: pass the full settings-rows array plus the two row ids; the
+// nested `for`/`if` resolves the pair (Slint cannot index models by id).
+import { BridgeState, SettingsRowModel } from "state.slint";
+import { Theme } from "tokens.slint";
+import { I18n } from "i18n.slint";
+import { StateTag, ThemedField, ActionButton } from "widgets.slint";
+
+// One selectable resolution preset (already verified on-grid by the caller).
+export struct ResolutionPresetModel {
+    label: string,
+    w: int,
+    h: int,
+}
+
+// Small aspect-ratio chip (linked mode only).
+component AspectChip inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+
+    height: 22px;
+    min-width: 44px;
+    preferred-width: Math.max(44px, chip-txt.preferred-width + 14px);
+    border-radius: Theme.radius-sm;
+    background: chip-ta.has-hover ? Theme.control-hover : Theme.control-bg;
+    border-width: chip-fs.has-focus ? 2px : 1px;
+    border-color: chip-fs.has-focus ? Theme.focus-ring : Theme.border;
+    accessible-role: button;
+    accessible-label: root.label;
+
+    chip-fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        chip-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: MouseCursor.pointer;
+            clicked => {
+                chip-fs.focus();
+                root.clicked();
+            }
+        }
+    }
+
+    chip-txt := Text {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        color: Theme.text-primary;
+        font-size: 11px;
+        font-weight: 500;
+        font-family: Theme.font-mono;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Link/unlink toggle with an accent-tinted "linked" state.
+component LinkToggle inherits Rectangle {
+    in property <bool> linked: true;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: 30px;
+    height: 30px;
+    border-radius: Theme.radius-md;
+    background: !root.enabled ? Theme.control-disabled
+              : root.linked ? Theme.accent-subtle
+              : lt-ta.pressed ? Theme.control-active
+              : lt-ta.has-hover ? Theme.control-hover
+              : Theme.control-bg;
+    border-width: lt-fs.has-focus ? 2px : 1px;
+    border-color: lt-fs.has-focus ? Theme.focus-ring : (root.enabled ? Theme.border-strong : Theme.border);
+    accessible-role: button;
+    accessible-label: root.linked ? I18n.res-unlink-label : I18n.res-link-label;
+    accessible-enabled: root.enabled;
+
+    lt-fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if root.enabled && (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        lt-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+            clicked => {
+                if root.enabled {
+                    lt-fs.focus();
+                    root.clicked();
+                }
+            }
+        }
+    }
+
+    Image {
+        source: root.linked ? @image-url("icons/link.svg") : @image-url("icons/unlink.svg");
+        width: 15px;
+        height: 15px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        colorize: !root.enabled ? Theme.text-disabled
+                : root.linked ? Theme.accent
+                : Theme.text-primary;
+    }
+}
+
+// Both rows resolved: the actual control.
+component ResolutionControlInner inherits VerticalLayout {
+    in property <SettingsRowModel> row-w;
+    in property <SettingsRowModel> row-h;
+    in property <[ResolutionPresetModel]> presets: [];
+
+    property <bool> editable: root.row-w.editable && root.row-h.editable;
+    property <bool> any-pending: root.row-w.pending || root.row-h.pending;
+    // SteamVR rows carry the restart wording; stream rows show the normal
+    // Pending tag (the driver applies stream changes itself).
+    property <string> pending-text: root.row-w.pending
+        ? (root.row-w.apply-mode == "steamvr_restart" ? I18n.pending-restart-tag : I18n.pending-tag)
+        : (root.row-h.apply-mode == "steamvr_restart" ? I18n.pending-restart-tag : I18n.pending-tag);
+    // Two-way drafts: user edits and programmatic commits both flow through
+    // these (the two-way field binding keeps the display in sync).
+    in-out property <string> draft-w: root.row-w.value;
+    in-out property <string> draft-h: root.row-h.value;
+    property <bool> linked: true;
+    property <string> error-text: "";
+
+    spacing: 6px;
+
+    // §4: one concise tag while a change is queued on either side.
+    if root.any-pending : HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        StateTag {
+            text: root.pending-text;
+            tone: "warn";
+        }
+    }
+
+    // Preset dropdown + aspect link.
+    HorizontalLayout {
+        spacing: 8px;
+
+        preset-btn := Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            height: 30px;
+            border-radius: Theme.radius-md;
+            background: pb-ta.has-hover ? Theme.control-hover : Theme.control-bg;
+            border-width: pb-fs.has-focus ? 2px : 1px;
+            border-color: pb-fs.has-focus ? Theme.focus-ring : (root.editable ? Theme.border-strong : Theme.border);
+            accessible-role: button;
+            accessible-label: I18n.res-preset-label;
+            accessible-enabled: root.editable;
+
+            pb-fs := FocusScope {
+                width: 100%;
+                height: 100%;
+                enabled: root.editable;
+                key-pressed(event) => {
+                    if root.editable && (event.text == " " || event.text == "\n") {
+                        pop.show();
+                        return accept;
+                    }
+                    return reject;
+                }
+                pb-ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.editable;
+                    mouse-cursor: root.editable ? MouseCursor.pointer : MouseCursor.default;
+                    clicked => {
+                        if root.editable {
+                            pb-fs.focus();
+                            pop.show();
+                        }
+                    }
+                }
+            }
+
+            preset-txt := Text {
+                x: 8px;
+                width: parent.width - 30px;
+                height: 100%;
+                text: root.matched-label();
+                color: root.editable ? Theme.text-primary : Theme.text-disabled;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Image {
+                source: @image-url("icons/chevron-down.svg");
+                width: 12px;
+                height: 12px;
+                x: parent.width - 18px;
+                y: (parent.height - self.height) / 2;
+                colorize: root.editable ? Theme.text-secondary : Theme.text-disabled;
+            }
+
+            pop := PopupWindow {
+                x: 0px;
+                y: parent.height + 2px;
+                width: parent.width;
+                height: preset-list.preferred-height + 8px;
+
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    border-radius: Theme.radius-md;
+                    clip: true;
+
+                    preset-list := VerticalLayout {
+                        padding: 4px;
+                        spacing: 2px;
+                        for p in root.presets : Rectangle {
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: pi-ta.has-hover ? Theme.control-hover : transparent;
+                            accessible-role: list-item;
+                            accessible-label: p.label;
+
+                            pi-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    pop.close();
+                                    root.apply-preset(p);
+                                }
+                            }
+
+                            Text {
+                                x: 8px;
+                                width: parent.width - 30px;
+                                height: 100%;
+                                text: p.label;
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-family: Theme.font-mono;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            if (p.w + "") == root.row-w.value && (p.h + "") == root.row-h.value : Image {
+                                source: @image-url("icons/check.svg");
+                                width: 13px;
+                                height: 13px;
+                                x: parent.width - 20px;
+                                y: (parent.height - self.height) / 2;
+                                colorize: Theme.accent;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        LinkToggle {
+            linked: root.linked;
+            enabled: root.editable;
+            clicked => { root.linked = !root.linked; }
+        }
+    }
+
+    // Custom W × H entry with Set (Enter also commits the focused side).
+    HorizontalLayout {
+        spacing: 6px;
+
+        ThemedField {
+            horizontal-stretch: 1;
+            enabled: root.editable;
+            text <=> root.draft-w;
+            accessible-name: root.row-w.label;
+            edited(t) => {
+                root.error-text = (t != ""
+                    && BridgeState.snap-dim(t, "1", "1",
+                        root.row-w.min-value, root.row-w.max-value, root.row-w.step-value) == "")
+                    ? I18n.err-number : "";
+            }
+            accepted(t) => {
+                root.draft-w = t;
+                root.commit-w();
+            }
+        }
+
+        Text {
+            text: "×";
+            color: Theme.text-secondary;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+
+        ThemedField {
+            horizontal-stretch: 1;
+            enabled: root.editable;
+            text <=> root.draft-h;
+            accessible-name: root.row-h.label;
+            edited(t) => {
+                root.error-text = (t != ""
+                    && BridgeState.snap-dim(t, "1", "1",
+                        root.row-h.min-value, root.row-h.max-value, root.row-h.step-value) == "")
+                    ? I18n.err-number : "";
+            }
+            accepted(t) => {
+                root.draft-h = t;
+                root.commit-h();
+            }
+        }
+
+        ActionButton {
+            text: I18n.set-value;
+            enabled: root.editable;
+            clicked => { root.commit(); }
+        }
+    }
+
+    // Aspect chips: set height from the current width (grid-snapped).
+    if root.linked : HorizontalLayout {
+        spacing: 6px;
+        AspectChip { label: "16:9"; clicked => { root.apply-chip(9, 16); } }
+        AspectChip { label: "4:3"; clicked => { root.apply-chip(3, 4); } }
+        AspectChip { label: "21:9"; clicked => { root.apply-chip(9, 21); } }
+        AspectChip { label: "1:1"; clicked => { root.apply-chip(1, 1); } }
+    }
+
+    if root.any-pending : Text {
+        text: I18n.current-prefix + root.row-w.effective + "×" + root.row-h.effective;
+        color: Theme.text-secondary;
+        font-size: 11px;
+    }
+
+    if root.error-text != "" : Text {
+        text: root.error-text;
+        color: Theme.err;
+        font-size: 11px;
+    }
+
+    // Dropdown label: matched preset, else "Custom — W×H" from committed
+    // values. Slint functions have no loops, so the (at most four) presets
+    // are matched by constant index.
+    pure function matches(i: int) -> bool {
+        if i >= root.presets.length {
+            return false;
+        }
+        return (root.presets[i].w + "") == root.row-w.value
+            && (root.presets[i].h + "") == root.row-h.value;
+    }
+
+    pure function matched-label() -> string {
+        if root.matches(0) {
+            return root.presets[0].label;
+        }
+        if root.matches(1) {
+            return root.presets[1].label;
+        }
+        if root.matches(2) {
+            return root.presets[2].label;
+        }
+        if root.matches(3) {
+            return root.presets[3].label;
+        }
+        return I18n.res-custom-prefix + root.row-w.value + "×" + root.row-h.value;
+    }
+
+    // Commit one side; when linked, derive the other from the current
+    // (committed) ratio and snap it to that side's grid — two settings-edit
+    // calls through the existing pipeline.
+    function commit-w() {
+        let w = BridgeState.snap-dim(root.draft-w, "1", "1",
+            root.row-w.min-value, root.row-w.max-value, root.row-w.step-value);
+        if w == "" {
+            root.error-text = I18n.err-number;
+            return;
+        }
+        root.error-text = "";
+        root.draft-w = w;
+        // Capture the old pair BEFORE the edit: settings-edit updates the
+        // row immediately, and deriving from the new pair would be a no-op.
+        let old-w = root.row-w.value;
+        let old-h = root.row-h.value;
+        if w != old-w {
+            BridgeState.settings-edit(root.row-w.id, w);
+        }
+        if root.linked {
+            let h = BridgeState.snap-dim(w, old-h, old-w,
+                root.row-h.min-value, root.row-h.max-value, root.row-h.step-value);
+            if h != "" {
+                root.draft-h = h;
+                if h != root.row-h.value {
+                    BridgeState.settings-edit(root.row-h.id, h);
+                }
+            }
+        }
+    }
+
+    function commit-h() {
+        let h = BridgeState.snap-dim(root.draft-h, "1", "1",
+            root.row-h.min-value, root.row-h.max-value, root.row-h.step-value);
+        if h == "" {
+            root.error-text = I18n.err-number;
+            return;
+        }
+        root.error-text = "";
+        root.draft-h = h;
+        // Capture the old pair BEFORE the edit (see commit-w).
+        let old-w = root.row-w.value;
+        let old-h = root.row-h.value;
+        if h != old-h {
+            BridgeState.settings-edit(root.row-h.id, h);
+        }
+        if root.linked {
+            let w = BridgeState.snap-dim(h, old-w, old-h,
+                root.row-w.min-value, root.row-w.max-value, root.row-w.step-value);
+            if w != "" {
+                root.draft-w = w;
+                if w != root.row-w.value {
+                    BridgeState.settings-edit(root.row-w.id, w);
+                }
+            }
+        }
+    }
+
+    // Set: both sides dirty → commit each independently; one side dirty →
+    // commit it (and derive the other when linked).
+    function commit() {
+        let w-dirty = root.draft-w != root.row-w.value;
+        let h-dirty = root.draft-h != root.row-h.value;
+        if w-dirty && h-dirty {
+            let w = BridgeState.snap-dim(root.draft-w, "1", "1",
+                root.row-w.min-value, root.row-w.max-value, root.row-w.step-value);
+            let h = BridgeState.snap-dim(root.draft-h, "1", "1",
+                root.row-h.min-value, root.row-h.max-value, root.row-h.step-value);
+            if w == "" || h == "" {
+                root.error-text = I18n.err-number;
+                return;
+            }
+            root.error-text = "";
+            root.draft-w = w;
+            root.draft-h = h;
+            if w != root.row-w.value {
+                BridgeState.settings-edit(root.row-w.id, w);
+            }
+            if h != root.row-h.value {
+                BridgeState.settings-edit(root.row-h.id, h);
+            }
+        } else if w-dirty {
+            root.commit-w();
+        } else if h-dirty {
+            root.commit-h();
+        }
+    }
+
+    function apply-preset(p: ResolutionPresetModel) {
+        let w = p.w + "";
+        let h = p.h + "";
+        root.error-text = "";
+        root.draft-w = w;
+        root.draft-h = h;
+        if w != root.row-w.value {
+            BridgeState.settings-edit(root.row-w.id, w);
+        }
+        if h != root.row-h.value {
+            BridgeState.settings-edit(root.row-h.id, h);
+        }
+    }
+
+    // Chip: height = width × num/den, both grid-snapped and committed.
+    function apply-chip(num: int, den: int) {
+        let w = BridgeState.snap-dim(root.draft-w, "1", "1",
+            root.row-w.min-value, root.row-w.max-value, root.row-w.step-value);
+        if w == "" {
+            root.error-text = I18n.err-number;
+            return;
+        }
+        root.draft-w = w;
+        if w != root.row-w.value {
+            BridgeState.settings-edit(root.row-w.id, w);
+        }
+        let h = BridgeState.snap-dim(w, num + "", den + "",
+            root.row-h.min-value, root.row-h.max-value, root.row-h.step-value);
+        if h == "" {
+            root.error-text = I18n.err-number;
+            return;
+        }
+        root.error-text = "";
+        root.draft-h = h;
+        if h != root.row-h.value {
+            BridgeState.settings-edit(root.row-h.id, h);
+        }
+    }
+}
+
+// Public wrapper: resolves the width/height pair from the rows array.
+export component ResolutionControl inherits VerticalLayout {
+    in property <[SettingsRowModel]> rows;
+    in property <string> id-w;
+    in property <string> id-h;
+    in property <[ResolutionPresetModel]> presets: [];
+
+    spacing: 0px;
+
+    for rw in root.rows : VerticalLayout {
+        spacing: 0px;
+        if rw.id == root.id-w : VerticalLayout {
+            spacing: 0px;
+            for rh in root.rows : VerticalLayout {
+                spacing: 0px;
+                if rh.id == root.id-h : ResolutionControlInner {
+                    row-w: rw;
+                    row-h: rh;
+                    presets: root.presets;
+                }
+            }
+        }
+    }
+}

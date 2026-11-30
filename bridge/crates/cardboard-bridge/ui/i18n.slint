@@ -32,11 +32,12 @@ export global I18n {
     out property <string> increase: root.pt ? "Aumentar" : "Increase";
     out property <string> close: root.pt ? "Fechar" : "Close";
     out property <string> pending-tag: root.pt ? "Pendente" : "Pending";
+    out property <string> pending-restart-tag: root.pt ? "Reinício pendente" : "Pending restart";
     out property <string> read-only-tag: root.pt ? "Somente leitura" : "Read-only";
-    out property <string> restart-stream-tag: root.pt ? "Reiniciar transmissão" : "Stream restart";
     out property <string> restart-steamvr-tag: root.pt ? "Reiniciar SteamVR" : "SteamVR restart";
     out property <string> effective-prefix: root.pt ? "Efetivo: " : "Effective: ";
     out property <string> requested-prefix: root.pt ? "Solicitado: " : "Requested: ";
+    out property <string> current-prefix: root.pt ? "Atual: " : "Current: ";
     out property <string> driver-offline-tag: root.pt ? "Driver desconectado" : "Driver offline";
 
     // Driver settings connection & state banners
@@ -49,9 +50,13 @@ export global I18n {
     out property <string> banner-restart-steamvr: root.pt
         ? "Reinicie o SteamVR para aplicar as alterações pendentes."
         : "Restart SteamVR to apply pending changes.";
-    out property <string> banner-restart-stream: root.pt
-        ? "Reinicie a transmissão para aplicar as alterações pendentes."
-        : "Restart the stream to apply pending changes.";
+    // §5 restart-required modal
+    out property <string> modal-restart-title: root.pt ? "Reinício necessário" : "Restart required";
+    out property <string> modal-restart-body: root.pt
+        ? "Suas alterações foram salvas e serão aplicadas na próxima vez que o SteamVR iniciar. Reinicie o SteamVR para aplicá-las agora."
+        : "Your changes are saved and will apply the next time SteamVR starts. Restart SteamVR to apply them now.";
+    out property <string> modal-restart-action: root.pt ? "Reiniciar SteamVR" : "Restart SteamVR";
+    out property <string> modal-restart-later: root.pt ? "Mais tarde" : "Later";
     out property <string> banner-driver-offline-hint: root.pt
         ? "Inicie o SteamVR para editar opções avançadas de codificação e óptica do visor."
         : "Start SteamVR to edit live driver encoder and headset optics settings.";
@@ -97,6 +102,12 @@ export global I18n {
     out property <string> res-width-label: root.pt ? "Largura da transmissão" : "Stream width";
     out property <string> res-height-label: root.pt ? "Altura da transmissão" : "Stream height";
     out property <string> target-fps-label: root.pt ? "Taxa de quadros alvo" : "Target frame rate";
+    // §6 unified resolution control
+    out property <string> res-custom-prefix: root.pt ? "Personalizado — " : "Custom — ";
+    out property <string> err-number: root.pt ? "Digite um número" : "Enter a number";
+    out property <string> res-link-label: root.pt ? "Vincular largura e altura" : "Link width and height";
+    out property <string> res-unlink-label: root.pt ? "Desvincular largura e altura" : "Unlink width and height";
+    out property <string> res-preset-label: root.pt ? "Predefinição de resolução" : "Resolution preset";
     out property <string> bitrate-label: root.pt ? "Taxa de bits" : "Bitrate";
     out property <string> adaptive-br-label: root.pt ? "Taxa de bits adaptativa" : "Adaptive bitrate";
     out property <string> adaptive-br-desc: root.pt

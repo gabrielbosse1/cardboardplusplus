@@ -79,6 +79,11 @@ bool HmdDriver::SettingsApplyHook(const std::string& id, const cbpp::Json& value
         m_handsEnabled.store(on, std::memory_order_relaxed);
         return true;
     }
+    if (id == "stream.adaptive_bitrate") {
+        // Stored preference; no rate controller consumes it yet, so the
+        // requested value is already the effective one.
+        return true;
+    }
     if (id == "debug.log_level") {
         std::string level = value.IsString() ? value.text : "";
         cbpp_debug::set_runtime_verbose(level == "verbose");
@@ -92,6 +97,9 @@ bool HmdDriver::SettingsApplyHook(const std::string& id, const cbpp::Json& value
             err = "encoder re-initialization failed; previous effective values kept";
             return false;
         }
+        // The rebuild reads every stream/encoder value from the store, so the
+        // whole group is effective now — not just the id in this request.
+        MarkStreamSettingsEffective();
         return true;
     }
     err = "no runtime apply for '" + id + "'";
@@ -118,6 +126,14 @@ bool HmdDriver::ApplyEncoderFromSettings(const char* reason)
     std::string encoder = m_settings->GetRequested("encoder.name").IsString()
                               ? m_settings->GetRequested("encoder.name").text
                               : "auto";
+    std::string preset = m_settings->GetRequested("encoder.preset").IsString()
+                             ? m_settings->GetRequested("encoder.preset").text
+                             : "auto";
+    std::string rateControl = m_settings->GetRequested("encoder.rate_control").IsString()
+                                  ? m_settings->GetRequested("encoder.rate_control").text
+                                  : "cbr";
+    double gopD = 10;
+    m_settings->GetRequested("encoder.gop").AsNumber(gopD);
     bool useGpu;
     const char* codec;
     std::string resolved;
@@ -146,7 +162,8 @@ bool HmdDriver::ApplyEncoderFromSettings(const char* reason)
         }
         codec = resolved.c_str();
     }
-    return ApplyEncoderSettings((int)w, (int)h, (int)fps, (int)kbps * 1000, useGpu, reason, codec);
+    return ApplyEncoderSettings((int)w, (int)h, (int)fps, (int)kbps * 1000, useGpu, reason,
+                                codec, preset.c_str(), rateControl.c_str(), (int)gopD);
 }
 
 // One-per-second protocol v2 stats broadcast so connected clients see live
