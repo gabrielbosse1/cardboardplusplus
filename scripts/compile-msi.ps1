@@ -22,6 +22,14 @@ $root = Split-Path -Parent $PSScriptRoot
 if (-not $StageDir) { $StageDir = Join-Path $root "installer\stage" }
 if (-not $OutDir) { $OutDir = Join-Path $root "installer\dist" }
 
+# Stage markers + failures surface as CI annotations (job logs are not
+# always retrievable through the sandbox's host allowlist).
+function Stage([string]$m) { Write-Host "::notice::compile-msi: $m" }
+function Fail([string]$m) {
+  Write-Host "::error::compile-msi: $m"
+  throw $m
+}
+
 # --- payload ----------------------------------------------------------------
 if ($Stub) {
   $StageDir = Join-Path ([System.IO.Path]::GetTempPath()) "cbpp-msi-stub"
@@ -34,12 +42,13 @@ if ($Stub) {
   Set-Content -LiteralPath (Join-Path $StageDir "python\python.exe") -Value "stub python"
 }
 if (-not (Test-Path -LiteralPath $StageDir)) {
-  throw "payload not found: $StageDir (run scripts/stage-bridge-files.ps1 -Release, or pass -StageDir / -Stub)"
+  Fail "payload not found: $StageDir (run scripts/stage-bridge-files.ps1 -Release, or pass -StageDir / -Stub)"
 }
 $exe = Join-Path $StageDir "cardboard-bridge-svc.exe"
 if (-not (Test-Path -LiteralPath $exe)) {
-  throw "payload incomplete: missing $exe"
+  Fail "payload incomplete: missing $exe"
 }
+Stage "payload ready: $StageDir"
 
 # --- version ----------------------------------------------------------------
 $verRaw = (Select-String -LiteralPath (Join-Path $root "bridge\Cargo.toml") -Pattern '^version = "([^"]+)"' |
@@ -49,6 +58,7 @@ $verParts = ($verRaw -replace '[^0-9.].*$', '') -split '\.'
 $ver = (@($verParts[0], $(if ($verParts.Count -gt 1) { $verParts[1] } else { '0' }),
              $(if ($verParts.Count -gt 2) { $verParts[2] } else { '0' })) -join '.')
 if ($ver -notmatch '^\d+\.\d+\.\d+$') { $ver = "0.1.0" }
+Stage "product version: $ver"
 
 # --- locate WiX v3 (candle / light) -----------------------------------------
 function Find-WiX {
@@ -66,23 +76,26 @@ function Find-WiX {
 }
 $wixBin = Find-WiX
 if (-not $wixBin) {
-  $wixUrl = "https://github.com/wixtoolset/wix3/releases/download/wix3141_binaries/wix314-binaries.zip"
+  # Tag/asset verified against https://github.com/wixtoolset/wix3/releases
+  # (v3.14.1: tag wix3141rtm, asset wix314-binaries.zip).
+  $wixUrl = "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip"
   $wixTmp = Join-Path ([System.IO.Path]::GetTempPath()) "cbpp-wix3"
   Write-Host "WiX not found -- downloading $wixUrl" -ForegroundColor Cyan
   if (Test-Path -LiteralPath $wixTmp) { Remove-Item -LiteralPath $wixTmp -Recurse -Force }
   $zip = Join-Path ([System.IO.Path]::GetTempPath()) "cbpp-wix3.zip"
   & curl.exe -fSL --retry 3 -o $zip $wixUrl
-  if ($LASTEXITCODE -ne 0) { throw "WiX download failed: $wixUrl" }
+  if ($LASTEXITCODE -ne 0) { Fail "WiX download failed: $wixUrl" }
   Expand-Archive -LiteralPath $zip -DestinationPath $wixTmp -Force
   Remove-Item -LiteralPath $zip -Force
   # The archive may nest one directory level; find candle.exe either way.
   $candle = Get-ChildItem -LiteralPath $wixTmp -Recurse -Filter candle.exe | Select-Object -First 1
-  if (-not $candle) { throw "downloaded WiX archive has no candle.exe" }
+  if (-not $candle) { Fail "downloaded WiX archive has no candle.exe" }
   $wixBin = Split-Path -Parent $candle.FullName
 }
 $candle = Join-Path $wixBin "candle.exe"
 $light = Join-Path $wixBin "light.exe"
 Write-Host "WiX: $wixBin" -ForegroundColor Cyan
+Stage "wix toolchain: $wixBin"
 
 # --- license -> RTF (WixUI_Minimal reads Binary WixUILicenseRTF) -------------
 $licenseText = Get-Content -LiteralPath (Join-Path $root "LICENSE") -Raw
@@ -159,6 +172,7 @@ foreach ($c in $componentIds) { [void]$sb.AppendLine("      <ComponentRef Id=`"$
 [void]$sb.AppendLine('</Wix>')
 $payloadWxs = Join-Path ([System.IO.Path]::GetTempPath()) "cbpp-payload.wxs"
 Set-Content -LiteralPath $payloadWxs -Value $sb.ToString() -Encoding UTF8
+Stage "payload.wxs generated ($($componentIds.Count) components)"
 
 # --- product.wxs ----------------------------------------------------------------
 $iconPath = Join-Path $root "bridge\crates\cardboard-bridge\ui\icons\app.ico"
@@ -220,6 +234,7 @@ $productWxs = $productWxs.Replace('__ICON__', $iconPath)
 $productWxs = $productWxs.Replace('__RTF__', $rtfPath)
 $productPath = Join-Path ([System.IO.Path]::GetTempPath()) "cbpp-product.wxs"
 Set-Content -LiteralPath $productPath -Value $productWxs -Encoding UTF8
+Stage "product.wxs generated"
 
 # --- compile + link -------------------------------------------------------------
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
@@ -229,20 +244,31 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 
 $nativePref = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-& $candle -nologo -arch x64 -out "$work\\" $productPath $payloadWxs
+Stage "candle (compile)"
+$candleOut = @()
+& $candle -nologo -arch x64 -out "$work\\" $productPath $payloadWxs 2>&1 | Tee-Object -Variable candleOut
 $candleExit = $LASTEXITCODE
 $ErrorActionPreference = $nativePref
-if ($candleExit -ne 0) { throw "candle failed (exit $candleExit)" }
+if ($candleExit -ne 0) {
+  $candleOut | Select-Object -First 30 | ForEach-Object { Write-Host "::error::candle: $_" }
+  Fail "candle failed (exit $candleExit)"
+}
 
 $msiName = "CardboardPlusPlus-$ver-x64.msi"
 $msiPath = Join-Path $OutDir $msiName
 if (Test-Path -LiteralPath $msiPath) { Remove-Item -LiteralPath $msiPath -Force }
 $ErrorActionPreference = "Continue"
+Stage "light (link + ICE validation)"
+$lightOut = @()
 & $light -nologo -ext WixUIExtension -cultures:en-us -out $msiPath `
-  (Join-Path $work "cbpp-product.wixobj") (Join-Path $work "cbpp-payload.wixobj")
+  (Join-Path $work "cbpp-product.wixobj") (Join-Path $work "cbpp-payload.wixobj") 2>&1 | Tee-Object -Variable lightOut
 $lightExit = $LASTEXITCODE
 $ErrorActionPreference = $nativePref
-if ($lightExit -ne 0) { throw "light failed (exit $lightExit)" }
-if (-not (Test-Path -LiteralPath $msiPath)) { throw "MSI not produced: $msiPath" }
+if ($lightExit -ne 0) {
+  $lightOut | Select-Object -First 30 | ForEach-Object { Write-Host "::error::light: $_" }
+  Fail "light failed (exit $lightExit)"
+}
+if (-not (Test-Path -LiteralPath $msiPath)) { Fail "MSI not produced: $msiPath" }
 
+Stage "msi built: $msiPath"
 Write-Host "MSI built: $msiPath" -ForegroundColor Green
