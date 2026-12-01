@@ -38,7 +38,7 @@ public:
     size_t client_count();
 
     // Server-side broadcasts (thread-safe, best-effort per client).
-    void BroadcastChanged(const std::string& id);
+    void BroadcastChanged(const std::string& id, const Json* reqId = nullptr);
     void BroadcastRestartRequired(const std::string& level, const std::string& id);
     // Sends an arbitrary prepared JSON object (stream_stats, audio_status).
     void BroadcastJson(const Json& doc);

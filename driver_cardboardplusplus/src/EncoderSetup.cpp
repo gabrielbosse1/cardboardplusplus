@@ -161,7 +161,7 @@ void HmdDriver::RegisterEncoderCallbacks(VideoEncoder* enc)
 }
 // Validates and stores w/h/fps/bitrate/gpu choice labeled by reason, then rebuilds the encoder when values change meaningfully.
 bool HmdDriver::ApplyEncoderSettings(int w, int h, int fps, int bitrateBps, bool useGpu, const char* reason,
-                                     const char* codec)
+                                     const char* codec, const char* preset, const char* rateControl, int gop)
 {
     WaitEncoderIdle();
     std::lock_guard<std::mutex> lock(m_encoderMutex);
@@ -188,8 +188,14 @@ bool HmdDriver::ApplyEncoderSettings(int w, int h, int fps, int bitrateBps, bool
     int oldBitrate = m_encoderBitrate;
     bool oldGpu = m_encoderUseGpu;
     std::string oldChoice = m_encoderChoice;
+    std::string oldPreset = m_encoderPreset;
+    std::string oldRateControl = m_encoderRateControl;
+    int oldGop = m_encoderGop;
     if (codec) m_encoderChoice = codec;
     else if (useGpu != oldGpu) m_encoderChoice = useGpu ? "gpu" : "cpu";
+    if (preset) m_encoderPreset = preset;
+    if (rateControl) m_encoderRateControl = rateControl;
+    if (gop > 0) m_encoderGop = gop;
     m_encoderW = newW;
     m_encoderH = newH;
     m_encoderFps = newFps;
@@ -203,9 +209,14 @@ bool HmdDriver::ApplyEncoderSettings(int w, int h, int fps, int bitrateBps, bool
         return true;
     }
     bool meaningful = (m_encoderW != oldW || m_encoderH != oldH || m_encoderFps != oldFps ||
-                       m_encoderBitrate != oldBitrate || m_encoderUseGpu != oldGpu || m_encoderChoice != oldChoice);
-    if (!meaningful)
-        return false;
+                       m_encoderBitrate != oldBitrate || m_encoderUseGpu != oldGpu || m_encoderChoice != oldChoice ||
+                       m_encoderPreset != oldPreset || m_encoderRateControl != oldRateControl || m_encoderGop != oldGop);
+    if (!meaningful) {
+        // The requested values are already the running values. "Nothing to do"
+        // is success, not a failed apply — otherwise the store keeps the change
+        // pending forever.
+        return true;
+    }
     DriverLog("Re-initializing encoder from %s: %dx%d @%d fps, %d kbps, gpu=%d",
               reason, m_encoderW, m_encoderH, m_encoderFps, m_encoderBitrate / 1000, m_encoderUseGpu ? 1 : 0);
     m_pVideoEncoder->Shutdown();

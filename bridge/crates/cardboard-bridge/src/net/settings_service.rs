@@ -70,17 +70,26 @@ pub fn join_rows(caps: &[SettingCap], states: &[crate::net::settings_client::Set
                 Some(s) => (s.requested.clone(), s.effective.clone(), s.pending),
                 None => (cap.recommended.clone(), cap.recommended.clone(), false),
             };
-            SettingsRow { cap: cap.clone(), requested, effective, pending }
+            SettingsRow { cap: cap.clone(), requested, effective, pending, last_req: 0 }
         })
         .collect()
 }
 
-/// Pure fold of one `changed` broadcast onto the rows. Unknown ids are
-/// ignored (schema governs what exists).
-pub fn fold_changed(rows: &mut [SettingsRow], id: &str, requested: Json, effective: Json, pending: bool) -> bool {
+/// Pure fold of one `changed`/late-ack event onto the rows. Unknown ids are
+/// ignored (schema governs what exists). Events carrying a request id older
+/// than the row's last applied request are stale and must not overwrite a
+/// newer ack; unsolicited events (no req) remain authoritative.
+pub fn fold_changed(rows: &mut [SettingsRow], id: &str, requested: Json, effective: Json, pending: bool,
+                    req: Option<u64>) -> bool {
     let mut hit = false;
     for row in rows.iter_mut() {
         if row.cap.id == id {
+            if let Some(req) = req {
+                if req < row.last_req {
+                    continue;
+                }
+                row.last_req = req;
+            }
             row.requested = requested.clone();
             row.effective = effective.clone();
             row.pending = pending;
@@ -312,20 +321,37 @@ fn handle_command(state: &SharedState, client: &mut SettingsClient, cmd: Setting
             let result = client.set(&id, &value, REQUEST_TIMEOUT);
             match &result {
                 Ok(out) => {
-                    let restart_tail = if out.restart.is_empty() {
-                        String::new()
+                    // Stream changes are applied by the driver's own encoder
+                    // rebuild; only a SteamVR restart needs a user action.
+                    let restart_tail = if out.restart == "steamvr" {
+                        ", needs steamvr restart".to_string()
                     } else {
-                        format!(", needs {} restart", out.restart)
+                        String::new()
                     };
                     let text = if out.pending {
-                        format!("requested ({}) — not effective yet{}", value_text(&out.effective), restart_tail)
+                        let detail = if out.detail.is_empty() { String::new() } else { format!(": {}", out.detail) };
+                        format!("requested ({}) — not effective yet{}{}", value_text(&out.effective), restart_tail, detail)
                     } else {
                         format!("applied ({})", value_text(&out.effective))
                     };
                     fold_changed_effect(state, &id, out);
-                    note(state, &id, true, text);
+                    // A restart-pending change is a success; only a failed
+                    // apply (which carries the driver's reason) is a failure.
+                    note(state, &id, out.detail.is_empty(), text);
                 }
-                Err(e) => note(state, &id, false, format!("{e}")),
+                Err(e) => {
+                    // A timed-out set may have been applied by the driver. Ask
+                    // for authoritative state so the row cannot stay stuck on
+                    // a value from before the request.
+                    if matches!(e, ClientError::Timeout) {
+                        if let Ok(states) = client.state(Duration::from_secs(2)) {
+                            if let Ok(mut s) = state.lock() {
+                                fold_states(&mut s.settings.rows, &states);
+                            }
+                        }
+                    }
+                    note(state, &id, false, format!("{e}"));
+                }
             }
             finish(reply, result)
         }
@@ -382,10 +408,10 @@ fn finish<T>(reply: Option<Sender<Result<T, ClientError>>>, result: Result<T, Cl
 }
 
 fn restart_note(restart: &str) -> String {
-    if restart.is_empty() {
-        String::new()
+    if restart == "steamvr" {
+        " — needs steamvr restart".to_string()
     } else {
-        format!(" — needs {restart} restart")
+        String::new()
     }
 }
 
@@ -393,7 +419,8 @@ fn restart_note(restart: &str) -> String {
 /// `changed` broadcast arrives; the later broadcast is a no-op then.
 fn fold_changed_effect(state: &SharedState, id: &str, out: &SetOutcome) {
     if let Ok(mut s) = state.lock() {
-        let _ = fold_changed(&mut s.settings.rows, id, out.requested.clone(), out.effective.clone(), out.pending);
+        let _ = fold_changed(&mut s.settings.rows, id, out.requested.clone(), out.effective.clone(),
+                             out.pending, Some(out.req));
         if !out.restart.is_empty() {
             s.settings.restart_level = out.restart.clone();
         }
@@ -415,8 +442,9 @@ fn fold_broadcasts(state: &SharedState, broadcasts: &[Broadcast]) {
     if let Ok(mut s) = state.lock() {
         for b in broadcasts {
             match b {
-                Broadcast::Changed { id, requested, effective, pending } => {
-                    let _ = fold_changed(&mut s.settings.rows, id, requested.clone(), effective.clone(), *pending);
+                Broadcast::Changed { id, requested, effective, pending, req } => {
+                    let _ = fold_changed(&mut s.settings.rows, id, requested.clone(), effective.clone(),
+                                         *pending, *req);
                 }
                 Broadcast::RestartRequired { level, id } => {
                     s.settings.restart_level = level.clone();
@@ -556,13 +584,32 @@ mod tests {
     #[test]
     fn fold_changed_updates_only_the_matching_row() {
         let mut rows = vec![int_cap("a", ApplyMode::Hot).into_row(), int_cap("b", ApplyMode::Hot).into_row()];
-        let hit = fold_changed(&mut rows, "b", json!(7), json!(6), true);
+        let hit = fold_changed(&mut rows, "b", json!(7), json!(6), true, None);
         assert!(hit);
         assert_eq!(rows[0].requested, json!(10));
         assert_eq!(rows[1].requested, json!(7));
         assert_eq!(rows[1].effective, json!(6));
         assert!(rows[1].pending);
-        assert!(!fold_changed(&mut rows, "zzz", json!(1), json!(1), false));
+        assert!(!fold_changed(&mut rows, "zzz", json!(1), json!(1), false, None));
+    }
+
+    #[test]
+    fn stale_request_events_never_overwrite_a_newer_ack() {
+        let mut rows = vec![int_cap("a", ApplyMode::Hot).into_row()];
+        // Newer ack applies the value and records its request id.
+        assert!(fold_changed(&mut rows, "a", json!(7), json!(7), false, Some(9)));
+        assert_eq!(rows[0].requested, json!(7));
+        assert!(!rows[0].pending);
+        assert_eq!(rows[0].last_req, 9);
+        // A delayed broadcast from request 4 must not put the row back into
+        // Pending or resurrect the old value.
+        assert!(!fold_changed(&mut rows, "a", json!(4), json!(3), true, Some(4)));
+        assert_eq!(rows[0].requested, json!(7));
+        assert_eq!(rows[0].effective, json!(7));
+        assert!(!rows[0].pending);
+        // Unsolicited events (no req) remain authoritative.
+        assert!(fold_changed(&mut rows, "a", json!(8), json!(8), false, None));
+        assert_eq!(rows[0].requested, json!(8));
     }
 
     #[test]
@@ -609,10 +656,10 @@ mod tests {
 
     impl SettingCap {
         fn into_row(self) -> SettingsRow {
-            SettingsRow { cap: self, requested: json!(10), effective: json!(10), pending: false }
+            SettingsRow { cap: self, requested: json!(10), effective: json!(10), pending: false, last_req: 0 }
         }
         fn into_row_pending(self) -> SettingsRow {
-            SettingsRow { cap: self, requested: json!(99), effective: json!(10), pending: true }
+            SettingsRow { cap: self, requested: json!(99), effective: json!(10), pending: true, last_req: 0 }
         }
     }
 
