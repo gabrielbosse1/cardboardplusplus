@@ -214,7 +214,12 @@ $productWxs = @'
                   Description="Cardboard++ bridge control plane"
                   Target="[INSTALLFOLDER]cardboard-bridge-svc.exe" Icon="AppIcon" />
         <RemoveFolder Id="RemoveStartMenuFolder" On="uninstall" />
-        <RegistryValue Root="HKLM" Key="SOFTWARE\CardboardPlusPlus" Name="StartMenuShortcut"
+        <!-- ICE38/43/57: Windows Installer classifies ProgramMenuFolder as a
+             per-user location even for per-machine installs, so the keypath
+             marker must be HKCU. The shortcut itself still lands in the
+             all-users Start Menu (ALLUSERS=1); the value only marks the
+             component as installed. -->
+        <RegistryValue Root="HKCU" Key="SOFTWARE\CardboardPlusPlus" Name="StartMenuShortcut"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </DirectoryRef>
