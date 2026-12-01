@@ -178,7 +178,8 @@ Stage "payload.wxs generated ($($componentIds.Count) components)"
 $iconPath = Join-Path $root "bridge\crates\cardboard-bridge\ui\icons\app.ico"
 $productWxs = @'
 <?xml version="1.0" encoding="utf-8"?>
-<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:fw="http://schemas.microsoft.com/wix/FirewallExtension">
   <Product Id="*" Name="Cardboard++" Language="1033" Version="__VER__" Manufacturer="Cardboard++" UpgradeCode="{5F2C9A44-6E31-4B7D-9C08-2E1A7B6D4F13}">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64"
              Description="Cardboard++ Setup" />
@@ -218,12 +219,18 @@ $productWxs = @'
       </Component>
     </DirectoryRef>
     <DirectoryRef Id="INSTALLFOLDER">
-      <!-- Mirrors the Inno Setup netsh rules; WiX removes them on uninstall. -->
+      <!-- Mirrors the Inno Setup netsh rules; WiX removes them on uninstall.
+           FirewallException lives in the WiX Firewall extension (needs
+           -ext WixFirewallExtension); Name is required by the v3 schema and
+           IgnoreFailure keeps a hardened firewall API from rolling back the
+           install (parity with Inno's non-fatal netsh). -->
       <Component Id="FirewallRules" Guid="{B28F5D0E-4C63-4F97-A012-7E3D9C56F8B1}">
         <RegistryValue Root="HKLM" Key="SOFTWARE\CardboardPlusPlus" Name="FirewallRules"
                        Type="integer" Value="1" KeyPath="yes" />
-        <FirewallException Id="FwUdp42071" Port="42071" Protocol="udp" />
-        <FirewallException Id="FwUdp42072" Port="42072" Protocol="udp" />
+        <fw:FirewallException Id="FwUdp42071" Name="Cardboard++ bridge UDP 42071"
+                              Port="42071" Protocol="udp" IgnoreFailure="yes" />
+        <fw:FirewallException Id="FwUdp42072" Name="Cardboard++ bridge UDP 42072"
+                              Port="42072" Protocol="udp" IgnoreFailure="yes" />
       </Component>
     </DirectoryRef>
   </Fragment>
@@ -245,8 +252,10 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 $nativePref = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
 Stage "candle (compile)"
+$fwExt = Join-Path $wixBin "WixFirewallExtension.dll"
+if (-not (Test-Path -LiteralPath $fwExt)) { Fail "WiX Firewall extension missing: $fwExt" }
 $candleOut = @()
-& $candle -nologo -arch x64 -out "$work\\" $productPath $payloadWxs 2>&1 | Tee-Object -Variable candleOut
+& $candle -nologo -arch x64 -ext $fwExt -out "$work\\" $productPath $payloadWxs 2>&1 | Tee-Object -Variable candleOut
 $candleExit = $LASTEXITCODE
 $ErrorActionPreference = $nativePref
 if ($candleExit -ne 0) {
@@ -260,7 +269,7 @@ if (Test-Path -LiteralPath $msiPath) { Remove-Item -LiteralPath $msiPath -Force 
 $ErrorActionPreference = "Continue"
 Stage "light (link + ICE validation)"
 $lightOut = @()
-& $light -nologo -ext WixUIExtension -cultures:en-us -out $msiPath `
+& $light -nologo -ext WixUIExtension -ext $fwExt -cultures:en-us -out $msiPath `
   (Join-Path $work "cbpp-product.wixobj") (Join-Path $work "cbpp-payload.wixobj") 2>&1 | Tee-Object -Variable lightOut
 $lightExit = $LASTEXITCODE
 $ErrorActionPreference = $nativePref
