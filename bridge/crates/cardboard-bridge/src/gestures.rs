@@ -1,0 +1,408 @@
+//! Gesture bindings store for the Controls tab (§8): 2 hands × 12 targets ×
+//! (4 AND conditions + 1 alternate), persisted as JSON at
+//! `<user_data>/gesture_bindings.json` (mirror + input_mode + bindings).
+//!
+//! NOTE: no driver gesture protocol exists — this is bridge-side state only.
+//! "Apply controls" persists the store (honest about the limitation); the
+//! runtime binding itself is out of scope.
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// Hands × targets per hand (matches the 12 rows in controls_page.slint).
+pub const HANDS: usize = 2;
+pub const TARGETS: usize = 12;
+
+/// One condition clause. `kind`: −1 off, 0 pinch, 1 index, 2 middle, 3 ring,
+/// 4 pinky (matches the ConditionEditor segmented options). `thresh` is the
+/// minimum curl % (5..95, step 5) and only applies to finger kinds ≥ 1 —
+/// pinch has no threshold in the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cond {
+    pub kind: i32,
+    pub thresh: i32,
+}
+
+impl Cond {
+    pub const OFF: Cond = Cond { kind: -1, thresh: 70 };
+    pub fn new(kind: i32, thresh: i32) -> Cond {
+        Cond { kind, thresh }
+    }
+}
+
+/// Four AND-ed main conditions plus one alternate (OR) clause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Binding {
+    pub conds: [Cond; 4],
+    pub alt: Cond,
+}
+
+impl Binding {
+    fn unbound() -> Binding {
+        Binding { conds: [Cond::OFF; 4], alt: Cond::OFF }
+    }
+}
+
+/// On-disk shape: `[hand][target]` rows, `Vec` for serde simplicity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct GestureFile {
+    input_mode: i32,
+    mirror: bool,
+    bindings: Vec<Vec<Binding>>,
+}
+
+/// In-memory store held by `AppState`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GestureStore {
+    pub input_mode: i32,
+    pub mirror: bool,
+    pub bindings: [[Binding; TARGETS]; HANDS],
+}
+
+impl GestureStore {
+    /// Sensible defaults per spec: trigger = pinch, grip = 4-finger, A =
+    /// index, B = middle, grip-force mirrors grip, trigger-val mirrors
+    /// trigger, everything else unbound. Mode 1 (action set) + mirror on,
+    /// matching the UI defaults.
+    pub fn defaults() -> GestureStore {
+        let pinch = Binding {
+            conds: [Cond::new(0, 70), Cond::OFF, Cond::OFF, Cond::OFF],
+            alt: Cond::OFF,
+        };
+        let grip = Binding {
+            conds: [
+                Cond::new(1, 70),
+                Cond::new(2, 70),
+                Cond::new(3, 70),
+                Cond::new(4, 70),
+            ],
+            alt: Cond::OFF,
+        };
+        let index = Binding { conds: [Cond::new(1, 70), Cond::OFF, Cond::OFF, Cond::OFF], alt: Cond::OFF };
+        let middle = Binding { conds: [Cond::new(2, 70), Cond::OFF, Cond::OFF, Cond::OFF], alt: Cond::OFF };
+
+        let mut bindings = [[Binding::unbound(); TARGETS]; HANDS];
+        for hand in 0..HANDS {
+            bindings[hand][0] = pinch; // trigger
+            bindings[hand][1] = grip; // grip (4-finger)
+            bindings[hand][2] = index; // A
+            bindings[hand][3] = middle; // B
+            // 4..9 (trackpad/stick and their axes) stay unbound.
+            bindings[hand][10] = grip; // grip-force mirrors grip
+            bindings[hand][11] = pinch; // trigger-val mirrors trigger
+        }
+        GestureStore { input_mode: 1, mirror: true, bindings }
+    }
+
+    fn valid(hand: i32, target: i32) -> Option<(usize, usize)> {
+        if (0..HANDS as i32).contains(&hand) && (0..TARGETS as i32).contains(&target) {
+            Some((hand as usize, target as usize))
+        } else {
+            None
+        }
+    }
+
+    /// Row summary for the bindings list: `"unbound"` (the UI maps the
+    /// sentinel to i18n), `"Pinch"`, `"Index ≥ 70% + …"`, `"Middle ≥ 70%"`.
+    pub fn summary(&self, hand: i32, target: i32) -> String {
+        let Some((h, t)) = Self::valid(hand, target) else { return "unbound".into() };
+        let b = &self.bindings[h][t];
+        let active: Vec<&Cond> = b.conds.iter().filter(|c| c.kind >= 0).collect();
+        let first = match active.first() {
+            Some(c) => *c,
+            None if b.alt.kind >= 0 => &b.alt,
+            None => return "unbound".into(),
+        };
+        let mut s = kind_name(first.kind).to_string();
+        if first.kind >= 1 {
+            s.push_str(&format!(" ≥ {}%", first.thresh));
+        }
+        if active.len() > 1 {
+            s.push_str(" + …");
+        }
+        s
+    }
+
+    /// A row counts as bound when any main clause or the alternate is live.
+    pub fn is_bound(&self, hand: i32, target: i32) -> bool {
+        match Self::valid(hand, target) {
+            Some((h, t)) => {
+                let b = &self.bindings[h][t];
+                b.conds.iter().any(|c| c.kind >= 0) || b.alt.kind >= 0
+            }
+            None => false,
+        }
+    }
+
+    /// Reads one binding as parallel kind/thresh arrays (c0..c3 + alt) for
+    /// the `sel-*` UI properties.
+    pub fn binding_kinds(&self, hand: i32, target: i32) -> ([i32; 5], [i32; 5]) {
+        let mut kinds = [-1i32; 5];
+        let mut threshes = [70i32; 5];
+        if let Some((h, t)) = Self::valid(hand, target) {
+            let b = &self.bindings[h][t];
+            for i in 0..4 {
+                kinds[i] = b.conds[i].kind;
+                threshes[i] = b.conds[i].thresh;
+            }
+            kinds[4] = b.alt.kind;
+            threshes[4] = b.alt.thresh;
+        }
+        (kinds, threshes)
+    }
+
+    /// Writes one binding from the `sel-*` arrays (clamped to legal values).
+    pub fn set_binding(&mut self, hand: i32, target: i32, kinds: [i32; 5], threshes: [i32; 5]) {
+        let Some((h, t)) = Self::valid(hand, target) else { return };
+        let sanitize = |k: i32, th: i32| Cond::new(k.clamp(-1, 4), th.clamp(5, 95));
+        self.bindings[h][t] = Binding {
+            conds: [
+                sanitize(kinds[0], threshes[0]),
+                sanitize(kinds[1], threshes[1]),
+                sanitize(kinds[2], threshes[2]),
+                sanitize(kinds[3], threshes[3]),
+            ],
+            alt: sanitize(kinds[4], threshes[4]),
+        };
+    }
+
+    /// Mirror toggle: record the flag and, when enabled, copy left → right.
+    pub fn set_mirror(&mut self, on: bool) {
+        self.mirror = on;
+        if on {
+            self.mirror_left_to_right();
+        }
+    }
+
+    pub fn mirror_left_to_right(&mut self) {
+        self.bindings[1] = self.bindings[0];
+    }
+
+    /// Reset gesture bindings to defaults (mode + mirror stay as chosen).
+    pub fn reset_defaults(&mut self) {
+        let d = GestureStore::defaults();
+        self.bindings = d.bindings;
+    }
+
+    /// Diagram part index for a target (controller SVG highlight), per the
+    /// TARGET_PART table: 0→1,1→2,2→3,3→4,4→5,5→6,6→5,7→5,8→6,9→6,10→2,11→1.
+    pub fn target_part(target: i32) -> i32 {
+        const TABLE: [i32; TARGETS] = [1, 2, 3, 4, 5, 6, 5, 5, 6, 6, 2, 1];
+        if (0..TARGETS as i32).contains(&target) {
+            TABLE[target as usize]
+        } else {
+            0
+        }
+    }
+
+    /// English target name (the UI's localized list covers 0..11; this is
+    /// the fallback for out-of-range lookups).
+    pub fn target_name(target: i32) -> &'static str {
+        const NAMES: [&str; TARGETS] = [
+            "Trigger",
+            "Grip",
+            "A",
+            "B",
+            "Trackpad",
+            "Stick",
+            "Trackpad X",
+            "Trackpad Y",
+            "Stick X",
+            "Stick Y",
+            "Grip Force",
+            "Trigger Val",
+        ];
+        if (0..TARGETS as i32).contains(&target) {
+            NAMES[target as usize]
+        } else {
+            ""
+        }
+    }
+
+    /// Loads `<user_data>/gesture_bindings.json`; missing or malformed files
+    /// fall back to defaults (never fail startup over gestures).
+    pub fn load() -> GestureStore {
+        Self::load_from(&bridge_core::paths::gesture_bindings_path())
+    }
+
+    pub fn load_from(path: &Path) -> GestureStore {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return GestureStore::defaults();
+        };
+        let Ok(doc) = serde_json::from_str::<GestureFile>(&raw) else {
+            return GestureStore::defaults();
+        };
+        let mut store = GestureStore::defaults();
+        store.input_mode = doc.input_mode.clamp(0, 2);
+        store.mirror = doc.mirror;
+        for (h, row) in doc.bindings.iter().take(HANDS).enumerate() {
+            for (t, b) in row.iter().take(TARGETS).enumerate() {
+                let sanitize = |c: Cond| Cond::new(c.kind.clamp(-1, 4), c.thresh.clamp(5, 95));
+                store.bindings[h][t] = Binding {
+                    conds: [
+                        sanitize(b.conds[0]),
+                        sanitize(b.conds[1]),
+                        sanitize(b.conds[2]),
+                        sanitize(b.conds[3]),
+                    ],
+                    alt: sanitize(b.alt),
+                };
+            }
+        }
+        store
+    }
+
+    /// Persists the whole store to the gesture bindings path.
+    pub fn save(&self) -> std::io::Result<()> {
+        self.save_to(&bridge_core::paths::gesture_bindings_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let doc = GestureFile {
+            input_mode: self.input_mode,
+            mirror: self.mirror,
+            bindings: (0..HANDS)
+                .map(|h| self.bindings[h].to_vec())
+                .collect(),
+        };
+        let text = serde_json::to_string_pretty(&doc)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        std::fs::write(path, text)
+    }
+}
+
+fn kind_name(kind: i32) -> &'static str {
+    match kind {
+        0 => "Pinch",
+        1 => "Index",
+        2 => "Middle",
+        3 => "Ring",
+        4 => "Pinky",
+        _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_path(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("cbpp-gestures-{tag}-{}.json", std::process::id()))
+    }
+
+    #[test]
+    fn defaults_match_the_spec_table() {
+        let s = GestureStore::defaults();
+        for hand in 0..HANDS {
+            // trigger = pinch
+            assert_eq!(s.bindings[hand][0].conds[0], Cond::new(0, 70));
+            assert_eq!(s.bindings[hand][0].conds[1].kind, -1);
+            // grip = 4-finger (index/middle/ring/pinky)
+            let grip: Vec<i32> = s.bindings[hand][1].conds.iter().map(|c| c.kind).collect();
+            assert_eq!(grip, vec![1, 2, 3, 4]);
+            // A = index, B = middle
+            assert_eq!(s.bindings[hand][2].conds[0].kind, 1);
+            assert_eq!(s.bindings[hand][3].conds[0].kind, 2);
+            // grip-force mirrors grip, trigger-val mirrors trigger
+            assert_eq!(s.bindings[hand][10], s.bindings[hand][1]);
+            assert_eq!(s.bindings[hand][11], s.bindings[hand][0]);
+            // trackpad/stick slots unbound
+            for t in 4..10 {
+                assert!(!s.is_bound(hand as i32, t as i32), "target {t} should be unbound");
+            }
+        }
+        assert_eq!(s.input_mode, 1);
+        assert!(s.mirror);
+    }
+
+    #[test]
+    fn summary_formats_unbound_pinch_and_multi_cond() {
+        let mut s = GestureStore::defaults();
+        assert_eq!(s.summary(0, 4), "unbound");
+        assert_eq!(s.summary(0, 0), "Pinch");
+        assert_eq!(s.summary(0, 1), "Index ≥ 70% + …");
+        assert_eq!(s.summary(0, 3), "Middle ≥ 70%");
+        // Custom threshold, single clause.
+        s.set_binding(0, 2, [1, -1, -1, -1, -1], [50, 70, 70, 70, 70]);
+        assert_eq!(s.summary(0, 2), "Index ≥ 50%");
+        // Out-of-range rows degrade safely.
+        assert_eq!(s.summary(9, 9), "unbound");
+        assert!(!s.is_bound(9, 9));
+    }
+
+    #[test]
+    fn target_part_follows_the_table() {
+        let expected = [1, 2, 3, 4, 5, 6, 5, 5, 6, 6, 2, 1];
+        for (i, want) in expected.iter().enumerate() {
+            assert_eq!(GestureStore::target_part(i as i32), *want, "target {i}");
+        }
+        assert_eq!(GestureStore::target_part(-1), 0);
+        assert_eq!(GestureStore::target_part(12), 0);
+        assert_eq!(GestureStore::target_name(0), "Trigger");
+        assert_eq!(GestureStore::target_name(11), "Trigger Val");
+        assert_eq!(GestureStore::target_name(12), "");
+    }
+
+    #[test]
+    fn save_and_load_roundtrip() {
+        let path = tmp_path("roundtrip");
+        let _ = std::fs::remove_file(&path);
+        let mut s = GestureStore::defaults();
+        s.input_mode = 2;
+        s.mirror = false;
+        s.set_binding(1, 4, [0, -1, -1, -1, 3], [70, 70, 70, 70, 40]);
+        s.save_to(&path).expect("save");
+        let loaded = GestureStore::load_from(&path);
+        assert_eq!(loaded, s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn missing_or_corrupt_file_falls_back_to_defaults() {
+        let missing = tmp_path("missing");
+        let _ = std::fs::remove_file(&missing);
+        assert_eq!(GestureStore::load_from(&missing), GestureStore::defaults());
+
+        let corrupt = tmp_path("corrupt");
+        std::fs::write(&corrupt, "{not json").expect("write corrupt");
+        assert_eq!(GestureStore::load_from(&corrupt), GestureStore::defaults());
+        let _ = std::fs::remove_file(&corrupt);
+    }
+
+    #[test]
+    fn mirror_copies_left_onto_right_and_reset_restores_defaults() {
+        let mut s = GestureStore::defaults();
+        s.set_binding(0, 5, [4, -1, -1, -1, -1], [30, 70, 70, 70, 70]);
+        s.set_mirror(true);
+        assert_eq!(s.bindings[1][5], s.bindings[0][5]);
+        assert!(s.mirror);
+        s.reset_defaults();
+        assert_eq!(s, GestureStore::defaults());
+        // Reset keeps mode + mirror as chosen.
+        s.input_mode = 0;
+        s.mirror = false;
+        s.reset_defaults();
+        assert_eq!(s.input_mode, 0);
+        assert!(!s.mirror);
+    }
+
+    #[test]
+    fn load_sanitizes_out_of_range_values() {
+        let path = tmp_path("sanitize");
+        std::fs::write(
+            &path,
+            r#"{"input_mode": 9, "mirror": false,
+                "bindings": [[{"conds":[{"kind":99,"thresh":500},{"kind":-1,"thresh":70},{"kind":-1,"thresh":70},{"kind":-1,"thresh":70}],"alt":{"kind":-1,"thresh":70}}]]}"#,
+        )
+        .expect("write");
+        let s = GestureStore::load_from(&path);
+        assert_eq!(s.input_mode, 2);
+        assert_eq!(s.bindings[0][0].conds[0], Cond::new(4, 95));
+        // Short rows leave the remaining targets at defaults.
+        assert_eq!(s.bindings[0][1], GestureStore::defaults().bindings[0][1]);
+        let _ = std::fs::remove_file(&path);
+    }
+}

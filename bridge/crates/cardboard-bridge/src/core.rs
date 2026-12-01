@@ -51,6 +51,11 @@ pub struct SettingsRowSnapshot {
     pub step_text: String,
     pub options_note: String,
     pub options: Vec<SettingsOptionSnapshot>,
+    /// Numeric driver bounds (schema truth) for controls that must snap and
+    /// clamp in the UI — Slint cannot parse the `*_text` strings.
+    pub min_value: f64,
+    pub max_value: f64,
+    pub step_value: f64,
 }
 
 /// JSON-serializable copy of AppState for GET /status and the Slint pollers.
@@ -197,6 +202,9 @@ fn settings_row_snapshot(row: &crate::app::SettingsRow, ready: bool) -> Settings
         step_text,
         options,
         options_note,
+        min_value: row.cap.min,
+        max_value: row.cap.max,
+        step_value: row.cap.step,
     }
 }
 
@@ -561,6 +569,7 @@ impl AppCore {
         let state: SharedState = Arc::new(Mutex::new(AppState::default()));
         {
             let mut s = state.lock().expect("state lock");
+            s.gestures = crate::gestures::GestureStore::load();
             s.push_log(format!("bridge v{APP_VERSION}"));
             s.push_log(format!(
                 "driver discovery: sending BRIDGE_HELLO on udp {DRIVER_DISCOVERY_PORT} (waits for BRIDGE_ACK protocol support)"
@@ -926,6 +935,70 @@ impl AppCore {
         } else {
             "sidecar not running — model applies on next bridge start".into()
         });
+    }
+    // ---- Controls-tab gesture store (T9) --------------------------------
+    // Bridge-side persistence only — no driver gesture protocol exists.
+
+    /// Row summary for the bindings list (`"unbound"` sentinel included).
+    pub fn gesture_summary(&self, hand: i32, target: i32) -> String {
+        self.state
+            .lock()
+            .map(|s| s.gestures.summary(hand, target))
+            .unwrap_or_else(|_| "unbound".into())
+    }
+
+    /// Whether a row has any live clause (main or alternate).
+    pub fn gesture_bound(&self, hand: i32, target: i32) -> bool {
+        self.state.lock().map(|s| s.gestures.is_bound(hand, target)).unwrap_or(false)
+    }
+
+    /// Reads one binding as (kinds, threshes) arrays for the `sel-*` props.
+    pub fn gesture_binding(&self, hand: i32, target: i32) -> ([i32; 5], [i32; 5]) {
+        self.state
+            .lock()
+            .map(|s| s.gestures.binding_kinds(hand, target))
+            .unwrap_or(([-1; 5], [70; 5]))
+    }
+
+    /// Writes the edited binding (called by `set-gesture-target`).
+    pub fn gesture_set(&self, hand: i32, target: i32, kinds: [i32; 5], threshes: [i32; 5]) {
+        if let Ok(mut s) = self.state.lock() {
+            s.gestures.set_binding(hand, target, kinds, threshes);
+        }
+    }
+
+    /// Mirror toggle: record the flag and copy left → right when enabled.
+    pub fn gesture_set_mirror(&self, on: bool) {
+        if let Ok(mut s) = self.state.lock() {
+            s.gestures.set_mirror(on);
+        }
+    }
+
+    /// Reset gesture bindings to defaults (mode + mirror untouched).
+    pub fn gesture_reset(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.gestures.reset_defaults();
+        }
+    }
+
+    /// Apply: fold the UI's input-mode/mirror into the store and persist
+    /// `<user_data>/gesture_bindings.json`.
+    pub fn gesture_persist(&self, input_mode: i32, mirror: bool) -> Result<(), String> {
+        {
+            let mut s = self.state.lock().map_err(|e| e.to_string())?;
+            s.gestures.input_mode = input_mode.clamp(0, 2);
+            s.gestures.mirror = mirror;
+            s.gestures.save().map_err(|e| e.to_string())?
+        }
+        Ok(())
+    }
+
+    /// Startup seed: (input_mode, mirror) for the Controls UI.
+    pub fn gesture_seed(&self) -> (i32, bool) {
+        self.state
+            .lock()
+            .map(|s| (s.gestures.input_mode, s.gestures.mirror))
+            .unwrap_or((1, true))
     }
     /// Refreshes whether the compiled driver DLL exists at the expected path.
     /// Polled by the wizard watcher and hub slow loop for the install pill.
@@ -1556,6 +1629,92 @@ fn install_driver_files(report: &dyn Fn(f32, &str)) -> Result<String, String> {
         if forced { "; vrsettings forced on" } else { "" },
     ))
 }
+
+/// §4 dashboard contract: the telemetry strip must report the values the driver
+/// is *actually running*, never the configured-but-unapplied (staged) ones.
+///
+/// Priority per metric: settings-row `effective` (runtime truth — when a change
+/// is pending, `effective` still holds the old running value) → the last values
+/// pushed over the legacy UDP path (`applied_*`) → `0`, which the UI renders as
+/// "—" while the driver is offline.
+pub fn active_stream_stats(snap: &StatusSnapshot) -> (i32, i32, i32, i32) {
+    if !snap.driver_connected {
+        return (0, 0, 0, 0);
+    }
+    let mut width = snap.applied_width;
+    let mut height = snap.applied_height;
+    let mut fps = snap.applied_fps;
+    let mut bitrate_kbps = snap.applied_bitrate_mbps.saturating_mul(1000);
+    for row in &snap.settings_rows {
+        let effective = row.effective_text.trim();
+        match row.id.as_str() {
+            "stream.width" => width = effective.parse().unwrap_or(width),
+            "stream.height" => height = effective.parse().unwrap_or(height),
+            "stream.fps" => fps = effective.parse().unwrap_or(fps),
+            "stream.bitrate_kbps" => bitrate_kbps = effective.parse().unwrap_or(bitrate_kbps),
+            _ => {}
+        }
+    }
+    (width, height, fps, bitrate_kbps)
+}
+
+/// §5 restart-required modal bookkeeping: at most one interruption per
+/// pending SteamVR-restart episode. Dismissal hides the modal without ever
+/// touching the pending settings, and suppresses re-shows until the pending
+/// state clears (which re-arms the next change).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RestartModal {
+    episode_active: bool,
+    dismissed: bool,
+}
+
+impl RestartModal {
+    /// Feed the current sample (`needs_steamvr_restart`) and get back whether
+    /// the modal should be visible now.
+    pub fn update(&mut self, needs_steamvr_restart: bool) -> bool {
+        if !needs_steamvr_restart {
+            // Episode over — re-arm so the next change can announce itself.
+            self.episode_active = false;
+            self.dismissed = false;
+        } else if !self.episode_active {
+            // Rising edge: a change just required a SteamVR restart.
+            self.episode_active = true;
+            self.dismissed = false;
+        }
+        self.episode_active && !self.dismissed
+    }
+
+    /// User dismissed the modal. Pending settings are deliberately untouched.
+    pub fn dismiss(&mut self) {
+        self.dismissed = true;
+    }
+}
+
+/// §6: parse a digits-only value, scale it by `num / den` (aspect
+/// derivation), snap to the driver's grid, and clamp to its range.
+/// `None` means the text was not a number (UI shows "Enter a number").
+/// Slint has no string→number conversion, so every typed resolution value
+/// funnels through here.
+pub fn snap_dim(text: &str, num: &str, den: &str, min: f64, max: f64, step: f64) -> Option<i64> {
+    let parse_digits = |s: &str| -> Option<f64> {
+        let t = s.trim();
+        if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        t.parse::<f64>().ok()
+    };
+    let v = parse_digits(text)?;
+    let n = parse_digits(num)?;
+    let d = parse_digits(den)?;
+    if d == 0.0 {
+        return None;
+    }
+    let raw = v * n / d;
+    let st = if step > 0.0 { step } else { 1.0 };
+    let snapped = min + ((raw - min) / st).round() * st;
+    Some(snapped.clamp(min, max) as i64)
+}
+
 #[cfg(test)]
 mod tests {
     // Core contract tests: snapshot mirrors state 1:1 with stable JSON field
@@ -1819,6 +1978,7 @@ mod tests {
             requested: serde_json::json!("libx264"),
             effective: serde_json::json!("h264_nvenc"),
             pending: true,
+            last_req: 0,
         };
 
         let online = settings_row_snapshot(&row, true);
@@ -1841,5 +2001,113 @@ mod tests {
             !offline.editable,
             "stale or disconnected driver snapshots must not be editable"
         );
+    }
+
+    /// §4: the dashboard reads runtime state — effective rows first (a pending
+    /// change must keep showing the old running value), then the last UDP
+    /// push, and nothing at all while the driver is offline. Staged UI props
+    /// (video-width/fps/bitrate) never participate.
+    #[test]
+    fn active_stream_stats_prefers_effective_rows_then_applied_then_offline() {
+        use crate::net::settings_client::{ApplyMode, SettingCap, SettingKind};
+        let base = {
+            let state: SharedState = Arc::new(Mutex::new(AppState::default()));
+            let mut s = state.lock().unwrap();
+            s.driver_connected = true;
+            s.applied_width = 2880;
+            s.applied_height = 1620;
+            s.applied_fps = 60;
+            s.applied_bitrate_mbps = 20;
+            StatusSnapshot::from(s.deref())
+        };
+
+        // Connected with no settings rows yet: last pushed values stand in.
+        let (w, h, fps, kbps) = active_stream_stats(&base);
+        assert_eq!((w, h, fps, kbps), (2880, 1620, 60, 20_000));
+
+        // Effective rows win — including when requested ≠ effective (pending):
+        // the dashboard must keep reporting the running (effective) value.
+        let mut with_rows = base.clone();
+        with_rows.settings_rows = ["stream.width", "stream.height", "stream.fps", "stream.bitrate_kbps"]
+            .iter()
+            .map(|id| crate::app::SettingsRow {
+                cap: SettingCap {
+                    id: (*id).into(),
+                    label: String::new(),
+                    label_pt_br: String::new(),
+                    description: String::new(),
+                    description_pt_br: String::new(),
+                    kind: SettingKind::Int,
+                    apply_mode: ApplyMode::StreamRestart,
+                    read_only: false,
+                    min: 0.0,
+                    max: 4096.0,
+                    step: 16.0,
+                    recommended: serde_json::json!(0),
+                    options: vec![],
+                    depends_on: None,
+                },
+                requested: serde_json::json!(1920),
+                effective: serde_json::json!(1280),
+                pending: true,
+                last_req: 0,
+            })
+            .map(|row| settings_row_snapshot(&row, true))
+            .collect();
+        let (w, h, fps, kbps) = active_stream_stats(&with_rows);
+        assert_eq!((w, h, fps, kbps), (1280, 1280, 1280, 1280));
+        assert_ne!(
+            w, 1920,
+            "configured/requested value must never surface as runtime state"
+        );
+
+        // Offline: everything zeroes out so the UI shows "—", not stale or
+        // configured numbers.
+        let mut offline = with_rows.clone();
+        offline.driver_connected = false;
+        assert_eq!(active_stream_stats(&offline), (0, 0, 0, 0));
+    }
+
+    /// §5: one modal per pending episode — dismiss suppresses repeats, the
+    /// pending state re-arms the next change, dismissal never blocks.
+    #[test]
+    fn restart_modal_shows_once_per_episode_and_rearms_after_pending_clears() {
+        let mut m = RestartModal::default();
+        // Quiet: nothing pending → never visible.
+        assert!(!m.update(false));
+        // A change requires a SteamVR restart → visible.
+        assert!(m.update(true));
+        // Still pending (next poll) → stays visible, no flicker.
+        assert!(m.update(true));
+        // User dismisses → hidden; further polls with pending stay hidden
+        // (multiple restart-required changes must not re-interrupt).
+        m.dismiss();
+        assert!(!m.update(true));
+        assert!(!m.update(true));
+        // Pending clears (applied / restart happened) → re-armed…
+        assert!(!m.update(false));
+        // …and the next change announces itself again.
+        assert!(m.update(true));
+    }
+
+    /// §6: grid snap + clamp + aspect scaling + numeric validation.
+    #[test]
+    fn snap_dim_snaps_scales_and_clamps_to_driver_bounds() {
+        // Plain snap onto the stream grid (min 320, step 16).
+        assert_eq!(snap_dim("1927", "1", "1", 320.0, 4096.0, 16.0), Some(1920));
+        // Below range clamps to min; above range clamps to max.
+        assert_eq!(snap_dim("10", "1", "1", 320.0, 4096.0, 16.0), Some(320));
+        assert_eq!(snap_dim("99999", "1", "1", 320.0, 4096.0, 16.0), Some(4096));
+        // Aspect derivation: new height from width × oldH/oldW, H grid.
+        assert_eq!(
+            snap_dim("2560", "1072", "1920", 160.0, 4096.0, 16.0),
+            Some(1424)
+        );
+        // Non-numeric / empty / trailing junk is rejected, not guessed.
+        assert_eq!(snap_dim("abc", "1", "1", 320.0, 4096.0, 16.0), None);
+        assert_eq!(snap_dim("", "1", "1", 320.0, 4096.0, 16.0), None);
+        assert_eq!(snap_dim("12a", "1", "1", 320.0, 4096.0, 16.0), None);
+        // Zero denominator is invalid.
+        assert_eq!(snap_dim("100", "1", "0", 320.0, 4096.0, 16.0), None);
     }
 }

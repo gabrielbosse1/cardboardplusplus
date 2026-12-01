@@ -85,7 +85,7 @@ fn driver_settings_tab_removed_and_all_18_schema_settings_relocated() {
                 let rest = &trimmed[pos + 1..];
                 if let Some(end) = rest.find('"') {
                     let id = &rest[..end];
-                    if !id.contains(' ') && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+                    if !id.contains(' ') && !id.ends_with('.') && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
                         schema_ids.insert(id.to_string());
                     }
                 }
@@ -145,4 +145,81 @@ fn centralized_tokens_localization_and_accessibility_annotations_present() {
     assert!(widgets.contains("accessible-role:"));
     assert!(widgets.contains("accessible-label:"));
     assert!(widgets.contains("FocusScope"));
+}
+
+#[test]
+fn stream_restart_warning_is_absent_but_steamvr_restart_warning_remains() {
+    let root = repo_root();
+    let ui_dir = root.join("bridge/crates/cardboard-bridge/ui");
+    let all = read_all_slint(&ui_dir);
+    let service = fs::read_to_string(
+        root.join("bridge/crates/cardboard-bridge/src/net/settings_service.rs"),
+    )
+    .expect("read settings_service.rs");
+
+    // Stream settings are applied by the driver's own encoder rebuild; there
+    // is no user action to perform and no UI control to perform it with.
+    assert!(!all.contains("banner-restart-stream"), "stale stream banner still wired");
+    assert!(!all.contains("restart-stream-tag"), "stale stream tag still wired");
+    assert!(!all.contains("Restart the stream to apply pending changes."));
+    assert!(!all.contains("Reinicie a transmissão para aplicar as alterações pendentes."));
+    assert!(!service.contains("needs stream restart"), "stale stream note still generated");
+
+    // SteamVR restart really is a user action and must stay visible.
+    assert!(all.contains("banner-restart-steamvr"));
+    assert!(all.contains("Restart SteamVR to apply pending changes."));
+    assert!(service.contains("needs steamvr restart"));
+}
+
+#[test]
+fn gesture_callbacks_are_declared_and_wired() {
+    // FFI parity: every Controls gesture callback the Slint side declares
+    // must be registered by main.rs (and vice versa — no dead handlers).
+    let root = repo_root();
+    let ui_dir = root.join("bridge/crates/cardboard-bridge/ui");
+    let all = read_all_slint(&ui_dir);
+    let main = fs::read_to_string(
+        root.join("bridge/crates/cardboard-bridge/src/main.rs"),
+    )
+    .expect("read main.rs");
+
+    let callbacks = [
+        "callback row-summary",
+        "callback row-bound",
+        "callback target-part",
+        "callback target-name",
+        "callback select-gesture-target",
+        "callback set-gesture-target",
+        "callback mirror-gestures",
+        "callback reset-gestures",
+        "callback apply-controls",
+    ];
+    for cb in callbacks {
+        assert!(all.contains(cb), "state.slint must declare {cb}");
+    }
+
+    let handlers = [
+        "on_row_summary",
+        "on_row_bound",
+        "on_target_part",
+        "on_target_name",
+        "on_select_gesture_target",
+        "on_set_gesture_target",
+        "on_mirror_gestures",
+        "on_reset_gestures",
+        "on_apply_controls",
+    ];
+    for h in handlers {
+        assert!(main.contains(h), "main.rs must register {h}");
+    }
+
+    // The gesture store persists beside the other per-user files.
+    let paths = fs::read_to_string(root.join("bridge/crates/bridge-core/src/paths.rs"))
+        .expect("read paths.rs");
+    assert!(paths.contains("gesture_bindings.json"));
+    let gestures = fs::read_to_string(
+        root.join("bridge/crates/cardboard-bridge/src/gestures.rs"),
+    )
+    .expect("read gestures.rs");
+    assert!(gestures.contains("gesture_bindings.json"));
 }

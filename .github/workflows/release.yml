@@ -86,6 +86,34 @@ jobs:
         path: installer/dist/*Setup-*.exe
         if-no-files-found: error
 
+  msi:
+    # Offline MSI with the same payload the web Setup.exe downloads at
+    # install time (bridge-files.zip from the bridge-files job, unpacked and
+    # embedded by WiX). No Rust needed.
+    needs: [version, bridge-files]
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Download bridge payload
+      uses: actions/download-artifact@v4
+      with:
+        name: bridge-files
+        path: msi-payload
+    - name: Unpack payload into installer/stage
+      shell: pwsh
+      run: Expand-Archive -LiteralPath msi-payload\bridge-files.zip -DestinationPath installer\stage -Force
+    - name: Build MSI (WiX)
+      run: ./scripts/compile-msi.ps1
+      shell: pwsh
+    - name: Upload MSI
+      uses: actions/upload-artifact@v4
+      with:
+        name: setup-msi
+        path: installer/dist/*.msi
+        if-no-files-found: error
+
   driver:
     needs: version
     runs-on: windows-latest
@@ -134,8 +162,89 @@ jobs:
         name: app-r${{ needs.version.outputs.count }}
         path: cardboardplusplus-android/build/outputs/apk/debug/app-debug.apk
 
+  linux-installer:
+    # Every release ships the Linux installer in all packager formats CI can
+    # produce: tar.gz (portable bundle), .deb (Debian/Ubuntu), .rpm
+    # (Fedora/RHEL). Prebuilt payload: driver .so (cmake, stub openvr like
+    # linux-driver.yml) + bridge binary (cargo) + the install scripts.
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Install build dependencies (driver + bridge + packaging)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential cmake pkg-config \
+          libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+          libvulkan-dev libx11-dev \
+          ffmpeg libfontconfig1-dev libfreetype-dev \
+          rpm
+    - name: Set up Rust
+      uses: dtolnay/rust-toolchain@stable
+    - name: Download DirectXShaderCompiler (dxc) for Linux
+      run: |
+        DXC_VERSION="v1.9.2609"
+        DXC_TAR="linux_dxc_2026_09_28.x86_x64.tar.gz"
+        curl -fsSL -o /tmp/dxc.tar.gz \
+          "https://github.com/microsoft/DirectXShaderCompiler/releases/download/${DXC_VERSION}/${DXC_TAR}"
+        sudo mkdir -p /opt/dxc
+        sudo tar -xzf /tmp/dxc.tar.gz -C /opt/dxc
+        DXC_BIN=$(find /opt/dxc -name dxc -type f | head -1)
+        echo "dxc binary: $DXC_BIN"
+        sudo ln -sf "$DXC_BIN" /usr/local/bin/dxc
+        dxc --version || true
+    - name: Create stub openvr_api.so for linking
+      # The driver references zero non-inline OpenVR symbols (all driver-API
+      # calls are inline accessors on the module context). SteamVR supplies the
+      # real openvr_api.so at load time; for a CI link a stub is sufficient and
+      # proves the driver does not depend on any OpenVR symbol at link time.
+      # Same stub as linux-driver.yml.
+      run: |
+        mkdir -p /tmp/openvr_stub
+        cat > /tmp/openvr_stub/stub.c <<'EOF'
+        /* CI stub: the driver's OpenVR driver-API calls are inline accessors
+         * (openvr_driver.h), so no real OpenVR symbols are needed at link time.
+         * SteamVR provides the context when it loads the driver .so at runtime. */
+        int __cbpp_openvr_stub(void) { return 0; }
+        EOF
+        gcc -shared -fPIC -o /tmp/openvr_stub/libopenvr_api.so /tmp/openvr_stub/stub.c
+        cp /tmp/openvr_stub/libopenvr_api.so /tmp/openvr_stub/openvr_api.so
+    - name: Bake commit count into DriverVersion.h
+      run: bash scripts/bake-driver-version.sh "${{ needs.version.outputs.count }}"
+    - name: Configure and build the driver
+      run: |
+        if ! cmake -S driver_cardboardplusplus -B driver_cardboardplusplus/build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCBPP_OPENVR_DIR=/tmp/openvr_stub > /tmp/cbpp_build.log 2>&1; then
+          tail -30 /tmp/cbpp_build.log
+          grep -iE "CMake Error|error|unknown|warning" /tmp/cbpp_build.log | head -8 | while IFS= read -r line; do echo "::error::configure: ${line:0:230}"; done
+          exit 1
+        fi
+        if ! cmake --build driver_cardboardplusplus/build --parallel "$(nproc)" >> /tmp/cbpp_build.log 2>&1; then
+          tail -40 /tmp/cbpp_build.log
+          grep -iE "error|unknown|failed|dxc" /tmp/cbpp_build.log | head -8 | while IFS= read -r line; do echo "::error::build: ${line:0:230}"; done
+          exit 1
+        fi
+        tail -3 /tmp/cbpp_build.log
+    - name: Build bridge (release)
+      run: cargo build --release --manifest-path bridge/Cargo.toml
+    - name: Package installers (tar.gz + deb + rpm)
+      run: REQUIRE_ALL=1 bash scripts/package-linux-installer.sh
+    - name: Upload Linux installers
+      uses: actions/upload-artifact@v4
+      with:
+        name: linux-installer
+        path: |
+          installer/dist/CardboardPlusPlus-*-linux-x86_64.tar.gz
+          installer/dist/CardboardPlusPlus-*-linux-x86_64.deb
+          installer/dist/CardboardPlusPlus-*-linux-x86_64.rpm
+        if-no-files-found: error
+
   publish:
-    needs: [version, bridge, bridge-files, installer, driver, apk]
+    needs: [version, bridge, bridge-files, installer, msi, driver, apk, linux-installer]
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -157,11 +266,20 @@ jobs:
         # Stable names: the web installer fetches these from latest/download.
         mv dist/bridge-files/bridge-files.zip dist/bridge-files.zip
         mv dist/setup/*Setup-*.exe dist/CardboardBridge-Setup.exe
+        # Offline MSI (stable name, mirrors CardboardBridge-Setup.exe) and the
+        # Linux installers in every packager format (tar.gz + deb + rpm).
+        mv "dist/setup-msi/"*.msi dist/CardboardPlusPlus-Setup.msi
+        EXTRA_ASSETS=(dist/CardboardPlusPlus-Setup.msi)
+        for f in dist/linux-installer/CardboardPlusPlus-*-linux-x86_64.tar.gz \
+                 dist/linux-installer/CardboardPlusPlus-*-linux-x86_64.deb \
+                 dist/linux-installer/CardboardPlusPlus-*-linux-x86_64.rpm; do
+          [ -f "$f" ] && EXTRA_ASSETS+=("$f")
+        done
         NOTES="$(git log -1 --format='%h %s')"
         if gh release view "$TAG" >/dev/null 2>&1; then
           # Re-run on the same commit: just refresh the files.
-          gh release upload "$TAG" dist/cardboard-bridge-svc-r$COUNT.exe dist/driver_cardboardplusplus-r$COUNT.dll dist/cardboardplusplus-r$COUNT.apk dist/bridge-files.zip dist/CardboardBridge-Setup.exe --clobber
+          gh release upload "$TAG" dist/cardboard-bridge-svc-r$COUNT.exe dist/driver_cardboardplusplus-r$COUNT.dll dist/cardboardplusplus-r$COUNT.apk dist/bridge-files.zip dist/CardboardBridge-Setup.exe "${EXTRA_ASSETS[@]}" --clobber
         else
-          gh release create "$TAG" dist/cardboard-bridge-svc-r$COUNT.exe dist/driver_cardboardplusplus-r$COUNT.dll dist/cardboardplusplus-r$COUNT.apk dist/bridge-files.zip dist/CardboardBridge-Setup.exe \
+          gh release create "$TAG" dist/cardboard-bridge-svc-r$COUNT.exe dist/driver_cardboardplusplus-r$COUNT.dll dist/cardboardplusplus-r$COUNT.apk dist/bridge-files.zip dist/CardboardBridge-Setup.exe "${EXTRA_ASSETS[@]}" \
             --title "r$COUNT ($SHA)" --notes "$NOTES"
         fi

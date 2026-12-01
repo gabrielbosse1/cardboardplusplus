@@ -60,6 +60,9 @@ pub struct SettingsRow {
     pub requested: serde_json::Value,
     pub effective: serde_json::Value,
     pub pending: bool,
+    /// Highest request id applied to this row; older broadcasts are discarded
+    /// so a delayed event cannot resurrect a stale pending state.
+    pub last_req: u64,
 }
 
 /// The whole settings-plane view of the driver.
@@ -166,6 +169,8 @@ pub struct AppState {
     pub driver_present: bool,
     pub steamvr_note: String,
     pub settings: SettingsView,
+    /// Controls-tab gesture bindings (loaded from gesture_bindings.json).
+    pub gestures: crate::gestures::GestureStore,
     gyro_pulse_count: u64,
     hand_pulse_count: u64,
     camera_pulse_count: u64,
@@ -224,6 +229,7 @@ impl Default for AppState {
             driver_present: false,
             steamvr_note: String::new(),
             settings: SettingsView::default(),
+            gestures: crate::gestures::GestureStore::defaults(),
             gyro_pulse_count: 0,
             hand_pulse_count: 0,
             camera_pulse_count: 0,

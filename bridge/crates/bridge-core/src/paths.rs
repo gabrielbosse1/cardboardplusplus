@@ -315,6 +315,12 @@ pub fn ui_preferences_file() -> PathBuf {
     user_data_dir().join("ui_preferences.json")
 }
 
+/// Per-user gesture bindings file: `<user_data_dir>/gesture_bindings.json`
+/// (Controls tab: mirror + input_mode + 2×12 bindings).
+pub fn gesture_bindings_path() -> PathBuf {
+    user_data_dir().join("gesture_bindings.json")
+}
+
 /// Loads UI preferences from an explicit path, falling back to safe defaults
 /// (`black` + `en`) when missing, unreadable, or malformed.
 pub fn load_ui_preferences_from(path: &std::path::Path) -> UiPreferences {

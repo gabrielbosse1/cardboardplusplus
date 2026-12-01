@@ -205,13 +205,19 @@ pub struct SetOutcome {
     pub pending: bool,
     /// "stream" or "steamvr" when the change needs that restart; "" when hot.
     pub restart: String,
+    /// Driver's reason when an apply failed (acked with pending=true).
+    pub detail: String,
+    /// Correlation id of the request, used to discard stale events later.
+    pub req: u64,
 }
 
 /// Unsolicited driver message. `Changed` fires after every committed change
-/// (from any client, including this bridge's own `set`).
+/// (from any client, including this bridge's own `set`). `req` is present when
+/// the driver attributes the change to a specific request, which lets the
+/// supervisor discard stale events that arrive after a newer ack.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Broadcast {
-    Changed { id: String, requested: Json, effective: Json, pending: bool },
+    Changed { id: String, requested: Json, effective: Json, pending: bool, req: Option<u64> },
     RestartRequired { level: String, id: String },
     State(Vec<SettingState>),
 }
@@ -489,6 +495,8 @@ impl SettingsClient {
             effective: reply.get("effective").cloned().unwrap_or(Json::Null),
             pending: reply.get("pending").and_then(|v| v.as_bool()).unwrap_or(false),
             restart: reply.get("restart").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            detail: reply.get("detail").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            req: reply.get("req").and_then(|v| v.as_u64()).unwrap_or(0),
         })
     }
 
@@ -506,6 +514,8 @@ impl SettingsClient {
             effective: reply.get("effective").cloned().unwrap_or(Json::Null),
             pending: reply.get("pending").and_then(|v| v.as_bool()).unwrap_or(false),
             restart: reply.get("restart").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            detail: reply.get("detail").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            req: reply.get("req").and_then(|v| v.as_u64()).unwrap_or(0),
         })
     }
 
@@ -523,6 +533,8 @@ impl SettingsClient {
             effective: reply.get("effective").cloned().unwrap_or(Json::Null),
             pending: reply.get("pending").and_then(|v| v.as_bool()).unwrap_or(false),
             restart: reply.get("restart").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            detail: reply.get("detail").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            req: reply.get("req").and_then(|v| v.as_u64()).unwrap_or(0),
         })
     }
 
@@ -551,6 +563,8 @@ impl SettingsClient {
             effective: reply.get("effective").cloned().unwrap_or(Json::Null),
             pending: reply.get("pending").and_then(|v| v.as_bool()).unwrap_or(false),
             restart: reply.get("restart").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            detail: reply.get("detail").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            req: reply.get("req").and_then(|v| v.as_u64()).unwrap_or(0),
         })
     }
 
@@ -628,14 +642,22 @@ fn error_from_reply(doc: &Json) -> ClientError {
     ClientError::DriverRejected { code, message }
 }
 
-/// Converts an unsolicited document into a Broadcast when it is one.
+fn req_of(doc: &Json) -> Option<u64> {
+    doc.get("req").and_then(|v| v.as_u64())
+}
+
+/// Converts an unsolicited document into a Broadcast when it is one. An ack
+/// that arrives after its request timed out is folded as a late change rather
+/// than dropped, so a driver-applied value still reaches the UI.
 fn broadcast_from_doc(doc: &Json) -> Option<Broadcast> {
+    let req = req_of(doc);
     match classify(doc) {
-        DocKind::Changed => Some(Broadcast::Changed {
+        DocKind::Changed | DocKind::Ack => Some(Broadcast::Changed {
             id: doc.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             requested: doc.get("requested").cloned().unwrap_or(Json::Null),
             effective: doc.get("effective").cloned().unwrap_or(Json::Null),
             pending: doc.get("pending").and_then(|v| v.as_bool()).unwrap_or(false),
+            req,
         }),
         DocKind::RestartRequired => Some(Broadcast::RestartRequired {
             level: doc.get("level").and_then(|v| v.as_str()).unwrap_or("").to_string(),
@@ -1311,7 +1333,7 @@ mod tests {
         assert_eq!(backlog.len(), 1, "the interleaved broadcast is preserved");
         assert_eq!(
             backlog[0],
-            Broadcast::Changed { id: "stream.fps".into(), requested: json!(90), effective: json!(90), pending: false }
+            Broadcast::Changed { id: "stream.fps".into(), requested: json!(90), effective: json!(90), pending: false, req: None }
         );
     }
 
@@ -1497,6 +1519,31 @@ mod tests {
         assert!(events.iter().any(|b| matches!(b, Broadcast::Changed { ref id, .. } if id == "stream.enabled")));
         assert!(events.iter().any(|b| matches!(b, Broadcast::RestartRequired { ref level, ref id } if level == "steamvr" && id == "render.width_per_eye")));
         assert!(events.iter().any(|b| matches!(b, Broadcast::State(_))));
+    }
+
+    #[test]
+    fn late_ack_is_kept_as_a_change_and_carries_its_request_id() {
+        // A reply that arrives after its request timed out must still reach
+        // the supervisor: it is the driver's authoritative applied value.
+        let driver = FakeDriver::new(|doc, replies| {
+            match doc.get("type").and_then(|v| v.as_str()) {
+                Some("hello") => replies.push(hello_reply(false)),
+                Some("set") => replies.push(
+                    json!({"type": "ack", "req": 999, "id": "stream.width",
+                           "requested": 2560, "effective": 2560, "pending": false, "restart": ""})
+                        .to_string(),
+                ),
+                _ => {}
+            }
+        });
+        let mut client = connect_and_hello(&driver);
+        assert!(client.set("stream.width", &json!(2560), SHORT).is_err(), "mismatched req cannot answer the set");
+        let events = client.poll_broadcasts(Duration::ZERO).expect("drain buffered frames");
+        assert!(
+            events.iter().any(|b| matches!(b, Broadcast::Changed { id, pending, req: Some(999), .. }
+                                            if id == "stream.width" && !*pending)),
+            "late ack was dropped: {events:?}"
+        );
     }
 
     #[test]

@@ -123,3 +123,9 @@ jobs:
     - name: Build Setup.exe
       run: ./scripts/compile-installer.ps1 -SkipBridge
       shell: pwsh
+
+    - name: Build MSI (stub payload)
+      # Offline MSI variant of the same installer: validates the generated
+      # WiX sources + toolchain on every PR without staging the real payload.
+      run: ./scripts/compile-msi.ps1 -Stub
+      shell: pwsh

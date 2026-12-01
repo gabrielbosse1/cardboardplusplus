@@ -17,6 +17,7 @@ import {
     OfflineSettingRow,
     TelemetryCell,
 } from "widgets.slint";
+import { ResolutionControl } from "resolution.slint";
 
 // Stream tab — preserves and refines the L-shaped composition:
 //   * Top-left: compact Link Pipeline & Telemetry strip (no nested metric cards).
@@ -24,258 +25,275 @@ import {
 //     honest empty/offline/waiting states.
 //   * Right column: Quality Presets, Video Stream, Headset & Optics, and
 //     collapsible Advanced Encoder settings migrated from the former Driver Settings tab.
-export component StreamPage inherits HorizontalLayout {
-    spacing: 16px;
-    padding: 16px;
+//
+// §2 responsive behavior (StreamPage):
+//   * Wide (content ≥ 780px ≈ window ≥ 900px): the L shape side-by-side. The
+//     status card can grow with the window (stretch 0.2 vs preview 1.0) instead
+//     of staying a rigid strip; the preview is aspect-fit (16:9 box letterboxed
+//     in the leftover area); the settings column is wider (300–460px).
+//   * Narrow (< 780px): a single scrolling column — status, full-width preview
+//     scaled proportionally (height = width × 9/16), then the settings panel
+//     (full width, no inner scroll; the outer ScrollView carries it).
 
-    property <bool> schema-loaded: BridgeState.settings-rows.length > 0;
+// Compact endpoint flow + tabular telemetry (left arm of the L). Can stretch
+// vertically in wide mode; content stays vertically centered (§2 growth).
+component StreamStatusCard inherits Rectangle {
+    min-height: top-inner.preferred-height;
+    border-radius: Theme.radius-lg;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
 
-    // ========== LEFT SIDE OF L: Telemetry Strip (top) + Headset Preview (bottom-left) ==========
-    VerticalLayout {
-        horizontal-stretch: 1.35;
-        min-width: 0px;
-        spacing: 14px;
+    top-inner := VerticalLayout {
+        width: 100%;
+        alignment: center;
+        padding: 14px;
+        spacing: 10px;
 
-        // Top-left arm: compact connection pipeline + tabular telemetry
-        Rectangle {
-            height: top-inner.preferred-height;
-            border-radius: Theme.radius-lg;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
-            clip: true;
+        // §7 one integrated line: ● SteamVR Driver <state> — encoder/idle —
+        // Phone <state/ip> ●. The connecting rule is accent while both ends
+        // are live and dim otherwise; state is always carried by text (never
+        // color alone) — no badges, boxes, or arrow image.
+        HorizontalLayout {
+            spacing: 8px;
 
-            top-inner := VerticalLayout {
-                width: 100%;
-                padding: 14px;
-                spacing: 10px;
-
-                // Endpoint flow: PC Driver -> Phone Headset
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: BridgeState.driver-connected ? Theme.ok : Theme.err;
-                            }
-                        }
-                        Text {
-                            text: I18n.endpoint-driver;
-                            color: Theme.text-primary;
-                            font-size: 12px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        StateTag {
-                            text: BridgeState.driver-connected
-                                ? (BridgeState.encoder-active ? BridgeState.encoder-name : I18n.status-online)
-                                : I18n.status-offline;
-                            tone: BridgeState.driver-connected ? "ok" : "err";
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        Image {
-                            source: @image-url("icons/arrow-right.svg");
-                            width: 14px;
-                            height: 14px;
-                            colorize: Theme.text-muted;
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: BridgeState.phone-connected ? Theme.ok : Theme.text-disabled;
-                            }
-                        }
-                        Text {
-                            text: I18n.endpoint-phone;
-                            color: Theme.text-primary;
-                            font-size: 12px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        StateTag {
-                            text: BridgeState.phone-connected ? BridgeState.phone-ip : I18n.status-offline;
-                            tone: BridgeState.phone-connected ? "ok" : "neutral";
-                        }
-                    }
-
-                    Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: BridgeState.driver-connected ? Theme.ok : Theme.err;
                 }
+            }
+            Text {
+                text: I18n.endpoint-driver;
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: BridgeState.driver-connected ? I18n.status-online : I18n.status-offline;
+                color: BridgeState.driver-connected ? Theme.ok : Theme.err;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
 
-                Divider {}
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Rectangle {
+                    height: 1px;
+                    background: BridgeState.driver-connected && BridgeState.phone-connected
+                        ? Theme.accent
+                        : Theme.text-disabled;
+                }
+            }
 
-                // Single flat row of key live stream metrics
-                HorizontalLayout {
-                    spacing: 10px;
-                    TelemetryCell {
-                        label: I18n.metric-resolution;
-                        value: BridgeState.video-width + "×" + BridgeState.video-height;
-                    }
-                    Rectangle { width: 1px; height: 32px; background: Theme.border; }
-                    TelemetryCell {
-                        label: I18n.metric-fps;
-                        value: (BridgeState.stream-fps > 0 ? BridgeState.stream-fps : BridgeState.fps) + " fps";
-                        tone: BridgeState.stream-fps > 0 ? "ok" : "normal";
-                    }
-                    Rectangle { width: 1px; height: 32px; background: Theme.border; }
-                    TelemetryCell {
-                        label: I18n.metric-bitrate;
-                        value: BridgeState.preview-bitrate-kbps > 0
-                            ? (Math.round(BridgeState.preview-bitrate-kbps / 1000) + " Mbps")
-                            : (BridgeState.bitrate + " Mbps");
-                    }
-                    Rectangle { width: 1px; height: 32px; background: Theme.border; }
-                    TelemetryCell {
-                        label: I18n.metric-latency;
-                        value: BridgeState.latency-ms + " ms";
-                        tone: BridgeState.latency-ms == 0 ? "normal"
-                            : BridgeState.latency-ms < 35 ? "ok"
-                            : BridgeState.latency-ms < 65 ? "warn"
-                            : "err";
-                    }
-                    Rectangle { width: 1px; height: 32px; background: Theme.border; }
-                    TelemetryCell {
-                        label: I18n.metric-decode;
-                        value: Math.round(BridgeState.net-decoded-fps) + " fps";
-                        tone: BridgeState.net-stalls > 0 ? "warn" : "normal";
-                    }
+            Text {
+                text: BridgeState.encoder-active ? BridgeState.encoder-name : I18n.status-idle;
+                color: BridgeState.encoder-active ? Theme.text-secondary : Theme.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Rectangle {
+                    height: 1px;
+                    background: BridgeState.driver-connected && BridgeState.phone-connected
+                        ? Theme.accent
+                        : Theme.text-disabled;
+                }
+            }
+
+            Text {
+                text: I18n.endpoint-phone;
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: BridgeState.phone-connected ? BridgeState.phone-ip : I18n.status-offline;
+                color: BridgeState.phone-connected ? Theme.ok : Theme.text-secondary;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: BridgeState.phone-connected ? Theme.ok : Theme.text-disabled;
                 }
             }
         }
 
-        // Bottom-left anchor of L: Headset Preview header + live optical viewport
-        VerticalLayout {
-            vertical-stretch: 1;
-            spacing: 8px;
+        Divider {}
 
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: I18n.preview-heading;
-                    color: Theme.text-primary;
-                    font-size: 14px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                if BridgeState.preview-has-frame : StateTag {
-                    text: I18n.preview-live-badge + " · " + BridgeState.preview-driver-fps + " fps";
-                    tone: "ok";
-                }
-                if BridgeState.preview-drops > 0 : StateTag {
-                    text: I18n.preview-drops-prefix + BridgeState.preview-drops;
-                    tone: "warn";
-                }
-                Rectangle { horizontal-stretch: 1; }
+        // Single flat row of key live stream metrics. Values prefer runtime
+        // (active-*) readings; "—" means offline / no sample (§1, T2).
+        HorizontalLayout {
+            spacing: 10px;
+            TelemetryCell {
+                label: I18n.metric-resolution;
+                value: BridgeState.active-width > 0
+                    ? BridgeState.active-width + "×" + BridgeState.active-height
+                    : "—";
+            }
+            Rectangle { width: 1px; height: 32px; background: Theme.border; }
+            TelemetryCell {
+                label: I18n.metric-fps;
+                value: BridgeState.active-fps > 0 ? BridgeState.active-fps + " fps" : "—";
+                tone: BridgeState.active-fps > 0 ? "ok" : "normal";
+            }
+            Rectangle { width: 1px; height: 32px; background: Theme.border; }
+            TelemetryCell {
+                label: I18n.metric-bitrate;
+                value: BridgeState.active-bitrate-kbps > 0
+                    ? (Math.round(BridgeState.active-bitrate-kbps / 1000) + " Mbps")
+                    : "—";
+            }
+            Rectangle { width: 1px; height: 32px; background: Theme.border; }
+            TelemetryCell {
+                label: I18n.metric-latency;
+                value: BridgeState.latency-ms + " ms";
+                tone: BridgeState.latency-ms == 0 ? "normal"
+                    : BridgeState.latency-ms < 35 ? "ok"
+                    : BridgeState.latency-ms < 65 ? "warn"
+                    : "err";
+            }
+            Rectangle { width: 1px; height: 32px; background: Theme.border; }
+            TelemetryCell {
+                label: I18n.metric-decode;
+                value: Math.round(BridgeState.net-decoded-fps) + " fps";
+                tone: BridgeState.net-stalls > 0 ? "warn" : "normal";
+            }
+        }
+    }
+}
 
-                // Zero-spacing wrapper around `for` so non-matching rows add 0px
-                HorizontalLayout {
-                    spacing: 0px;
-                    for r in BridgeState.settings-rows : HorizontalLayout {
-                        spacing: 0px;
-                        if r.id == "preview.enabled" : HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: I18n.preview-toggle-label;
-                                color: Theme.text-secondary;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                SwitchControl {
-                                    accessible-name: I18n.preview-toggle-label;
-                                    checked: r.value == "true" || r.value == "on" || r.value == "1";
-                                    enabled: r.editable;
-                                    toggled(next) => {
-                                        BridgeState.settings-edit("preview.enabled", next ? "on" : "off");
-                                    }
-                                }
-                            }
-                        }
-                    }
+// The 16:9 viewport frame itself: live image, or honest empty/offline state.
+component PreviewFrame inherits Rectangle {
+    border-radius: Theme.radius-lg;
+    background: Theme.viewport-bg;
+    border-width: 1px;
+    border-color: Theme.viewport-border;
+    clip: true;
+
+    if BridgeState.preview-has-frame : Image {
+        source: BridgeState.preview-frame;
+        width: 100%;
+        height: 100%;
+        image-fit: contain;
+    }
+
+    // Honest empty / waiting / offline state
+    if !BridgeState.preview-has-frame : VerticalLayout {
+        alignment: center;
+        spacing: 10px;
+        padding: 24px;
+
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: Theme.radius-lg;
+                background: Theme.viewport-surface;
+                Image {
+                    source: @image-url("icons/stream.svg");
+                    width: 22px;
+                    height: 22px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: Theme.viewport-text-dim;
                 }
             }
+        }
 
-            // Bottom-left preview frame
-            Rectangle {
-                vertical-stretch: 1;
-                min-height: 180px;
-                border-radius: Theme.radius-lg;
-                background: Theme.viewport-bg;
-                border-width: 1px;
-                border-color: Theme.viewport-border;
-                clip: true;
+        Text {
+            text: BridgeState.driver-connected ? I18n.preview-waiting-title : I18n.preview-offline-title;
+            color: Theme.viewport-text;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
 
-                if BridgeState.preview-has-frame : Image {
-                    source: BridgeState.preview-frame;
-                    width: 100%;
-                    height: 100%;
-                    image-fit: contain;
-                }
+        Text {
+            text: BridgeState.driver-connected ? I18n.preview-waiting-sub : I18n.preview-offline-sub;
+            color: Theme.viewport-text-dim;
+            font-size: 12px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
 
-                // Honest empty / waiting / offline state
-                if !BridgeState.preview-has-frame : VerticalLayout {
-                    alignment: center;
-                    spacing: 10px;
-                    padding: 24px;
+        if !BridgeState.driver-connected : HorizontalLayout {
+            alignment: center;
+            padding-top: 4px;
+            ActionButton {
+                text: I18n.wiz-open-steamvr;
+                primary: true;
+                clicked => { BridgeState.open-steamvr(); }
+            }
+        }
+    }
+}
 
-                    HorizontalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 44px;
-                            height: 44px;
-                            border-radius: Theme.radius-lg;
-                            background: Theme.viewport-surface;
-                            Image {
-                                source: @image-url("icons/stream.svg");
-                                width: 22px;
-                                height: 22px;
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                colorize: Theme.viewport-text-dim;
-                            }
-                        }
-                    }
+// Preview header (heading, live/drop badges, inline local-preview toggle) plus
+// the aspect-fit 16:9 viewport frame. In stacked mode the frame height follows
+// the width (width × 9/16); in wide mode the frame letterboxes into the
+// leftover area.
+component StreamPreviewSection inherits VerticalLayout {
+    in property <bool> stacked: false;
+    spacing: 8px;
 
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: I18n.preview-heading;
+            color: Theme.text-primary;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        if BridgeState.preview-has-frame : StateTag {
+            text: I18n.preview-live-badge + " · " + BridgeState.preview-driver-fps + " fps";
+            tone: "ok";
+        }
+        if BridgeState.preview-drops > 0 : StateTag {
+            text: I18n.preview-drops-prefix + BridgeState.preview-drops;
+            tone: "warn";
+        }
+        Rectangle { horizontal-stretch: 1; }
+
+        // Zero-spacing wrapper around `for` so non-matching rows add 0px
+        HorizontalLayout {
+            spacing: 0px;
+            for r in BridgeState.settings-rows : HorizontalLayout {
+                spacing: 0px;
+                if r.id == "preview.enabled" : HorizontalLayout {
+                    spacing: 8px;
                     Text {
-                        text: BridgeState.driver-connected ? I18n.preview-waiting-title : I18n.preview-offline-title;
-                        color: Theme.viewport-text;
-                        font-size: 14px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                    }
-
-                    Text {
-                        text: BridgeState.driver-connected ? I18n.preview-waiting-sub : I18n.preview-offline-sub;
-                        color: Theme.viewport-text-dim;
+                        text: I18n.preview-toggle-label;
+                        color: Theme.text-secondary;
                         font-size: 12px;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
+                        vertical-alignment: center;
                     }
-
-                    if !BridgeState.driver-connected : HorizontalLayout {
+                    VerticalLayout {
                         alignment: center;
-                        padding-top: 4px;
-                        ActionButton {
-                            text: I18n.wiz-open-steamvr;
-                            primary: true;
-                            clicked => { BridgeState.open-steamvr(); }
+                        SwitchControl {
+                            accessible-name: I18n.preview-toggle-label;
+                            checked: r.value == "true" || r.value == "on" || r.value == "1";
+                            enabled: r.editable;
+                            toggled(next) => {
+                                BridgeState.settings-edit("preview.enabled", next ? "on" : "off");
+                            }
                         }
                     }
                 }
@@ -283,284 +301,445 @@ export component StreamPage inherits HorizontalLayout {
         }
     }
 
-    // ========== RIGHT SIDE OF L: Stream, Optics & Advanced Encoder Settings ==========
-    Rectangle {
-        horizontal-stretch: 1.0;
-        min-width: 268px;
-        max-width: 410px;
-        background: Theme.surface;
-        border-radius: Theme.radius-lg;
-        border-width: 1px;
-        border-color: Theme.border;
-        clip: true;
+    if root.stacked : PreviewFrame {
+        width: 100%;
+        height: self.width * 9 / 16;
+    }
 
-        ScrollView {
-            width: 100%;
-            height: 100%;
-            horizontal-scrollbar-policy: always-off;
-            viewport-width: self.visible-width;
-            viewport-height: right-col.preferred-height;
+    if !root.stacked : Rectangle {
+        vertical-stretch: 1;
+        min-height: 180px;
 
-            right-col := VerticalLayout {
-                x: 0px;
-                y: 0px;
-                width: parent.visible-width;
-                padding-left: 16px;
-                padding-right: 18px;
-                padding-top: 16px;
-                padding-bottom: 18px;
-                spacing: 14px;
+        PreviewFrame {
+            width: Math.min(parent.width, parent.height * 16 / 9);
+            height: self.width * 9 / 16;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+}
 
-                // Contextual status banners (only shown when actionable)
-                if BridgeState.settings-stale : InlineBanner {
-                    text: I18n.banner-stale;
-                    tone: "warn";
-                }
-                if BridgeState.settings-recovered : InlineBanner {
-                    text: I18n.banner-recovered;
-                    tone: "warn";
-                }
-                if BridgeState.settings-restart-level == "steamvr" : InlineBanner {
-                    text: I18n.banner-restart-steamvr;
-                    tone: "warn";
-                }
-                if BridgeState.settings-restart-level == "stream" : InlineBanner {
-                    text: I18n.banner-restart-stream;
-                    tone: "warn";
-                }
-                if BridgeState.settings-error != "" && BridgeState.settings-status == "error" : InlineBanner {
-                    text: BridgeState.settings-error;
-                    tone: "err";
-                }
-                if BridgeState.settings-last-note != "" : InlineBanner {
-                    text: BridgeState.settings-last-note;
-                    tone: BridgeState.settings-last-ok ? "ok" : "err";
-                }
+// The 16:9 viewport frame itself: live image, or honest empty/offline state.
+component StreamSettingsColumn inherits VerticalLayout {
+    in property <bool> schema-loaded: false;
+    padding-left: 16px;
+    padding-right: 18px;
+    padding-top: 16px;
+    padding-bottom: 18px;
+    spacing: 14px;
 
-                // 1. Quality Presets (relocated from Driver Settings)
-                VerticalLayout {
-                    spacing: 8px;
-                    SectionHeader {
-                        title: I18n.section-presets;
-                        if BridgeState.settings-status != "ready" : StateTag {
-                            text: I18n.driver-offline-tag;
-                            tone: "neutral";
-                        }
+    // Contextual status banners (only shown when actionable)
+    if BridgeState.settings-stale : InlineBanner {
+        text: I18n.banner-stale;
+        tone: "warn";
+    }
+    if BridgeState.settings-recovered : InlineBanner {
+        text: I18n.banner-recovered;
+        tone: "warn";
+    }
+    if BridgeState.settings-restart-level == "steamvr" : InlineBanner {
+        text: I18n.banner-restart-steamvr;
+        tone: "warn";
+    }
+    if BridgeState.settings-error != "" && BridgeState.settings-status == "error" : InlineBanner {
+        text: BridgeState.settings-error;
+        tone: "err";
+    }
+    if BridgeState.settings-last-note != "" : InlineBanner {
+        text: BridgeState.settings-last-note;
+        tone: BridgeState.settings-last-ok ? "ok" : "err";
+    }
+
+    // 1. Quality Presets (relocated from Driver Settings)
+    VerticalLayout {
+        spacing: 8px;
+        SectionHeader {
+            title: I18n.section-presets;
+            if BridgeState.settings-status != "ready" : StateTag {
+                text: I18n.driver-offline-tag;
+                tone: "neutral";
+            }
+        }
+        SegmentedTrack {
+            SegmentOption {
+                text: I18n.preset-potato;
+                horizontal-stretch: 1;
+                enabled: BridgeState.settings-status == "ready";
+                clicked => { BridgeState.settings-preset("potato"); }
+            }
+            SegmentOption {
+                text: I18n.preset-balanced;
+                horizontal-stretch: 1;
+                enabled: BridgeState.settings-status == "ready";
+                clicked => { BridgeState.settings-preset("balanced"); }
+            }
+            SegmentOption {
+                text: I18n.preset-quality;
+                horizontal-stretch: 1;
+                enabled: BridgeState.settings-status == "ready";
+                clicked => { BridgeState.settings-preset("quality"); }
+            }
+        }
+    }
+
+    Divider {}
+
+    // 2. Video Stream (Basic settings) — §3 groups: enable → resolution
+    // (T7's stepper slots in here) → fps/bitrate → adaptive + decoder caps →
+    // actions. Gaps 16px between groups; dividers between groups only.
+    VerticalLayout {
+        spacing: 16px;
+        SectionHeader { title: I18n.section-video; }
+
+        // Schema-backed live rows when driver has reported capabilities.
+        // Each group's `for` lives in a spacing-0 holder: iterations become
+        // children of the holder, so empty matches add 0px and only the
+        // holder-to-holder (group) gaps use the 16px spacing.
+        if root.schema-loaded : VerticalLayout {
+            spacing: 16px;
+
+            // Group A: enable toggle (label self-explanatory — desc hidden)
+            VerticalLayout {
+                spacing: 0px;
+                for r in BridgeState.settings-rows : VerticalLayout {
+                    spacing: 0px;
+                    if r.id == "stream.enabled" : SchemaSettingRow {
+                        setting: r;
+                        hide-desc: true;
+                    }
+                }
+            }
+
+            Divider {}
+
+            // Group B: unified resolution control (§6 — preset dropdown,
+            // custom W×H entry, aspect link; replaces the two width/height rows)
+            ResolutionControl {
+                rows: BridgeState.settings-rows;
+                id-w: "stream.width";
+                id-h: "stream.height";
+                presets: [
+                    { label: "1280×720", w: 1280, h: 720 },
+                    { label: "1920×1072", w: 1920, h: 1072 },
+                    { label: "2560×1440", w: 2560, h: 1440 },
+                    { label: "3840×2160", w: 3840, h: 2160 },
+                ];
+            }
+
+            Divider {}
+
+            // Group C: fps + bitrate (trivial rows — desc hidden)
+            VerticalLayout {
+                spacing: 0px;
+                for r in BridgeState.settings-rows : VerticalLayout {
+                    spacing: 0px;
+                    if r.id == "stream.fps"
+                    || r.id == "stream.bitrate_kbps" : SchemaSettingRow {
+                        setting: r;
+                        hide-desc: true;
+                    }
+                }
+            }
+
+            Divider {}
+
+            // Group D: adaptive (keeps description + depends note) and the
+            // read-only decoder caps (descriptions clarify the units/meaning)
+            VerticalLayout {
+                spacing: 0px;
+                for r in BridgeState.settings-rows : VerticalLayout {
+                    spacing: 0px;
+                    if r.id == "stream.adaptive_bitrate"
+                    || r.id == "decoder.cap_width"
+                    || r.id == "decoder.cap_height" : SchemaSettingRow { setting: r; }
+                }
+            }
+        }
+
+        // Staged controls when driver schema is not yet connected
+        if !root.schema-loaded : VerticalLayout {
+            spacing: 10px;
+            StepperRow {
+                label: I18n.res-width-label;
+                value: BridgeState.video-width;
+                min: 640;
+                max: 4096;
+                step: 64;
+                unit: "px";
+                changed(v) => { BridgeState.video-width = v; }
+            }
+            StepperRow {
+                label: I18n.res-height-label;
+                value: BridgeState.video-height;
+                min: 480;
+                max: 2160;
+                step: 32;
+                unit: "px";
+                changed(v) => { BridgeState.video-height = v; }
+            }
+            StepperRow {
+                label: I18n.target-fps-label;
+                value: BridgeState.fps;
+                min: 30;
+                max: 120;
+                step: 15;
+                unit: "fps";
+                changed(v) => { BridgeState.fps = v; }
+            }
+            StepperRow {
+                label: I18n.bitrate-label;
+                value: BridgeState.bitrate;
+                min: 2;
+                max: 100;
+                step: 2;
+                unit: "Mbps";
+                changed(v) => { BridgeState.bitrate = v; }
+            }
+        }
+
+        // Divider between the last settings group and the actions row
+        // (schema mode — staged controls never had one here).
+        if root.schema-loaded : Divider {}
+
+        // Link Test & Apply actions
+        HorizontalLayout {
+            spacing: 8px;
+            padding-top: 4px;
+            if !root.schema-loaded : ActionButton {
+                text: I18n.apply-stream-btn;
+                primary: true;
+                horizontal-stretch: 1;
+                clicked => {
+                    BridgeState.apply-settings(
+                        BridgeState.video-width,
+                        BridgeState.video-height,
+                        BridgeState.fps,
+                        BridgeState.bitrate,
+                        BridgeState.encoder-index
+                    );
+                }
+            }
+            ActionButton {
+                text: BridgeState.link-test-active ? I18n.testing-link-btn : I18n.test-link-btn;
+                enabled: !BridgeState.link-test-active && BridgeState.driver-connected && BridgeState.phone-connected;
+                horizontal-stretch: 1;
+                clicked => { BridgeState.test-link(); }
+            }
+        }
+
+        if BridgeState.link-test-note != "" : Text {
+            text: BridgeState.link-test-note;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+
+    Divider {}
+
+    // 3. Headset & Optics (relocated render.* and headset.ipd_meters)
+    VerticalLayout {
+        spacing: 6px;
+        SectionHeader { title: I18n.section-optics; }
+
+        if root.schema-loaded : VerticalLayout {
+            spacing: 16px;
+
+            // Unified render resolution control (§6): preset dropdown,
+            // custom per-eye entry, aspect link — replaces the two rows.
+            ResolutionControl {
+                rows: BridgeState.settings-rows;
+                id-w: "render.width_per_eye";
+                id-h: "render.height_per_eye";
+                presets: [
+                    { label: "960×1080", w: 960, h: 1080 },
+                    { label: "1280×1440", w: 1280, h: 1440 },
+                    { label: "1920×2160", w: 1920, h: 2160 },
+                ];
+            }
+
+            Divider {}
+
+            // Zero-spacing holder: without it the `for` iterations become
+            // direct children of the spacing:16px group layout and the eight
+            // empty wrappers each punch a 16px hole (128px of dead space
+            // between the resolution control and the IPD row).
+            VerticalLayout {
+                spacing: 0px;
+                for r in BridgeState.settings-rows : VerticalLayout {
+                    spacing: 0px;
+                    if r.id == "headset.ipd_meters" : SchemaSettingRow { setting: r; }
+                }
+            }
+        }
+
+        if !root.schema-loaded : VerticalLayout {
+            spacing: 4px;
+            OfflineSettingRow { label: I18n.eye-width-label; }
+            OfflineSettingRow { label: I18n.eye-height-label; }
+            OfflineSettingRow { label: I18n.ipd-label; description: I18n.ipd-desc; }
+        }
+    }
+
+    Divider {}
+
+    // 4. Progressive Disclosure: Advanced Encoder
+    VerticalLayout {
+        spacing: 8px;
+        DisclosureHeader {
+            title: I18n.section-advanced-encoder;
+            summary: BridgeState.encoder-name;
+            open <=> BridgeState.stream-advanced-open;
+        }
+
+        if BridgeState.stream-advanced-open : VerticalLayout {
+            spacing: 8px;
+            padding-left: 4px;
+
+            if root.schema-loaded : VerticalLayout {
+                spacing: 0px;
+                for r in BridgeState.settings-rows : VerticalLayout {
+                    spacing: 0px;
+                    if r.id == "encoder.name"
+                    || r.id == "encoder.preset"
+                    || r.id == "encoder.rate_control"
+                    || r.id == "encoder.gop" : VerticalLayout {
+                        spacing: 0px;
+                        SchemaSettingRow { setting: r; }
+                        Divider {}
+                    }
+                }
+            }
+
+            if !root.schema-loaded : VerticalLayout {
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: I18n.encoder-mode-label;
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
                     }
                     SegmentedTrack {
                         SegmentOption {
-                            text: I18n.preset-potato;
-                            horizontal-stretch: 1;
-                            enabled: BridgeState.settings-status == "ready";
-                            clicked => { BridgeState.settings-preset("potato"); }
+                            text: I18n.encoder-gpu;
+                            active: BridgeState.encoder-index == 0;
+                            clicked => { BridgeState.encoder-index = 0; }
                         }
                         SegmentOption {
-                            text: I18n.preset-balanced;
-                            horizontal-stretch: 1;
-                            enabled: BridgeState.settings-status == "ready";
-                            clicked => { BridgeState.settings-preset("balanced"); }
-                        }
-                        SegmentOption {
-                            text: I18n.preset-quality;
-                            horizontal-stretch: 1;
-                            enabled: BridgeState.settings-status == "ready";
-                            clicked => { BridgeState.settings-preset("quality"); }
+                            text: I18n.encoder-cpu;
+                            active: BridgeState.encoder-index == 1;
+                            clicked => { BridgeState.encoder-index = 1; }
                         }
                     }
                 }
+                OfflineSettingRow { label: I18n.encoder-preset-label; }
+                OfflineSettingRow { label: I18n.encoder-rc-label; }
+                OfflineSettingRow { label: I18n.encoder-gop-label; }
+            }
+        }
+    }
+}
 
-                Divider {}
+// Surface container for the settings column. The ScrollView is unconditional
+// (a Rectangle's preferred-height ignores `if`-conditional children — that
+// collapsed the stacked panel to 0) and preferred-height is bound straight to
+// the column: stacked mode then grows the panel to its content (the outer
+// page ScrollView carries it), while wide mode fills the column height and
+// scrolls internally when the content is taller.
+component StreamSettingsPanel inherits Rectangle {
+    in property <bool> schema-loaded: false;
+    background: Theme.surface;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    preferred-height: settings-col.preferred-height;
 
-                // 2. Video Stream (Basic settings)
-                VerticalLayout {
-                    spacing: 8px;
-                    SectionHeader { title: I18n.section-video; }
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        horizontal-scrollbar-policy: always-off;
+        viewport-width: self.visible-width;
+        viewport-height: settings-col.preferred-height;
 
-                    // Schema-backed live rows when driver has reported capabilities
-                    if root.schema-loaded : VerticalLayout {
-                        spacing: 0px;
-                        for r in BridgeState.settings-rows : VerticalLayout {
-                            spacing: 0px;
-                            if r.id == "stream.enabled"
-                            || r.id == "stream.width"
-                            || r.id == "stream.height"
-                            || r.id == "stream.fps"
-                            || r.id == "stream.bitrate_kbps"
-                            || r.id == "stream.adaptive_bitrate"
-                            || r.id == "decoder.cap_width"
-                            || r.id == "decoder.cap_height" : VerticalLayout {
-                                spacing: 0px;
-                                SchemaSettingRow { setting: r; }
-                                Divider {}
-                            }
-                        }
-                    }
+        settings-col := StreamSettingsColumn {
+            x: 0px;
+            y: 0px;
+            width: parent.visible-width;
+            schema-loaded: root.schema-loaded;
+        }
+    }
+}
 
-                    // Staged controls when driver schema is not yet connected
-                    if !root.schema-loaded : VerticalLayout {
-                        spacing: 10px;
-                        StepperRow {
-                            label: I18n.res-width-label;
-                            value: BridgeState.video-width;
-                            min: 640;
-                            max: 4096;
-                            step: 64;
-                            unit: "px";
-                            changed(v) => { BridgeState.video-width = v; }
-                        }
-                        StepperRow {
-                            label: I18n.res-height-label;
-                            value: BridgeState.video-height;
-                            min: 480;
-                            max: 2160;
-                            step: 32;
-                            unit: "px";
-                            changed(v) => { BridgeState.video-height = v; }
-                        }
-                        StepperRow {
-                            label: I18n.target-fps-label;
-                            value: BridgeState.fps;
-                            min: 30;
-                            max: 120;
-                            step: 15;
-                            unit: "fps";
-                            changed(v) => { BridgeState.fps = v; }
-                        }
-                        StepperRow {
-                            label: I18n.bitrate-label;
-                            value: BridgeState.bitrate;
-                            min: 2;
-                            max: 100;
-                            step: 2;
-                            unit: "Mbps";
-                            changed(v) => { BridgeState.bitrate = v; }
-                        }
-                    }
+// §2 responsive Stream tab: side-by-side L when there is room, single
+// scrolling column below the breakpoint (never a horizontally clipped page).
+export component StreamPage inherits Rectangle {
+    property <bool> schema-loaded: BridgeState.settings-rows.length > 0;
+    // Breakpoint: the L needs ~300px settings + ~430px left to stay readable
+    // (matches the app's 900px window minimum: content = window − 184 nav).
+    property <bool> wide: root.width >= 780px;
 
-                    // Link Test & Apply actions
-                    HorizontalLayout {
-                        spacing: 8px;
-                        padding-top: 4px;
-                        if !root.schema-loaded : ActionButton {
-                            text: I18n.apply-stream-btn;
-                            primary: true;
-                            horizontal-stretch: 1;
-                            clicked => {
-                                BridgeState.apply-settings(
-                                    BridgeState.video-width,
-                                    BridgeState.video-height,
-                                    BridgeState.fps,
-                                    BridgeState.bitrate,
-                                    BridgeState.encoder-index
-                                );
-                            }
-                        }
-                        ActionButton {
-                            text: BridgeState.link-test-active ? I18n.testing-link-btn : I18n.test-link-btn;
-                            enabled: !BridgeState.link-test-active && BridgeState.driver-connected && BridgeState.phone-connected;
-                            horizontal-stretch: 1;
-                            clicked => { BridgeState.test-link(); }
-                        }
-                    }
+    if root.wide : HorizontalLayout {
+        x: 16px;
+        y: 16px;
+        width: parent.width - 32px;
+        height: parent.height - 32px;
+        spacing: 16px;
 
-                    if BridgeState.link-test-note != "" : Text {
-                        text: BridgeState.link-test-note;
-                        color: Theme.text-secondary;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-                }
+        VerticalLayout {
+            horizontal-stretch: 1.6;
+            min-width: 0px;
+            spacing: 14px;
 
-                Divider {}
+            // Grows with the window (surplus splits 0.2 : 1.0 with the
+            // preview) instead of staying a rigid fixed-height strip.
+            StreamStatusCard {
+                vertical-stretch: 0.2;
+            }
+            StreamPreviewSection {
+                vertical-stretch: 1;
+                stacked: false;
+            }
+        }
 
-                // 3. Headset & Optics (relocated render.* and headset.ipd_meters)
-                VerticalLayout {
-                    spacing: 6px;
-                    SectionHeader { title: I18n.section-optics; }
+        StreamSettingsPanel {
+            horizontal-stretch: 1.0;
+            min-width: 300px;
+            max-width: 460px;
+            schema-loaded: root.schema-loaded;
+        }
+    }
 
-                    if root.schema-loaded : VerticalLayout {
-                        spacing: 0px;
-                        for r in BridgeState.settings-rows : VerticalLayout {
-                            spacing: 0px;
-                            if r.id == "render.width_per_eye"
-                            || r.id == "render.height_per_eye"
-                            || r.id == "headset.ipd_meters" : VerticalLayout {
-                                spacing: 0px;
-                                SchemaSettingRow { setting: r; }
-                                Divider {}
-                            }
-                        }
-                    }
+    if !root.wide : ScrollView {
+        x: 16px;
+        y: 16px;
+        width: parent.width - 32px;
+        height: parent.height - 32px;
+        horizontal-scrollbar-policy: always-off;
+        viewport-width: self.visible-width;
+        viewport-height: stacked-col.preferred-height;
 
-                    if !root.schema-loaded : VerticalLayout {
-                        spacing: 4px;
-                        OfflineSettingRow { label: I18n.eye-width-label; }
-                        OfflineSettingRow { label: I18n.eye-height-label; }
-                        OfflineSettingRow { label: I18n.ipd-label; description: I18n.ipd-desc; }
-                    }
-                }
+        stacked-col := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.visible-width;
+            padding: 16px;
+            spacing: 16px;
 
-                Divider {}
-
-                // 4. Progressive Disclosure: Advanced Encoder
-                VerticalLayout {
-                    spacing: 8px;
-                    DisclosureHeader {
-                        title: I18n.section-advanced-encoder;
-                        summary: BridgeState.encoder-name;
-                        open <=> BridgeState.stream-advanced-open;
-                    }
-
-                    if BridgeState.stream-advanced-open : VerticalLayout {
-                        spacing: 8px;
-                        padding-left: 4px;
-
-                        if root.schema-loaded : VerticalLayout {
-                            spacing: 0px;
-                            for r in BridgeState.settings-rows : VerticalLayout {
-                                spacing: 0px;
-                                if r.id == "encoder.name"
-                                || r.id == "encoder.preset"
-                                || r.id == "encoder.rate_control"
-                                || r.id == "encoder.gop" : VerticalLayout {
-                                    spacing: 0px;
-                                    SchemaSettingRow { setting: r; }
-                                    Divider {}
-                                }
-                            }
-                        }
-
-                        if !root.schema-loaded : VerticalLayout {
-                            spacing: 10px;
-                            HorizontalLayout {
-                                spacing: 10px;
-                                Text {
-                                    text: I18n.encoder-mode-label;
-                                    color: Theme.text-primary;
-                                    font-size: 13px;
-                                    font-weight: 500;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                }
-                                SegmentedTrack {
-                                    SegmentOption {
-                                        text: I18n.encoder-gpu;
-                                        active: BridgeState.encoder-index == 0;
-                                        clicked => { BridgeState.encoder-index = 0; }
-                                    }
-                                    SegmentOption {
-                                        text: I18n.encoder-cpu;
-                                        active: BridgeState.encoder-index == 1;
-                                        clicked => { BridgeState.encoder-index = 1; }
-                                    }
-                                }
-                            }
-                            OfflineSettingRow { label: I18n.encoder-preset-label; }
-                            OfflineSettingRow { label: I18n.encoder-rc-label; }
-                            OfflineSettingRow { label: I18n.encoder-gop-label; }
-                        }
-                    }
-                }
+            StreamStatusCard {
+                vertical-stretch: 0;
+            }
+            StreamPreviewSection {
+                vertical-stretch: 0;
+                stacked: true;
+            }
+            StreamSettingsPanel {
+                vertical-stretch: 0;
+                schema-loaded: root.schema-loaded;
             }
         }
     }

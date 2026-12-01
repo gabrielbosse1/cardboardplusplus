@@ -18,7 +18,7 @@ export component SectionHeader inherits VerticalLayout {
         Text {
             text: root.title;
             color: Theme.text-primary;
-            font-size: 14px;
+            font-size: 13px;
             font-weight: 600;
             vertical-alignment: center;
             horizontal-stretch: 1;
@@ -606,6 +606,9 @@ export component SchemaSettingRow inherits VerticalLayout {
     in property <SettingsRowModel> setting;
     in property <string> override-label: "";
     in property <string> override-desc: "";
+    // §3: hide the driver-provided description on rows whose label is
+    // self-explanatory; the row keeps its control, tags, and notes.
+    in property <bool> hide-desc: false;
 
     property <string> display-label: root.override-label != "" ? root.override-label
         : (I18n.pt && root.setting.label-pt-br != "" ? root.setting.label-pt-br : root.setting.label);
@@ -633,30 +636,28 @@ export component SchemaSettingRow inherits VerticalLayout {
                 font-weight: 500;
                 wrap: word-wrap;
             }
-            if root.setting.pending
-                || root.setting.apply-mode == "steamvr_restart"
-                || (root.setting.apply-mode == "stream_restart" && root.setting.pending)
-                || root.setting.read-only : HorizontalLayout {
+            // §4: one concise tag, only while a change is actually queued.
+            // Apply-mode pre-warning lives in the description and the restart
+            // modal — no permanent "SteamVR restart" badge on every row.
+            if root.setting.pending || root.setting.read-only : HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
                 if root.setting.pending : StateTag {
-                    text: I18n.pending-tag;
+                    // Stream settings are applied by the driver's own encoder
+                    // rebuild — only a SteamVR restart is a user action, so a
+                    // stream row shows the normal Pending tag (no misleading
+                    // "restart" wording).
+                    text: root.setting.apply-mode == "steamvr_restart"
+                        ? I18n.pending-restart-tag
+                        : I18n.pending-tag;
                     tone: "warn";
-                }
-                if root.setting.apply-mode == "steamvr_restart" : StateTag {
-                    text: I18n.restart-steamvr-tag;
-                    tone: "neutral";
-                }
-                if root.setting.apply-mode == "stream_restart" && root.setting.pending : StateTag {
-                    text: I18n.restart-stream-tag;
-                    tone: "neutral";
                 }
                 if root.setting.read-only : StateTag {
                     text: I18n.read-only-tag;
                     tone: "neutral";
                 }
             }
-            if root.display-desc != "" : Text {
+            if root.display-desc != "" && !root.hide-desc : Text {
                 text: root.display-desc;
                 color: Theme.text-secondary;
                 font-size: 12px;
@@ -762,21 +763,13 @@ export component SchemaSettingRow inherits VerticalLayout {
         }
     }
 
-    // Effective vs requested comparison (shown whenever pending or divergent)
-    if root.setting.pending || (root.setting.effective != "" && root.setting.value != root.setting.effective) : HorizontalLayout {
-        spacing: 12px;
-        Text {
-            text: I18n.effective-prefix + root.setting.effective;
-            color: Theme.text-muted;
-            font-size: 11px;
-            font-family: Theme.font-mono;
-        }
-        Text {
-            text: I18n.requested-prefix + root.setting.value;
-            color: Theme.warn;
-            font-size: 11px;
-            font-family: Theme.font-mono;
-        }
+    // §4: the control above already shows the configured value — while a
+    // change is pending, show only the running ("Current") value as one line.
+    if root.setting.pending && root.setting.effective != "" : Text {
+        text: I18n.current-prefix + root.setting.effective;
+        color: Theme.text-muted;
+        font-size: 11px;
+        font-family: Theme.font-mono;
     }
 
     // Unsupported hardware option explanation
@@ -846,7 +839,7 @@ export component TelemetryCell inherits VerticalLayout {
              : root.tone == "warn" ? Theme.warn
              : root.tone == "err" ? Theme.err
              : Theme.text-primary;
-        font-size: 14px;
+        font-size: 13px;
         font-weight: 700;
         font-family: Theme.font-mono;
         overflow: elide;

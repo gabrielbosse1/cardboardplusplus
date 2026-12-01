@@ -440,12 +440,13 @@ void ControlServer::HandleSet(Client* client, const Json& doc, const Json* reqId
     ack.Set("effective", settings_->GetEffective(id->text));
     ack.Set("pending", Json::OfBool(out.pending));
     ack.Set("restart", Json::OfStr(out.restart));
+    if (!out.detail.empty()) ack.Set("detail", Json::OfStr(out.detail));
     {
         std::lock_guard<std::mutex> lock(client->write_mutex);
         SendJsonLocked(client, ack);
     }
     // Every connected client sees the authoritative change, not just the requester.
-    BroadcastChanged(id->text);
+    BroadcastChanged(id->text, reqId);
     if (!out.restart.empty()) BroadcastRestartRequired(out.restart, id->text);
 }
 
@@ -578,9 +579,10 @@ void ControlServer::BroadcastJson(const Json& doc) {
     }
 }
 
-void ControlServer::BroadcastChanged(const std::string& id) {
+void ControlServer::BroadcastChanged(const std::string& id, const Json* reqId) {
     Json doc = Json::OfObj();
     doc.Set("type", Json::OfStr("changed"));
+    if (reqId && reqId->IsNumber()) doc.Set("req", *reqId);
     doc.Set("id", Json::OfStr(id));
     doc.Set("requested", settings_->GetRequested(id));
     doc.Set("effective", settings_->GetEffective(id));
