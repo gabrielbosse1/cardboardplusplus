@@ -1992,6 +1992,7 @@ mod tests {
         assert!(!sidecar_spawn_allowed(Some("1".into()), true), "both guards together still refuse");
         assert!(sidecar_spawn_allowed(Some("0".into()), false), "only the exact sentinel disables the spawn");
     }
+    #[cfg(not(windows))]
     #[test]
     fn linux_steamvr_launch_prefers_steam_client_applaunch() {
         let client = Some(("/usr/bin/steam".into(), Vec::new()));
@@ -2001,6 +2002,7 @@ mod tests {
         assert_eq!(args, vec!["-applaunch", STEAMVR_APP_ID]);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn linux_steamvr_launch_falls_back_to_vrmonitor() {
         let vrmonitor = "/home/u/.local/share/Steam/steamapps/common/SteamVR/bin/vrmonitor.sh".into();

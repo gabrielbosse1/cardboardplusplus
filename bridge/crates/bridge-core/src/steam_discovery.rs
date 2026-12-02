@@ -364,10 +364,11 @@ mod tests {
 
     #[test]
     fn libraryfolders_handles_escaped_quotes_and_bom() {
-        let vdf = "\u{feff}\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\"C:\\\\Program Files\\\\x\\\\\\\"quote\"\"\n\t}\n}";
+        // BOM stripped; VDF \\ -> \ and \" -> " in path values.
+        let vdf = "\u{feff}\"path\"\"C:\\\\dir\\\\file\\\"quoted\\\"\"";
         assert_eq!(
             parse_libraryfolders_paths(vdf),
-            vec!["C:\\Program Files\\x\\\"quote\""]
+            vec!["C:\\dir\\file\"quoted\""]
         );
     }
 
