@@ -103,11 +103,9 @@ android {
             // (CBPP_DEBUG_KEYSTORE, decoded from CBPP_DEBUG_KEYSTORE_B64) wins
             // when present; the local file is the fallback.
             def ksPath = System.getenv('CBPP_DEBUG_KEYSTORE')
-            if (!ksPath) {
-                ksPath = file('debug.keystore').absolutePath
-            }
-            if (ksPath && new File(ksPath).exists()) {
-                storeFile ksPath
+            def ksFile = ksPath ? new File(ksPath) : file('debug.keystore')
+            if (ksFile.exists()) {
+                storeFile ksFile
                 storeType 'PKCS12'
                 storePassword System.getenv('CBPP_DEBUG_STORE_PASSWORD') ?: 'android'
                 keyAlias 'androiddebugkey'
@@ -121,7 +119,7 @@ android {
             // builds and unit tests.
             def ks = System.getenv('CBPP_RELEASE_KEYSTORE')
             if (ks) {
-                storeFile ks
+                storeFile new File(ks)
                 storeType 'PKCS12'
                 storePassword System.getenv('CBPP_RELEASE_STORE_PASSWORD')
                 keyAlias System.getenv('CBPP_RELEASE_KEY_ALIAS')
