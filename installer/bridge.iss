@@ -146,10 +146,13 @@ end;
 
 // JSON string bodies escape backslashes ("C:\\Program Files") -- unescape.
 function UnescapePath(const s: String): String;
+var
+  T: String;
 begin
-  Result := s;
-  while Pos('\\', Result) > 0 do
-    StringChangeEx(Result, '\\', '\', True);
+  T := s;
+  while Pos('\\', T) > 0 do
+    StringChangeEx(T, '\\', '\', True);
+  Result := T;
 end;
 
 // True when Root already appears as a line of List (newline-separated).
@@ -191,7 +194,7 @@ end;
 function OpenVrRuntime(const SteamRoot: String): String;
 var
   s, value: String;
-  p, brack: Integer;
+  p, brack, nextP: Integer;
 begin
   Result := '';
   if not LoadStringFromFile(SteamRoot + '\config\openvrpaths.vrpath', s) then
@@ -201,7 +204,7 @@ begin
   brack := Pos('[', Copy(s, p, 999999999));
   if brack = 0 then Exit;
   p := p + brack;
-  if QuotedAt(s, p, value, p) then
+  if QuotedAt(s, p, value, nextP) then
     Result := UnescapePath(value);
 end;
 
@@ -211,16 +214,18 @@ end;
 function LibrarySteamVrs(const SteamRoot: String): String;
 var
   vdf, value: String;
-  p: Integer;
+  p, nextP: Integer;
 begin
   Result := '';
   if not LoadStringFromFile(SteamRoot + '\steamapps\libraryfolders.vdf', vdf) then
     Exit;
   p := 1;
   // Walk every quoted string; a "path" key is followed by its value.
-  while QuotedAt(vdf, p, value, p) do begin
+  while QuotedAt(vdf, p, value, nextP) do begin
+    p := nextP;
     if value = 'path' then begin
-      if QuotedAt(vdf, p, value, p) then begin
+      if QuotedAt(vdf, p, value, nextP) then begin
+        p := nextP;
         if Result <> '' then Result := Result + #13#10;
         // VDF escapes backslashes the same way JSON does.
         Result := Result + UnescapePath(value) + '\steamapps\common\SteamVR';

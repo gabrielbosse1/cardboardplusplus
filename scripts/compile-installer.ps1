@@ -17,17 +17,29 @@ if (-not (Test-Path -LiteralPath $iscc)) {
 if (-not $iscc) { throw "Inno Setup 6 not found -- winget install --id JRSoftware.InnoSetup -e" }
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 # Native stderr must not be fatal under Stop; the exit code below is the
-# real failure signal. Capture ISCC output so failures surface as a job
-# annotation (blob-hosted job logs are not readable from every client).
+# real failure signal. Capture ISCC output to a file so failures can be
+# re-emitted as a job annotation (blob-hosted job logs are not readable
+# from every client) — file redirection cannot lose native output the way
+# pipeline capture can.
 $nativePref = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-$isccOutput = @(& $iscc (Join-Path $root "installer\bridge.iss") "/DAppVersion=$ver" "/DOutputDir=$outDir" 2>&1 | ForEach-Object { "$_" })
+$isccLog = Join-Path $outDir "iscc.log"
+& $iscc (Join-Path $root "installer\bridge.iss") "/DAppVersion=$ver" "/DOutputDir=$outDir" > $isccLog 2>&1
 $nativeExit = $LASTEXITCODE
 $ErrorActionPreference = $nativePref
-$isccOutput | ForEach-Object { Write-Host $_ }
+if (Test-Path -LiteralPath $isccLog) {
+  Get-Content -LiteralPath $isccLog | ForEach-Object { Write-Host $_ }
+}
 if ($nativeExit -ne 0) {
-  $msg = ($isccOutput -join "`n")
-  Write-Host "::error::ISCC failed (exit ${nativeExit}):`n$msg"
+  $logText = ""
+  if (Test-Path -LiteralPath $isccLog) {
+    $logText = (Get-Content -LiteralPath $isccLog -Raw) -replace "`r`n", "`n"
+  }
+  if ([string]::IsNullOrWhiteSpace($logText)) { $logText = "(ISCC produced no output)" }
+  # Workflow commands end at the first raw newline: encode newlines as %0A
+  # so the whole compiler error lands in one annotation.
+  $ann = $logText.TrimEnd() -replace "`n", "%0A"
+  Write-Host "::error::ISCC failed (exit ${nativeExit}):%0A$ann"
   throw "ISCC failed"
 }
 Write-Host "Setup built: $outDir\CardboardPlusPlus-Setup-$ver.exe" -ForegroundColor Green
