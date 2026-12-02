@@ -1,5 +1,10 @@
 # Settings audit — driver and bridge (2026-11-28)
 
+> **Historical record.** This file documents a past work phase and is kept for
+> history only; it does not describe the current code. Current behavior:
+> `ARCHITECTURE.md`, `PROTOCOL.md`, `DESIGN.md`, `docs/LINUX_PORT.md`.
+> Audio devices mentioned below were never implemented; there is no audio in the project.
+
 Every setting-like value in the driver and bridge: where it lives, who reads
 it, what it actually does, and where ownership should land under the
 driver-owned model. Statuses:

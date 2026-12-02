@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Take a PNG screenshot of the harness window via the embedded MCP server.
+"""shot.py: takes PNG screenshots of the harness window via the embedded MCP server.
 
 Usage: python3 scripts/shot.py <out.png> [more out.png ...]
-Requires scripts/mcp_harness.py running (SLINT_MCP_PORT, default 65441).
+Requires scripts/mcp_harness.py running (fixed port 65441).
+Output: the PNG files given. Side effects: none else. Dependencies: Python 3
+standard library. OS: any. Working directory: any. Idempotent: yes.
+
+Experimental local UI tooling, not used by CI. Needs the session toolchain
+described in UI_REFINE_TODO.md: /tmp/slintenv (Python slint + slint-dev with
+the system-testing/headless backend) and stub X libraries in /tmp/slintstubs.
 """
 import base64
 import json

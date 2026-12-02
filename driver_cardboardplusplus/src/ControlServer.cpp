@@ -129,7 +129,7 @@ void ControlServer::Stop() {
     }
     for (const auto& c : snapshot) {
         // Single-close protocol (see Client::sock): take ownership of the fd
-        // under write_mutex — the same mutex broadcast sends hold — so no
+        // under write_mutex (the same mutex broadcast sends hold) so no
         // send can be in flight on the fd we are about to close, and no
         // broadcast can load it after the exchange. shutdown() wakes a
         // recv() blocked on it; close() alone leaves the blocked read stuck
@@ -238,7 +238,7 @@ void ControlServer::ClientLoop(Client* client) {
         Dispatch(client, payload);
     }
     // Single-close protocol: whoever exchanges the fd out owns closing it.
-    // Stop() may have taken it already to wake this thread — then this is a
+    // Stop() may have taken it already to wake this thread: then this is a
     // no-op and Stop() closes after join; otherwise we close here. The
     // exchange+close runs under write_mutex so broadcast sends (which hold
     // the same mutex) can never operate on a closed-and-reused fd.
@@ -334,7 +334,7 @@ void ControlServer::HandleHello(Client* client, const Json& doc, const Json* req
         SendJsonLocked(client, e);
         // This handler runs on the client-loop thread itself: it must not
         // close the fd here (the loop would then poll an invalid fd for the
-        // whole 60 s idle budget before reaping). Flag the loop instead — it
+        // whole 60 s idle budget before reaping). Flag the loop instead: it
         // breaks out after Dispatch returns and closes the socket exactly
         // once through the single-close protocol in ClientLoop.
         client->close_requested.store(true, std::memory_order_release);

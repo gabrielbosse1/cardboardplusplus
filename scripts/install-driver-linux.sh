@@ -1,7 +1,24 @@
 #!/usr/bin/env bash
-# Install the Linux SteamVR driver (and the launcher entry) with the same steps
-# as scripts/install-driver.ps1: stop SteamVR, back up, copy .so + manifest +
-# resources, register the driver, enable it, refresh the app launcher.
+# install-driver-linux.sh: installs the Linux SteamVR driver.
+#
+# Linux counterpart of scripts/install-driver.ps1. Copies the driver .so,
+# its non-system runtime libraries (ldd + patchelf rpath), the manifest and
+# resources into the driver slot, registers it with vrpathreg, enables it in
+# steamvr.vrsettings and refreshes the desktop launcher entry. It does NOT
+# install the bridge binary (scripts/install-bridge-linux.sh does).
+#
+# Inputs: CBPP_DRIVER_SO (default driver_cardboardplusplus/build/
+#   libdriver_cardboardplusplus.so from scripts/compile-driver-linux.sh);
+#   CBPP_ALLOW_STOP_STEAMVR=1 to let it stop a running SteamVR first.
+# Output: driver slot = the vrpathreg-registered cardboardplusplus dir if one
+#   exists, else ~/.local/share/SteamVR/drivers/cardboardplusplus/.
+# Side effects: previous .so kept as driver_cardboardplusplus.so.bak.<time>;
+#   vrpathreg registration; steamvr.vrsettings edit; .desktop entry + icons.
+# Dependencies: bash, coreutils, ldd; patchelf (optional, from PATH or the
+#   MediaPipe venv); SteamVR installed (for vrpathreg).
+# Idempotent: yes, apart from one new .bak file per run.
+# OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
+# All installs are per-user (no root) unless noted.
 set -euo pipefail
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 here="$(cd "${scripts_dir}/.." && pwd)"

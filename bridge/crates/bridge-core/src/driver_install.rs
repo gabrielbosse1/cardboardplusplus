@@ -251,7 +251,7 @@ pub fn force_driver_enabled(steamvr_root: &str) -> Result<bool, String> {
 }
 /// Pure vrsettings transform behind force_driver_enabled: inserts/creates
 /// our section, sets enable=true, drops blocked_by_safe_mode, preserves
-/// every other key. None means "already correct, write nothing" — including
+/// every other key. None means "already correct, write nothing", including
 /// for garbage input, which is never clobbered.
 fn apply_force_enable(text: &str) -> Option<String> {
     let mut v: serde_json::Value = serde_json::from_str(text).ok()?;

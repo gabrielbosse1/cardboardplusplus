@@ -42,7 +42,7 @@ const STATE_REFRESH_EVERY: Duration = Duration::from_secs(10);
 const BROADCAST_POLL_WAIT: Duration = Duration::from_millis(250);
 
 /// Starts the supervisor thread and returns its command channel. One thread
-/// for the whole process; it never panics on protocol garbage — errors land
+/// for the whole process; it never panics on protocol garbage: errors land
 /// in AppState for the UI to show.
 pub fn spawn(state: SharedState) -> Sender<SettingsCommand> {
     spawn_on(state, CONTROL_PORT)
@@ -111,7 +111,7 @@ pub fn fold_states(rows: &mut [SettingsRow], states: &[crate::net::settings_clie
     }
 }
 
-/// True when any row is pending under the given apply mode — the UI derives
+/// True when any row is pending under the given apply mode: the UI derives
 /// its restart banner from this instead of tracking broadcast history.
 pub fn any_pending(rows: &[SettingsRow], mode: ApplyMode) -> bool {
     rows.iter().any(|r| r.pending && r.cap.apply_mode == mode)
@@ -119,7 +119,7 @@ pub fn any_pending(rows: &[SettingsRow], mode: ApplyMode) -> bool {
 
 /// Parses one UI text value against its schema entry. The bridge never
 /// invents values: whatever the user typed must survive strict parsing, and
-/// range/step checking here is a convenience pre-filter — the driver still
+/// range/step checking here is a convenience pre-filter: the driver still
 /// validates authoritatively and its verdict wins.
 pub fn parse_value_text(cap: &SettingCap, text: &str) -> Result<Json, String> {
     match cap.kind {
@@ -463,7 +463,7 @@ fn set_status(state: &SharedState, status: SettingsConnStatus) {
 }
 
 /// Transition into a non-Ready state with a user-facing error line. Rows are
-/// kept on screen but flagged stale — never silently presented as current.
+/// kept on screen but flagged stale: never silently presented as current.
 /// Logs only on an actual transition so a reconnect loop against a dead
 /// driver cannot flood the ring log.
 fn note_error(state: &SharedState, status: SettingsConnStatus, text: &str) {
@@ -801,7 +801,7 @@ mod tests {
                 let Ok(writer) = stream.try_clone() else { return };
                 *control_thread.conn.lock().unwrap() = Some(writer);
                 // Unscheduled extras (broadcasts) go out after the client has
-                // had time to finish its handshake — frames sent before
+                // had time to finish its handshake: frames sent before
                 // hello_reply are tolerated-and-dropped by the client loop.
                 let extras: Vec<String> = control_thread.extra_after_connect.lock().unwrap().clone();
                 let writer = control_thread.conn.lock().unwrap().as_ref().map(|c| c.try_clone()).transpose().ok().flatten();

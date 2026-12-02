@@ -261,10 +261,10 @@ void HmdDriver::DestroyAllSwapTextureSets(uint32_t unPid)
                     m_setByHandle.erase(set->ipcHandles[i]);
                     retired.push_back((uint64_t)set->ipcHandles[i]);
                 }
-                // Only THIS pid's entries leave m_orderedSets. The old code
-                // called m_orderedSets.clear(), which shifted the 1-based
-                // handles other live pids had published and made Present
-                // resolve their frames to the wrong set.
+                // Only THIS pid's entries leave m_orderedSets. Clearing the
+                // whole vector would shift the 1-based handles other live
+                // pids have published, and Present would resolve their
+                // frames to the wrong set.
                 m_orderedSets.erase(std::remove(m_orderedSets.begin(), m_orderedSets.end(), set),
                                     m_orderedSets.end());
                 dying.push_back(set);

@@ -10,7 +10,7 @@ import { WizardWindow } from "wizard.slint";
 
 export { SettingsOptionModel, SettingsRowModel, BridgeState, Theme, I18n, WizardWindow }
 
-// Inline status indicator in the top bar (dot + label + state — never pill-in-pill).
+// Inline status indicator in the top bar (dot + label + state: never pill-in-pill).
 component TopStatusItem inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
@@ -86,7 +86,7 @@ component TopBar inherits Rectangle {
             TopStatusItem {
                 label: I18n.top-driver;
                 value: BridgeState.driver-connected ? I18n.status-online : I18n.status-offline;
-                tone: BridgeState.driver-connected ? "ok" : "err";
+                tone: BridgeState.driver-connected ? "ok" : "neutral";
             }
             Rectangle {
                 width: 1px;
@@ -109,9 +109,11 @@ component TopBar inherits Rectangle {
                 label: I18n.top-hands;
                 value: !BridgeState.hand-enabled ? I18n.status-off
                      : BridgeState.hands-detected > 0 ? (BridgeState.hands-detected + "")
+                     : !BridgeState.camera-connected ? I18n.tracker-waiting-camera
                      : I18n.status-idle;
                 tone: !BridgeState.hand-enabled ? "neutral"
                     : BridgeState.hands-detected > 0 ? "ok"
+                    : !BridgeState.camera-connected ? "neutral"
                     : "warn";
             }
         }
@@ -126,7 +128,7 @@ component TopBar inherits Rectangle {
     }
 }
 
-// Accessible navigation rail item (clean fill highlight — no side-stripe inside a rounded pill).
+// Accessible navigation rail item (clean fill highlight: no side-stripe inside a rounded pill).
 component NavItem inherits Rectangle {
     in property <string> label;
     in property <image> icon;
@@ -187,7 +189,7 @@ component NavItem inherits Rectangle {
     }
 }
 
-// Left navigation rail — 4 cohesive tabs (Driver Settings tab completely retired).
+// Left navigation rail: 4 cohesive tabs (Driver Settings tab completely retired).
 component NavRail inherits Rectangle {
     width: 184px;
     background: Theme.rail-bg;
@@ -311,8 +313,8 @@ export component MainWindow inherits Window {
         }
     }
 
-    // §5 SteamVR restart-required modal. Application-level and dismissible
-    // (scrim click, Escape, close, Later) — dismissal only hides the modal;
+    // SteamVR restart-required modal. Application-level and dismissible
+    // (scrim click, Escape, close, Later); dismissal only hides the modal;
     // pending settings stay applied-to-be and remain visible as row tags and
     // the inline banner. Rust opens it once per pending episode.
     if BridgeState.restart-modal-open : Rectangle {

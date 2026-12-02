@@ -74,12 +74,12 @@ pub fn expected_dlls() -> Vec<String> {
         .unwrap_or_else(|| FALLBACK_DLLS.iter().map(|s| s.to_string()).collect())
 }
 /// Download URL for the matching FFmpeg bin zip. None when the manifest
-/// omits it (fully vendored checkout) — then only local copies are used.
+/// omits it (fully vendored checkout): then only local copies are used.
 pub fn bin_zip_url() -> Option<String> {
     manifest_text().and_then(|t| parse_manifest(&t).and_then(|(_, _, u)| u))
 }
 /// Manifest source priority: live file in the checkout, else the baked-in
-/// copy. Always Some — the embedded JSON is the last resort.
+/// copy. Always Some: the embedded JSON is the last resort.
 fn manifest_text() -> Option<String> {
     let from_repo = manifest_path().and_then(|p| std::fs::read_to_string(p).ok());
     if from_repo.is_some() {

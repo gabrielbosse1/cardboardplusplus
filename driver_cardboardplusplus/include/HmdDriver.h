@@ -98,7 +98,6 @@ private:
     bool ApplyHardwareCap(int capW, int capH);
     void ClampEncoderToCap();
     bool ApplyBridgeCfg(int fps, int bitrateKbps, const char* codec);
-    void ApplyStreamSettings(const cbpp::PayloadSettingsChange& settings);
     // preset/rateControl/gop are applied when non-null/non-zero; callers that
     // do not manage them (legacy BRIDGE_CFG, hardware cap) leave them unchanged.
     bool ApplyEncoderSettings(int w, int h, int fps, int bitrateBps, bool useGpu, const char* reason,
@@ -178,7 +177,7 @@ private:
     // the POSIX path had no lock at all, racing the same maps.
     std::mutex m_textureMapMutex;
     // Shared-handle values whose backing resources we destroyed (KMT handles
-    // on Windows, dma-buf fds on Linux — both are aggressively recycled by
+    // on Windows, dma-buf fds on Linux: both are aggressively recycled by
     // the kernel). The encoder thread drains this before composing so the
     // Vulkan eye-import cache cannot hit an entry whose handle value has
     // since been recycled for a DIFFERENT texture (stale samples ->

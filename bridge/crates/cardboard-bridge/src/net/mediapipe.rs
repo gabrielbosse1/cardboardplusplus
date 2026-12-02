@@ -168,9 +168,8 @@ impl MediapipeClient {
     /// The sentinel is multiplexed on the existing stream (the wire protocol
     /// selects it by length prefix), NOT delivered over a fresh connection:
     /// mediapipe_server.py serves exactly one bridge connection and
-    /// os._exit(0)s when it drops, so the old shutdown-and-reconnect shape
-    /// killed the sidecar before the config frame could be delivered and
-    /// every threshold change silently failed.
+    /// os._exit(0)s when it drops, so closing and reopening the socket to
+    /// send a config would end the sidecar before the frame is delivered.
     pub fn set_config(&self, det: f32, pres: f32, track: f32) -> bool {
         let mut buf = [0u8; 4 + 1 + 3 * 4];
         buf[0..4].copy_from_slice(&CONFIG_SENTINEL_U32.to_le_bytes());

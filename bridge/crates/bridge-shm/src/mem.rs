@@ -21,20 +21,10 @@ pub type MemResult<T> = Result<T, MemError>;
 pub fn region_name() -> String {
     format!("Local\\{}", crate::protocol::NAME_PREFIX)
 }
-#[cfg(windows)]
-/// Returns the bridge→driver command region name. Called by `CmdProducer::open`.
-pub fn cmd_region_name() -> String {
-    format!("Local\\{}", crate::protocol::CMD_NAME_PREFIX)
-}
 #[cfg(not(windows))]
 /// Returns the POSIX shm path for the driver→bridge region. Called by `BridgeConsumer::open`.
 pub fn region_name() -> String {
     format!("/{}", crate::protocol::NAME_PREFIX)
-}
-#[cfg(not(windows))]
-/// Returns the POSIX shm path for the bridge→driver command region. Called by `CmdProducer::open`.
-pub fn cmd_region_name() -> String {
-    format!("/{}", crate::protocol::CMD_NAME_PREFIX)
 }
 #[allow(dead_code)]
 /// RAII handle for one mapped shared-memory region. `handle` owns the OS object, `base`/`size` describe the mapping used by `ring.rs`.

@@ -1,6 +1,15 @@
-# Smoke-check a vrserver.txt for the driver failures that show up as a black
-# picture or a frozen frame on the phone. Run it after a repro so regressions
-# are catchable without watching SteamVR's performance graph.
+# check-driver-log.ps1: smoke-checks a SteamVR vrserver.txt for driver failures.
+#
+# Counts the log patterns that show up as a black picture or a frozen frame on
+# the phone (compose, readback and mutex failures) and fails when a count
+# exceeds its threshold. Run it manually after a repro; not called by CI.
+#
+# Inputs: -Path <vrserver.txt> (required), -MaxComposeFails (20),
+#   -MaxReadbackFails (10), -MaxMutexFails (5).
+# Output: per-pattern report on stdout; exit 1 when a threshold is exceeded.
+# Side effects: none (read-only). Dependencies: PowerShell.
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes.
 param([Parameter(Mandatory=$true)][string]$Path,
       [int]$MaxComposeFails = 20,
       [int]$MaxReadbackFails = 10,

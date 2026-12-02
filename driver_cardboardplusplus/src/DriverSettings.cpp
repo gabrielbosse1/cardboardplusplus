@@ -158,8 +158,8 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
     };
 
     // Encoder group. The advertised option set derives from the platform
-    // candidate list (EncoderProbe.h): encoders outside it — AMF on Linux,
-    // VAAPI on Windows — are never offered, so an explicit request for them
+    // candidate list (EncoderProbe.h): encoders outside it (AMF on Linux,
+    // VAAPI on Windows) are never offered, so an explicit request for them
     // is refused at validation instead of dead-locking the stream. Platform
     // candidates start supported=true and are corrected by the runtime probe
     // via SetOptionSupport(); libx264 ships with every FFmpeg build.
@@ -212,15 +212,15 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
         "Video bitrate in kilobits per second.", "Taxa de bits do vídeo em kbps.",
         ApplyMode::StreamRestart, 500, 100000, 500, 20000);
     Bool("stream.adaptive_bitrate", "Adaptive bitrate", "Taxa de bits adaptativa",
-         "Adjust bitrate to the measured link (bridge controller).",
-         "Ajusta a taxa de bits conforme o enlace medido (controlador na ponte).",
+         "Not implemented yet: the value is saved but the bitrate stays fixed.",
+         "Ainda não implementado: o valor é salvo, mas a taxa de bits fica fixa.",
          ApplyMode::Hot, false);
     Bool("preview.enabled", "Bridge preview", "Pré-visualização na ponte",
          "Localhost copy of the stream for the bridge preview window.",
          "Cópia em localhost do fluxo para a janela de pré-visualização.",
          ApplyMode::Hot, true);
 
-    // Render group — what SteamVR asks apps to render into (per eye).
+    // Render group: what SteamVR asks apps to render into (per eye).
     Int("render.width_per_eye", "Render width per eye", "Largura de renderização por olho",
         "Per-eye render target reported to SteamVR (requires SteamVR restart).",
         "Alvo de renderização por olho informado ao SteamVR (requer reiniciar o SteamVR).",
@@ -262,9 +262,9 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
         for (auto& d : s) {
             if (d.id == "stream.adaptive_bitrate") {
                 d.depends_on = "stream.enabled";
-                // TODO(M6): consumed by the real adaptive bitrate controller
-                // (send-side pacing from telemetry); until then toggling it
-                // has no effect beyond validation.
+                // Not implemented: no rate controller consumes this value
+                // (HmdDriver::SettingsApplyHook only accepts it), so toggling
+                // it has no effect beyond validation.
                 d.depends_equal = Json::OfBool(true);
             }
         }

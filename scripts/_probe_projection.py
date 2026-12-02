@@ -1,5 +1,12 @@
-"""Throwaway probe: report model extents and render a grid of candidate projections so
-the camera angle can be picked by eye instead of guessed. Not part of the build."""
+"""_probe_projection.py: throwaway probe for scripts/gen_knuckles_svg.py.
+
+Reports model extents and renders a grid of candidate projections so the
+camera angle can be picked by eye instead of guessed. Not part of the build
+and not referenced anywhere; kept as a manual aid for the knuckles icons.
+Inputs/dependencies: those of gen_knuckles_svg.py (STEAMVR_ROOT, numpy,
+Pillow), imported from this directory. Output: scripts/_proj_grid.png.
+OS: any with SteamVR. Working directory: any. Idempotent: yes.
+"""
 import importlib.util
 import json
 import os

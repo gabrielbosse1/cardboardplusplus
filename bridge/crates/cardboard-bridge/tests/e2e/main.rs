@@ -117,8 +117,8 @@ fn preview_survives_bursty_stream_and_decodes() {
     let data = std::fs::read(&stream).expect("test stream readable");
     let aus = split_access_units(&data);
     assert!(!aus.is_empty(), "test stream splits into access units");
-    // Production-worse send shape: every access unit is blasted as an instant
-    // burst (the driver used to overflow receivers exactly this way). The
+    // Worse-than-production send shape: every access unit is blasted as an
+    // instant burst, the pattern that overflows an unpaced receiver. The
     // preview pump must absorb it and produce decoded frames.
     driver.stream_h264(&aus);
     bridge.wait_log("decoded 1 preview frames", Duration::from_secs(25));
@@ -153,7 +153,7 @@ fn settings_post_lands_on_the_driver_wire() {
 }
 #[test]
 fn unknown_encoder_name_falls_back_on_the_wire() {
-    // E17: a config/REST typo must degrade gracefully on the BRIDGE_CFG wire
+    // A config/REST typo must degrade gracefully on the BRIDGE_CFG wire
     // (auto fallback), and case/whitespace variants must resolve correctly.
     let _gate = serial();
     if live_mode() {
@@ -415,7 +415,7 @@ fn live_bridge_status_and_wire_with_real_driver() {
     let status = live.0.get_json("/status");
     assert_eq!(status["driver_connected"], serde_json::json!(true), "SteamVR driver must be connected for live mode");
     let fps = status["preview_driver_fps"].as_i64().unwrap_or(0);
-    assert!(fps > 0, "driver reports {fps} fps â€” stream a session in SteamVR first");
+    assert!(fps > 0, "driver reports {fps} fps; stream a session in SteamVR first");
     let (code, _) = live.0.post_json("/settings", r#"{"fps":42}"#);
     assert_eq!(code, 200);
     let http = live.0;

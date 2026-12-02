@@ -1,7 +1,13 @@
-# Scenario: Controls gesture backend under the harness (T9 verification).
+# scenario_gestures.py: Controls gesture editor under the UI harness.
 # Mirrors src/gestures.rs + main.rs wiring in Python (no Rust in this
-# process) so the UI flow — select → edit → summary refresh, mirror,
-# reset, apply — can be driven end-to-end through MCP.
+# process) so the UI flow (select, edit, summary refresh, mirror, reset,
+# save) can be driven end-to-end through MCP. As in the app, saving only
+# updates the local bindings; nothing is sent to the driver.
+#
+# Experimental local UI tooling, not used by CI. Loaded by
+# scripts/mcp_harness.py --setup=<this file>, which exec's it with `win`/`mod`
+# in scope; it cannot run on its own. Inputs: none. Side effects: only on the
+# harness window state. OS/working directory: as mcp_harness.py. Idempotent: yes.
 
 HANDS, TARGETS = 2, 12
 OFF = (-1, 70)

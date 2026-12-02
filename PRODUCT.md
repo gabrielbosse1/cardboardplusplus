@@ -13,30 +13,33 @@ adaptive
 
 ## Product Purpose
 
-Cardboard++ brings high-end VR features — hand tracking, finger tracking, SteamVR compatibility — to the cheapest VR hardware: Google Cardboard. The desktop app (Cardboard++) is the installer, hub, and control plane for the entire system. It walks first-time users through setup, installs the driver and app, and lives as the ongoing monitoring and settings surface.
+Cardboard++ brings high-end VR features (camera hand tracking with a full finger skeleton, SteamVR compatibility) to the cheapest VR hardware: Google Cardboard. The desktop app (Cardboard++) is the installer, hub, and control plane for the entire system. It walks first-time users through setup, installs the driver and app, and lives as the ongoing monitoring and settings surface.
 
 ## Positioning
 
-Cardboard++ is the only open-source, full-package solution that turns Google Cardboard into a SteamVR-compatible VR system with hand and finger tracking. Alternatives like ALVR or Vridge mirror screens; Cardboard++ is a complete product with a desktop hub, SteamVR driver, and Android app working together — one install, everything works (goal; today it is development-only, see Constraints below and README).
+Cardboard++ is the only open-source, full-package solution that turns Google Cardboard into a SteamVR-compatible VR system with hand and finger tracking. Alternatives like ALVR or Vridge mirror screens; Cardboard++ is a complete product with a desktop hub, SteamVR driver, and Android app working together — one install, everything works (goal; today it is development-only, see Constraints below).
 
 ## Operating Context
 
-- User has a gaming PC (Windows, SteamVR installed), a Google Cardboard headset, and an Android phone.
+- User has a gaming PC (Windows; Linux is experimental) with SteamVR installed, a Google Cardboard headset, and an Android phone.
 - First-time flow: download via QR code → installer → guided walkthrough (install driver, launch SteamVR, connect phone).
 - Ongoing use: Cardboard++ desktop app stays open as the hub — monitoring connection status, adjusting stream/tracking settings, viewing diagnostics.
 - Developer flow: skip the walkthrough, go straight to the hub.
 
 ## Capabilities and Constraints
 
-- SteamVR driver (C++ DLL) captures frames, encodes H.264, streams to phone over UDP.
-- Android app decodes H.264, renders VR with Cardboard lens distortion, streams camera JPEG back.
-- Desktop hub (Rust + Slint) owns all configuration, installs driver/APK, monitors everything.
-- Hand tracking via MediaPipe on the Bridge (TCP sidecar), exposed as SteamVR tracked objects.
-- Finger tracking planned (not yet implemented).
-- 6DoF tracking planned (IMU-based, needs porting).
-- Video stays on UDP. Shared memory for control/telemetry only.
-- Windows-only for now; Linux planned after core fixes.
-- The system is not yet ready for end-user installation — currently development-only.
+Implementation status (details in `ARCHITECTURE.md`):
+
+- Implemented: SteamVR driver (C++ DLL / .so) composes, encodes H.264 and streams to the phone over UDP.
+- Implemented: Android app decodes H.264, renders VR with Cardboard lens distortion, sends rotation telemetry and camera JPEGs.
+- Implemented: desktop hub (Rust + Slint) installs the driver/APK, monitors the system and edits settings. The driver owns and persists the stream settings (protocol v2, TCP 42075); the hub is their client.
+- Implemented: hand tracking via MediaPipe on the Bridge (TCP sidecar); the driver publishes two hand devices with pose and a 31-bone finger skeleton.
+- Not implemented: gesture buttons. Controls-tab bindings are saved locally and not sent to the driver.
+- Planned: Xbox-compatible gamepads (connected to the phone or the PC) and hand gestures, both mapped through configurable bindings to emulated Meta Quest controllers and usable at the same time. See `docs/PROJECT_VISION.md`, "Input: controllers and gestures (planned)".
+- Not implemented: audio (none in any component), automatic adaptive bitrate, 6DoF positional tracking.
+- Experimental: Linux (see `docs/LINUX_PORT.md`).
+- Video stays on UDP. Shared memory carries driver telemetry to the hub.
+- Not yet ready for end users; installers exist (Windows Inno Setup/MSI, Linux scripts and packages) but the project is development-stage.
 
 ## Brand Commitments
 
@@ -46,9 +49,8 @@ Cardboard++ is the only open-source, full-package solution that turns Google Car
 ## Evidence on Hand
 
 - `logo.png` — product logo
-- `docs/PROJECT_VISION.md` — detailed architecture and vision document
-- Working prototype: Bridge UI, SteamVR driver, Android app all functional
-- README describes current state, build process, and project structure
+- `docs/PROJECT_VISION.md` — product vision; `ARCHITECTURE.md` — current implementation
+- Working prototype: Bridge UI, SteamVR driver, Android app
 
 ## Product Principles
 

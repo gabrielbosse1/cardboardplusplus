@@ -195,7 +195,7 @@ pub struct SettingState {
 }
 
 /// Direct reply to a `set` (and preset/reset): authoritative values plus the
-/// restart requirement. An apply failure is NOT an error reply — it is an ack
+/// restart requirement. An apply failure is NOT an error reply: it is an ack
 /// with `pending=true`, `effective` left at the old value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetOutcome {
@@ -281,7 +281,7 @@ pub struct SettingsClient {
 }
 impl SettingsClient {
     /// Connects with an explicit timeout. TCP success alone is NOT a usable
-    /// session — `hello` must still succeed.
+    /// session: `hello` must still succeed.
     pub fn connect(addr: SocketAddr, timeout: Duration) -> Result<Self, ClientError> {
         let stream = TcpStream::connect_timeout(&addr, timeout)
             .map_err(|e| ClientError::Offline(format!("{addr}: {e}")))?;
@@ -294,7 +294,7 @@ impl SettingsClient {
 
     /// Sends `hello` and validates the reply. Errors on a non-hello_reply
     /// answer, an `ok:false`/`unsupported_version` refusal, or a wrong
-    /// protocol number — a connected-but-incompatible driver never passes.
+    /// protocol number: a connected-but-incompatible driver never passes.
     pub fn hello(&mut self, client_name: &str, client_version: &str, timeout: Duration) -> Result<HelloInfo, ClientError> {
         let doc = json!({
             "type": "hello",
@@ -434,7 +434,7 @@ impl SettingsClient {
 
     /// Requests the settings schema. Unknown fields are ignored; a document
     /// missing required fields (or carrying unknown enum values) is a hard
-    /// schema error — the bridge never guesses what a broken entry meant.
+    /// schema error: the bridge never guesses what a broken entry meant.
     pub fn capabilities(&mut self, timeout: Duration) -> Result<Vec<SettingCap>, ClientError> {
         self.require_handshaken()?;
         let doc = json!({"type": "get_capabilities", "req": self.alloc_req()});
@@ -694,7 +694,7 @@ fn get_f64(doc: &Json, key: &str) -> Option<f64> {
 }
 
 /// Parses one capabilities entry. Strict on required fields and enum values,
-/// blind to unknown fields — that combination is what makes forward
+/// blind to unknown fields: that combination is what makes forward
 /// compatibility safe (new metadata from newer drivers is ignored, not
 /// misinterpreted).
 fn parse_cap(entry: &Json) -> Result<SettingCap, String> {
@@ -785,7 +785,7 @@ fn parse_cap(entry: &Json) -> Result<SettingCap, String> {
 // ---------- tests ----------
 //
 // The suite spins up real TCP listeners that speak (or deliberately break)
-// the wire contract, then drives the actual SettingsClient over loopback —
+// the wire contract, then drives the actual SettingsClient over loopback:
 // no serialization double, no stubs. Handlers are stateful where a scenario
 // needs it (e.g. remembering the last req to echo).
 

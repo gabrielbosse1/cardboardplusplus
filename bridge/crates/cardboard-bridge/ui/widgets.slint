@@ -2,7 +2,7 @@ import { BridgeState, SettingsRowModel } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
 
-// Clean 1px structural divider — replaces unnecessary card boxes.
+// Clean 1px structural divider: replaces unnecessary card boxes.
 export component Divider inherits Rectangle {
     height: 1px;
     background: Theme.border;
@@ -606,7 +606,7 @@ export component SchemaSettingRow inherits VerticalLayout {
     in property <SettingsRowModel> setting;
     in property <string> override-label: "";
     in property <string> override-desc: "";
-    // §3: hide the driver-provided description on rows whose label is
+    // Hides the driver-provided description on rows whose label is
     // self-explanatory; the row keeps its control, tags, and notes.
     in property <bool> hide-desc: false;
 
@@ -636,15 +636,15 @@ export component SchemaSettingRow inherits VerticalLayout {
                 font-weight: 500;
                 wrap: word-wrap;
             }
-            // §4: one concise tag, only while a change is actually queued.
+            // One concise tag, only while a change is actually queued.
             // Apply-mode pre-warning lives in the description and the restart
-            // modal — no permanent "SteamVR restart" badge on every row.
+            // modal: no permanent "SteamVR restart" badge on every row.
             if root.setting.pending || root.setting.read-only : HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
                 if root.setting.pending : StateTag {
                     // Stream settings are applied by the driver's own encoder
-                    // rebuild — only a SteamVR restart is a user action, so a
+                    // rebuild: only a SteamVR restart is a user action, so a
                     // stream row shows the normal Pending tag (no misleading
                     // "restart" wording).
                     text: root.setting.apply-mode == "steamvr_restart"
@@ -763,7 +763,7 @@ export component SchemaSettingRow inherits VerticalLayout {
         }
     }
 
-    // §4: the control above already shows the configured value — while a
+    // The control above already shows the configured value; while a
     // change is pending, show only the running ("Current") value as one line.
     if root.setting.pending && root.setting.effective != "" : Text {
         text: I18n.current-prefix + root.setting.effective;
@@ -812,7 +812,7 @@ export component OfflineSettingRow inherits HorizontalLayout {
     VerticalLayout {
         alignment: center;
         StateTag {
-            text: root.value-hint == "—" ? I18n.driver-offline-tag : root.value-hint;
+            text: root.value-hint == "—" ? I18n.settings-status-tag : root.value-hint;
             tone: "neutral";
         }
     }

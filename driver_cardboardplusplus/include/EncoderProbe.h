@@ -60,9 +60,9 @@ inline std::string RecommendEncoder(const std::vector<EncoderProbeResult>& probe
 
 // Resolves an explicit encoder request against the platform candidate list
 // and the probe evidence. A request passes through only when it is a platform
-// candidate (or libx264) AND the probe opened it; anything else — another
+// candidate (or libx264) AND the probe opened it; anything else: another
 // platform's name, a stale persisted value, an unknown id, a candidate the
-// probe could not open — resolves to the first probe-supported platform
+// probe could not open: resolves to the first probe-supported platform
 // candidate, or libx264 when none opened or no probe evidence exists, so the
 // stream ends on a working encoder instead of a codec this platform can never
 // open. Settings validation already refuses probe-unsupported values; this is

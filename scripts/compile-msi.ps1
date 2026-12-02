@@ -1,5 +1,6 @@
-# compile-msi.ps1 -- build the Cardboard++ Windows MSI (WiX v3) with the same
-# payload as the Inno Setup web installer, but embedded (offline install).
+# compile-msi.ps1: builds the offline Windows MSI (WiX v3).
+#
+# Same payload as the Inno Setup web installer, but embedded.
 #
 #   ./scripts/compile-msi.ps1            # payload = installer/stage (from
 #                                        #   scripts/stage-bridge-files.ps1)
@@ -7,11 +8,16 @@
 #   ./scripts/compile-msi.ps1 -Stub      # tiny dummy payload: validates the
 #                                        #   .wxs + toolchain on every PR
 #
-# Output: installer/dist/CardboardPlusPlus-<cargo-version>-x64.msi
-#
-# WiX v3 (candle/light): located on PATH or in the standard install dirs;
-# otherwise downloaded from the official wix3 GitHub release. File/component
-# GUIDs are deterministic (MD5 of the relative path) so rebuilds are stable.
+# Inputs: -Stub, -StageDir, -OutDir (default installer/dist).
+# Output: installer/dist/CardboardPlusPlus-<cargo-version>-x64.msi. The MSI
+#   ProductVersion must be x.y.z, so it is the Cargo package version (a
+#   tool-required field, not the release identity).
+# Side effects: WiX v3 (candle/light) is used from PATH or the standard install
+#   dirs, otherwise downloaded from the official wix3 GitHub release into a
+#   temp dir. File/component GUIDs are deterministic (MD5 of the relative
+#   path) so rebuilds are stable.
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes.
 param(
   [switch]$Stub,
   [string]$StageDir = "",

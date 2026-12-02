@@ -1,10 +1,11 @@
-//! Gesture bindings store for the Controls tab (§8): 2 hands × 12 targets ×
+//! Gesture bindings store for the Controls tab: 2 hands × 12 targets ×
 //! (4 AND conditions + 1 alternate), persisted as JSON at
 //! `<user_data>/gesture_bindings.json` (mirror + input_mode + bindings).
 //!
-//! NOTE: no driver gesture protocol exists — this is bridge-side state only.
-//! "Apply controls" persists the store (honest about the limitation); the
-//! runtime binding itself is out of scope.
+//! This is bridge-side state only. No protocol carries the bindings or the
+//! input mode to the driver, and nothing at runtime evaluates them: the
+//! Controls tab's save button only writes this file. The driver's hand
+//! devices publish pose + skeleton regardless of these values.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -15,7 +16,7 @@ pub const TARGETS: usize = 12;
 
 /// One condition clause. `kind`: −1 off, 0 pinch, 1 index, 2 middle, 3 ring,
 /// 4 pinky (matches the ConditionEditor segmented options). `thresh` is the
-/// minimum curl % (5..95, step 5) and only applies to finger kinds ≥ 1 —
+/// minimum curl % (5..95, step 5) and only applies to finger kinds ≥ 1:
 /// pinch has no threshold in the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cond {

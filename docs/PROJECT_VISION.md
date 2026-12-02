@@ -5,8 +5,9 @@
 Cardboard++ is **one product with three parts**, and the **Bridge is the product** — the
 pretty desktop hub that owns everything else. The SteamVR driver and the Android client
 are not standalone apps; they are components of the Bridge. This document is the
-authoritative description so that future agents (starting from a fresh chat) understand
-the whole project before touching any code.
+product vision. The authoritative description of what is implemented today is
+`ARCHITECTURE.md` (components, ports) and `PROTOCOL.md` (messages); where this
+document and those disagree, the code and those documents win.
 
 ## The three parts
 
@@ -17,14 +18,15 @@ the whole project before touching any code.
 │  ┌ Top bar: status, framerate, connected/not, current stream state ┐ │
 │  └──────────────────────────────────────────────────────────────────┘ │
 │  ┌ Side bar:                                                        ┐ │
-│  │  · Stream  — resolution, bitrate, speed/FPS, encoder, start/stop │ │
-│  │  · Camera  — phone camera passthrough, MediaPipe hand tracking    │ │
-│  │  · General — driver installer, client/apk installer, settings    │ │
+│  │  · Stream        — resolution, bitrate, FPS, encoder, preview    │ │
+│  │  · Hand Tracking — camera + MediaPipe status and tuning          │ │
+│  │  · Controls      — controller mode + gesture bindings (local)    │ │
+│  │  · General       — installers, theme/language, driver settings   │ │
 │  └──────────────────────────────────────────────────────────────────┘ │
 │                                                                       │
-│  OWNS: config, settings, installers, monitoring, debugging, the UI.   │
+│  OWNS: installers, monitoring, debugging, the UI; edits settings.     │
 └──────────────────────────────────────────────────────────────────────┘
-                          │ shared memory (bridge-shm) + config
+                │ UDP 42070/42074, TCP 42075 settings, SHM telemetry
               ┌───────────┴───────────┐
               ▼                       ▼
 ┌──────────────────────┐   ┌──────────────────────────────┐
@@ -44,25 +46,29 @@ the whole project before touching any code.
 
 - **Top bar** shows: connection status ("Connected/Idle/Error"), live framerate,
   whether the driver is up, whether a client is connected.
-- **Side bar** has sections:
-  - **Stream**: edit resolution, bitrate, speed/FPS, encoder selection, start/stop.
-    These settings are pushed down to the driver (and mirrored for the client).
-  - **Camera**: phone camera passthrough + hand tracking. The phone streams
+- **Side bar** has sections (current tabs: Stream, Hand Tracking, Controls, General):
+  - **Stream**: edit resolution, bitrate, FPS, encoder selection.
+    These settings are sent to the driver, which stores and applies them.
+  - **Hand Tracking**: phone camera + hand tracking. The phone streams
     camera JPEGs to the Bridge, which runs the MediaPipe hand model in a Python
     sidecar (`bridge/crates/cardboard-bridge/mediapipe_server.py`, TCP 42073);
     on-phone inference is a future option, not the current path. The hand data is sent back to the
-    SteamVR driver, which feeds it to SteamVR as bone/controller input. This means
-    hands are exposed to SteamVR apps like real tracked objects.
+    SteamVR driver, which publishes two hand devices with pose and a 31-bone
+    skeleton. Gesture-to-button input is not implemented: the **Controls** tab
+    saves bindings locally only.
   - **General**: automatic installers. The Bridge ships with the compiled driver
     and the compiled Android APK(s); from here the user can install/update the
     SteamVR driver and install the APK on the phone over ADB. It is a one-click
     installer/updater for the whole product.
 
-### 2. It owns all configuration and settings
+### 2. It is the single place to edit settings
 
-- All persistent settings live in the Bridge (not the driver, not the app).
-- The driver reads config from the Bridge; the Bridge can edit it live and the
-  driver applies it (via shared memory / a settings pipe).
+- Implemented today: the **driver** owns and persists the stream/encoder
+  settings (`driver_settings.json`); the Bridge is the editor and edits them live
+  through settings protocol v2 (TCP 42075). Bridge-only preferences (theme,
+  language, hand-model tuning, controls bindings) stay in the Bridge.
+- The vision that every setting is reachable from the Bridge still holds; the
+  storage moved to the driver so settings survive without the Bridge running.
 
 ### 3. It is the debugging/monitoring surface
 
@@ -91,7 +97,7 @@ the whole project before touching any code.
   - MediaPipe sidecar over TCP 42073, REST API on 8567
 - A **local shared-memory channel** (`bridge-shm`, `protocol.rs` mirrored by
   the driver's `BridgeProtocol.h`) additionally carries driver → Bridge
-  status/telemetry and settings. It is NOT for video frames and no new
+  status/telemetry only. It is NOT for video frames and no new
   SHM channels should be added — new data paths go over UDP/TCP.
 - The phone app decodes the UDP H264 with MediaCodec and renders. It streams
   camera JPEGs to the Bridge, which is the hand-tracking compute node
@@ -104,11 +110,60 @@ the whole project before touching any code.
   42073) and gets back 21-landmark hands, which go to the SteamVR driver.
 - Running the model **on the phone** is a future option (the phone already sends
   `0x11` hand-presence hints over telemetry); today the phone does no inference —
-  its `tracking/` folder is empty.
-- The driver exposes the hands to SteamVR as tracked skeleton/controller input, so
-  VR apps see your hands.
+  its `tracking/` folder holds only `package-info.java`.
+- The driver exposes the hands to SteamVR as tracked skeleton input (no
+  buttons), so VR apps that read the skeleton see your hands.
 - **Integration rule:** a stream that works but has no hand tracking is NOT a
   working feature. Both always activate/deactivate together, from the Bridge.
+
+## Input: controllers and gestures (planned)
+
+**Status: PLANNED. None of this is implemented yet.**
+
+The goal is configurable VR input from two sources that work together:
+
+- **Xbox-compatible gamepads.** A standard Xbox-style controller becomes a
+  VR input source.
+- **Hand gestures.** Gestures recognized from the hand-tracking pipeline
+  become input events.
+- **Configurable mapping to Meta Quest controllers.** Every gamepad
+  button/axis and every gesture can be bound to the inputs of an emulated
+  Meta Quest (Touch) controller pair in SteamVR (thumbsticks, triggers, grips,
+  A/B/X/Y, menu). Bindings are edited in the Bridge **Controls** tab.
+- **Controller on the phone or on the PC.** The gamepad can be connected to
+  either side:
+  - **Phone:** paired with the Android phone over Bluetooth; the app reads it
+    and sends the input to the PC.
+  - **PC:** connected to the computer (USB, Bluetooth or wireless adapter)
+    and read there.
+- **Gamepad and gestures at the same time.** Both sources are active
+  together and merge into the same emulated controllers (for example, hands
+  provide pose and finger skeleton while the gamepad provides buttons and
+  sticks).
+
+Starting point in the code today:
+
+- The driver's two hand devices are published as Valve Index ("knuckles")
+  controllers with a skeleton only and no buttons (`HandDriver.cpp`). The
+  comment there records a constraint the Quest switch must solve: an
+  `oculus_touch` device without a matching render model makes SteamVR draw
+  a Vive wand.
+- The Controls tab binding editor targets a Valve Index layout and saves to
+  `gesture_bindings.json` in the Bridge data dir only; nothing is sent to the
+  driver.
+- No component reads gamepads, and no wire message carries controller input.
+  (`MT_CONTROLLER_INPUT` in the SHM layout is unused and points driver →
+  Bridge, so it is not a transport for this.)
+
+Decisions still open (settle them when implementing; record the result in
+`ARCHITECTURE.md` / `PROTOCOL.md`):
+
+- Transport for phone-side gamepad input (for example a new telemetry tag on
+  UDP 42071 that the Bridge forwards on UDP 42074, like the sensors). New data
+  paths go over UDP/TCP, never new shared memory.
+- Where gamepad and gesture input merge (Bridge or driver), and the rule
+  when both drive the same Quest input.
+- Controller pose when the hands are not visible to the camera.
 
 ## Installers (General section)
 
@@ -130,16 +185,17 @@ the whole project before touching any code.
 - `crates/bridge-shm` — the shared-memory transport. `protocol.rs` defines the
   SHM layout (RegionHeader + slot ring, latest-wins). Authoritative copy for
   the SHM layout (the UDP wire contract lives in `CardboardWire.h` instead).
-- `crates/bridge-core` — consumer facade (`shm.rs` + future `glue`/`d3d11`).
-- `crates/bridge-ui` — Slint desktop UI (status, stream/camera settings,
-  installers, diagnostics; see README "Current state" for what works today).
-  This is where the real product UI goes.
+- `crates/bridge-core` — shared library: SHM consumer (`shm.rs`), paths, Steam
+  discovery, driver install, build number (`build.rs`).
+- `crates/cardboard-bridge` — the Bridge app (`cardboard-bridge-svc`) and its
+  Slint UI (`ui/*.slint`). This is the product UI.
 
-### driver_cardboardplusplus/ (C++, MSVC)
+### driver_cardboardplusplus/ (C++, MSVC on Windows, CMake on Linux)
 - SteamVR direct-mode driver: HmdDriver, VideoEncoder (H264 via ffmpeg), UDP,
   discovery (`CARDBOARD_CAP`, IP switch), controller/device factory.
-- **Bridge producer added** (`BridgeServer.h/.cpp`): creates the named shared region
-  `Local\cardboard_pp_bridge`, publishes `FrameSubmitted`/telemetry. Layout header
+- **Bridge producer** (`BridgeServer.h/.cpp`): creates the shared region
+  (`Local\cardboard_pp_bridge` on Windows, `/cardboard_pp_bridge` on Linux) and
+  publishes telemetry (the other message types are defined but unused). Layout header
   `include/BridgeProtocol.h` is the C mirror of the Rust protocol (keep in sync).
 - Wire-layout sizes were verified: payloads use NATURAL alignment (not packed).
 
@@ -164,9 +220,10 @@ the whole project before touching any code.
    frames (today). Revaluating "bridge carries video" later is allowed, but only
    as a deliberate architecture change, not a drift.
 5. Keep the existing remote test workflow: ADB over Tailscale; SteamVR drivers
-   install with DLL backup; `bridge-ui` verifies the region via WIN32 probes.
+   install with DLL backup.
 
 ## Open questions / decisions to revisit
+- Input transport and merge rules for gamepads + gestures (see "Input: controllers and gestures (planned)").
 - Whether shared memory should later carry encoded frames (vs UDP only).
 - Hand-tracking transport details (same UDP channel vs dedicated).
 - Encoder/settings push-down protocol (driver ↔ Bridge direction).

@@ -1,7 +1,16 @@
-# Installs the debug APK onto the connected phone: resolves adb.exe (SDK env
-# vars, then the default LOCALAPPDATA install), requires exactly one device,
-# then `adb install -r -g`. Ask the user for the IP first for network ADB —
-# never push to a network phone unconfirmed.
+# install-app.ps1: installs the debug APK onto the connected phone.
+#
+# Resolves adb.exe (ANDROID_HOME / ANDROID_SDK_ROOT, then the default
+# LOCALAPPDATA SDK), requires exactly one device, then `adb install -r -g`.
+# Ask the user for the IP first for network ADB; never push to a network
+# phone unconfirmed.
+#
+# Inputs: none (expects compile-app.ps1 output app-debug.apk).
+# Side effects: installs/replaces com.cardboardplusplus on the device and
+#   grants its runtime permissions.
+# Dependencies: Android SDK platform-tools (adb), one connected device.
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes (adb install -r).
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $apk = "$root\cardboardplusplus-android\build\outputs\apk\debug\app-debug.apk"

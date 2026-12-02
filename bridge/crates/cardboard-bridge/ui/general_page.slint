@@ -201,7 +201,8 @@ export component GeneralPage inherits ScrollView {
                                         tone: BridgeState.driver-present ? "ok" : "warn";
                                     }
                                     if BridgeState.settings-driver-version != "" : StateTag {
-                                        text: "v" + BridgeState.settings-driver-version;
+                                        text: BridgeState.settings-driver-version == "dev" ? I18n.dev-build-label
+                                            : I18n.build-label-prefix + BridgeState.settings-driver-version;
                                         tone: "neutral";
                                     }
                                 }
@@ -309,7 +310,7 @@ export component GeneralPage inherits ScrollView {
                             title: I18n.section-profile;
                             subtitle: I18n.profile-desc;
                             if BridgeState.settings-status != "ready" : StateTag {
-                                text: I18n.driver-offline-tag;
+                                text: I18n.settings-status-tag;
                                 tone: "neutral";
                             }
                         }
