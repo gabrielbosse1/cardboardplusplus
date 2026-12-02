@@ -220,6 +220,8 @@ jobs:
     # produce: tar.gz (portable bundle), .deb (Debian/Ubuntu), .rpm
     # (Fedora/RHEL). Prebuilt payload: driver .so (cmake, stub openvr like
     # linux-driver.yml) + bridge binary (cargo) + the install scripts.
+    # File names always name the OS and carry the release identity:
+    # CardboardPlusPlus-r<N>-linux-x86_64.{tar.gz,deb,rpm}.
     needs: version
     runs-on: ubuntu-latest
     steps:
@@ -285,7 +287,7 @@ jobs:
     - name: Build bridge (release)
       run: cargo build --release --manifest-path bridge/Cargo.toml
     - name: Package installers (tar.gz + deb + rpm)
-      run: REQUIRE_ALL=1 bash scripts/package-linux-installer.sh
+      run: REQUIRE_ALL=1 CBPP_RELEASE_ID="r${{ needs.version.outputs.count }}" bash scripts/package-linux-installer.sh
     - name: Upload Linux installers
       uses: actions/upload-artifact@v4
       with:
@@ -328,13 +330,13 @@ jobs:
         # Linux installers in every packager format (tar.gz + deb + rpm).
         mv "dist/setup-msi/"*.msi dist/CardboardPlusPlus-Setup.msi
         EXTRA_ASSETS=(dist/CardboardPlusPlus-Setup.msi)
-        # The packager names carry the Cargo package version (a tool-required
-        # field, not the release identity); publish them under stable names.
+        # Linux installers: the packager names already carry the release
+        # identity r<N> and always name the OS, so publish them as-is
+        # (CardboardPlusPlus-r<N>-linux-x86_64.{tar.gz,deb,rpm}).
         for ext in tar.gz deb rpm; do
-          for f in dist/linux-installer/CardboardPlusPlus-*-linux-x86_64."$ext"; do
+          for f in dist/linux-installer/CardboardPlusPlus-r$COUNT-linux-x86_64."$ext"; do
             [ -f "$f" ] || continue
-            mv "$f" "dist/CardboardPlusPlus-linux-x86_64.$ext"
-            EXTRA_ASSETS+=("dist/CardboardPlusPlus-linux-x86_64.$ext")
+            EXTRA_ASSETS+=("$f")
           done
         done
         NOTES="$(printf '%s\n\nCommit: %s\nCommit number: %s\n' \
