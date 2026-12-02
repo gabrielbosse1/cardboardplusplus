@@ -264,6 +264,13 @@ bool HmdDriver::ApplyHardwareCap(int capW, int capH)
     }
     capW &= ~1;
     capH &= ~1;
+    // Persist into the driver-fact store: InitializeVideoEncoder seeds
+    // m_pendingCap from GetEffective("decoder.cap_*") on the next init, so
+    // without SetFact the cap only lived in m_pendingCapW/H and a SteamVR
+    // restart (before the phone re-announces) re-initialized the encoder
+    // unclamped. SetFact is the only writer for read_only facts.
+    m_settings->SetFact("decoder.cap_width", cbpp::Json::OfInt(capW));
+    m_settings->SetFact("decoder.cap_height", cbpp::Json::OfInt(capH));
     int clampedW, clampedH, fps, bitrate;
     bool gpu;
     {

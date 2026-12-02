@@ -13,6 +13,8 @@ public class VideoManager {
   private final AppSettings appSettings;
   private VideoDecoder decoder;
   private boolean surfaceCreated = false;
+  // Guards start() against the double surface-create path (see start()).
+  private boolean receiverStarted = false;
   private Runnable reconnectAction;
   private Runnable reconfigureAction;
   private VideoWatchdog watchdog;
@@ -48,7 +50,14 @@ public class VideoManager {
     }
   }
   // Creates the decoder on a fresh video texture; called from VrActivity start and VrRenderer setup on the GL thread.
+  // Both callers fire after a resume (VrRenderer's EGL callback and
+  // VrActivity's queued event) — the second must be a no-op, or it would
+  // release the healthy decoder the first one just built and restart
+  // reception mid-handshake.
   public void onSurfaceCreated() {
+    if (surfaceCreated) {
+      return;
+    }
     if (decoder != null) {
       decoder.release();
       decoder = null;
@@ -62,11 +71,17 @@ public class VideoManager {
     Log.i(TAG, "Video decoder created (tex=" + texId + ")");
   }
   // Starts native reception plus watchdog and net-stats; called from VrActivity start and VrRenderer setup on the GL thread.
+  // Idempotent: a second call (double surface-create path) must not spawn
+  // a second receiver on the same port.
   public void start() {
     if (!surfaceCreated) {
       Log.w(TAG, "start() called before surface created; ignoring");
       return;
     }
+    if (receiverStarted) {
+      return;
+    }
+    receiverStarted = true;
     bridge.startVideoReceiver(AppConstants.VIDEO_PORT);
     Log.i(TAG, "Video receiver started on port " + AppConstants.VIDEO_PORT);
     startWatchdog();
@@ -114,6 +129,7 @@ public class VideoManager {
     }
     bridge.stopVideoReceiver();
     surfaceCreated = false;
+    receiverStarted = false;
   }
   // Reports whether the decoder surface exists; called from VrActivity startSession on the GL thread.
   public boolean isStarted() {

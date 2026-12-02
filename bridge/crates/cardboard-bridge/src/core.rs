@@ -1090,7 +1090,7 @@ impl AppCore {
         }
         let state = self.state.clone();
         thread::spawn(move || {
-            let note = match steam_launch_command() {
+            let launched = match steam_launch_command() {
                 Some((launcher, args)) => match Command::new(&launcher).args(&args).spawn() {
                     Ok(mut child) => {
                         // Own the child until it exits so the kernel reaps it;
@@ -1104,25 +1104,63 @@ impl AppCore {
                 },
                 None => {
                     if cfg!(windows) {
-                        "Steam not found (expected Steam\\steam.exe under Program Files) — open Steam and start SteamVR from Library → Tools".into()
+                        "Steam not found (HKCU SteamPath / Program Files) — open Steam and start SteamVR from Library → Tools".into()
                     } else {
                         "vrmonitor.sh not found — install SteamVR or run scripts/install-steamvr-linux.sh".into()
                     }
                 }
             };
             if let Ok(mut s) = state.lock() {
-                s.steamvr_note = note.clone();
-                s.push_log(note);
+                s.steamvr_note = launched.clone();
+                s.push_log(launched.clone());
+            }
+            // Readiness poll: a protocol launch returns before SteamVR is
+            // actually up (Steam starts, loads the runtime, spawns vrserver).
+            // Report the real outcome instead of leaving the user guessing.
+            if launched.starts_with("opening SteamVR") {
+                const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+                let deadline = std::time::Instant::now() + READY_TIMEOUT;
+                loop {
+                    if !steamvr_running_now().is_empty() {
+                        if let Ok(mut s) = state.lock() {
+                            s.steamvr_running = true;
+                            s.steamvr_note = "SteamVR is running".into();
+                            s.push_log("SteamVR is up (readiness confirmed)".into());
+                        }
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        if let Ok(mut s) = state.lock() {
+                            s.steamvr_note =
+                                "SteamVR has not started yet (60s) — check the Steam window for prompts, or start it from Library → Tools".into();
+                            let note = s.steamvr_note.clone();
+                            s.push_log(note);
+                        }
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
             }
         });
     }
-    /// Stops the sidecar child (if this bridge spawned it) at event-loop exit.
-    /// Net threads are daemon-style and end with the process.
+    /// Stops the sidecar child (if this bridge spawned it) and the preview
+    /// ffmpeg child at event-loop exit. Net threads are daemon-style and end
+    /// with the process.
     pub fn shutdown(&self) {
         if let Ok(mut proc) = self.mediapipe_proc.lock() {
             if let Some(mut child) = proc.take() {
                 let _ = child.kill();
                 let _ = child.wait();
+            }
+        }
+        // The preview decoder is a long-lived ffmpeg holding UDP 42069;
+        // leaking it past bridge exit keeps the port busy (next bridge start
+        // logs "port held by PID") and leaves an orphan process on Windows
+        // where there is no parent-reaping.
+        if let Ok(mut decode) = self.preview_decode.lock() {
+            if let Some(mut handle) = decode.take() {
+                let _ = handle.child.kill();
+                let _ = handle.child.wait();
             }
         }
         self.push_log("bridge shutting down".into());
@@ -1376,10 +1414,20 @@ const STEAMVR_APP_ID: u32 = 250820;
 const STEAMVR_PROCS: [&str; 2] = ["vrserver.exe", "vrmonitor.exe"];
 #[cfg(not(windows))]
 const STEAMVR_PROCS: [&str; 2] = ["vrserver", "vrmonitor"];
-/// Windows: steam.exe under Program Files. Linux: SteamVR's vrmonitor.sh in
-/// the native, Flatpak or Snap Steam layout.
+/// Windows: steam.exe via HKCU `SteamPath` first (Steam often lives outside
+/// Program Files — another drive, a per-user install), then the Program
+/// Files fallbacks. Linux: SteamVR's vrmonitor.sh in the native, Flatpak or
+/// Snap Steam layout.
 #[cfg(windows)]
 fn find_steam_exe() -> Option<String> {
+    // HKCU\Software\Valve\Steam\SteamPath is where Steam itself records its
+    // install root; reg query avoids a winreg dependency.
+    if let Some(root) = bridge_core::steam_discovery::query_hkcu_steam_path() {
+        let p = std::path::PathBuf::from(root).join("steam.exe");
+        if p.exists() {
+            return Some(p.to_string_lossy().into_owned());
+        }
+    }
     let dirs = [
         std::env::var("ProgramFiles(x86)").ok(),
         std::env::var("ProgramFiles").ok(),
@@ -1409,13 +1457,27 @@ fn find_steam_exe() -> Option<String> {
     candidates.into_iter().find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
 }
 /// Command line for starting SteamVR on this platform.
+///
+/// Windows passes the `steam://rungameid/<id>` protocol URI to the
+/// discovered steam.exe instead of `-applaunch`: `-applaunch` only works
+/// when Steam is already running (a cold Steam swallows the argument and
+/// just opens the window), while the URI is honored by the Steam client
+/// either way and follows the registry-resolved install root.
 fn steam_launch_command() -> Option<(String, Vec<String>)> {
-    let exe = find_steam_exe()?;
     #[cfg(windows)]
-    let args = vec!["-applaunch".to_string(), STEAMVR_APP_ID.to_string()];
+    {
+        let exe = find_steam_exe()?;
+        let uri = format!("steam://rungameid/{STEAMVR_APP_ID}");
+        Some((exe, vec![uri]))
+    }
     #[cfg(not(windows))]
-    let args = Vec::new();
-    Some((exe, args))
+    {
+        let exe = find_steam_exe()?;
+        // vrmonitor.sh launches SteamVR directly; pass no args (Steam must
+        // be running for SteamVR, which start_steamvr's readiness poll
+        // reports back to the user).
+        Some((exe, Vec::new()))
+    }
 }
 /// Matches tasklist CSV output against the SteamVR process names (first
 /// column, case-insensitive). Pure function so tests cover it without

@@ -92,6 +92,19 @@ impl MediapipeClient {
             port,
         })
     }
+    /// Wraps an already-established stream. The sidecar serves exactly one
+    /// bridge connection and exits when it drops, so readiness probes that
+    /// already paid the connect+config round-trip must hand their socket
+    /// over instead of closing it (closing would kill the sidecar before
+    /// the real client ever connects).
+    pub fn from_stream(stream: TcpStream, port: u16) -> Self {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        Self {
+            stream: Arc::new(Mutex::new(stream)),
+            port,
+        }
+    }
     /// Retry helper behind connect(): each attempt runs on its own thread with
     /// a 2s channel timeout, sleeping `delay` between attempts. Returns the
     /// last error after `retries` attempts.
@@ -147,31 +160,36 @@ impl MediapipeClient {
         }
         vec![]
     }
-    /// Live-retunes the sidecar thresholds without a restart: reconnects and
-    /// sends the sentinel frame [0xFFFFFFFF][kind=0x01][det][pres][track],
-    /// waiting for the 0x00 ack. Returns false when the sidecar is down;
-    /// the UI keeps the old thresholds in that case.
+    /// Live-retunes the sidecar thresholds without a restart: writes the
+    /// sentinel frame [0xFFFFFFFF][kind=0x01][det][pres][track] on the
+    /// connection we already hold and waits for the 0x00 ack. Returns false
+    /// when the sidecar is down; the UI keeps the old thresholds then.
+    ///
+    /// The sentinel is multiplexed on the existing stream (the wire protocol
+    /// selects it by length prefix), NOT delivered over a fresh connection:
+    /// mediapipe_server.py serves exactly one bridge connection and
+    /// os._exit(0)s when it drops, so the old shutdown-and-reconnect shape
+    /// killed the sidecar before the config frame could be delivered and
+    /// every threshold change silently failed.
     pub fn set_config(&self, det: f32, pres: f32, track: f32) -> bool {
-        if let Ok(s) = self.stream.lock() {
-            let _ = s.shutdown(std::net::Shutdown::Both);
-        }
-        let addr = format!("127.0.0.1:{}", self.port);
-        let mut stream = match Self::try_connect(&addr, 2, Duration::from_millis(100)) {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
         let mut buf = [0u8; 4 + 1 + 3 * 4];
         buf[0..4].copy_from_slice(&CONFIG_SENTINEL_U32.to_le_bytes());
         buf[4] = CONFIG_KIND_MODEL;
         buf[5..9].copy_from_slice(&det.to_le_bytes());
         buf[9..13].copy_from_slice(&pres.to_le_bytes());
         buf[13..17].copy_from_slice(&track.to_le_bytes());
+        // Hold the stream mutex across write+ack so a concurrent detect()
+        // cannot interleave a JPEG frame between the sentinel and its ack.
+        let mut stream = match self.stream.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
         if stream.write_all(&buf).is_err() {
             return false;
         }
         let _ = stream.flush();
         let mut ack = [0u8; 1];
-        stream.read_exact(&mut ack).is_ok()
+        stream.read_exact(&mut ack).is_ok() && ack[0] == 0x00
     }
     /// One request-response round: sends [u32 len][jpeg], reads the hand
     /// count, then that many [u8 handedness][f32 score][21 x 3xf32 image][21 x 3xf32 world] records.
@@ -189,6 +207,12 @@ impl MediapipeClient {
         let n = hdr[0] as usize;
         if n == 0 {
             return Some(vec![]);
+        }
+        // The sidecar caps at MAX_HANDS=2; a larger count means a corrupt
+        // byte (or a desynced stream). Treat it as a broken stream so the
+        // caller reconnects instead of blocking on 255 phantom hand records.
+        if n > 2 {
+            return None;
         }
         let mut hands = Vec::with_capacity(n);
         for _ in 0..n {
@@ -574,20 +598,19 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = channel();
+        // Single connection, single frame: the sentinel rides the same
+        // stream connect() opened (the sidecar serves exactly one bridge
+        // connection and exits when it drops).
         std::thread::spawn(move || {
-            for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else { return };
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let mut buf = [0u8; 17];
-                match stream.read_exact(&mut buf) {
-                    Ok(()) if &buf[0..4] == &0xFFFFFFFFu32.to_le_bytes() => {
-                        let _ = tx.send(buf);
-                        let _ = stream.write_all(&[0x00]);
-                        let _ = stream.flush();
-                        return;
-                    }
-                    _ => {}
-                }
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = [0u8; 17];
+            if stream.read_exact(&mut buf).is_ok()
+                && &buf[0..4] == &0xFFFFFFFFu32.to_le_bytes()
+            {
+                let _ = tx.send(buf);
+                let _ = stream.write_all(&[0x00]);
+                let _ = stream.flush();
             }
         });
         let client = MediapipeClient::connect(port).unwrap();

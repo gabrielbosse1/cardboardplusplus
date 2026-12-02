@@ -100,6 +100,18 @@ void VulkanCompose::Shutdown() {
     if (!m_pCtx || !m_pCtx->IsReady()) { m_pCtx = nullptr; return; }
     ShutdownNv12();
     auto* d = m_pCtx->Device();
+    // Host copy buffer (CopyToHost) is lazily created and persists for the
+    // composer's lifetime; free it here or it leaks one full-frame staging
+    // buffer per Shutdown/Init cycle (stream restart, app switch).
+    {
+        auto unmapHost = (PFN_vkUnmapMemory)m_pCtx->GetDeviceProc("vkUnmapMemory");
+        auto destroyHostBuf = (PFN_vkDestroyBuffer)m_pCtx->GetDeviceProc("vkDestroyBuffer");
+        auto freeHostMem = (PFN_vkFreeMemory)m_pCtx->GetDeviceProc("vkFreeMemory");
+        if (m_hostMap && unmapHost) { unmapHost(d, m_hostMem); m_hostMap = nullptr; }
+        if (m_hostBuf && destroyHostBuf) { destroyHostBuf(d, m_hostBuf, nullptr); m_hostBuf = VK_NULL_HANDLE; }
+        if (m_hostMem && freeHostMem) { freeHostMem(d, m_hostMem, nullptr); m_hostMem = VK_NULL_HANDLE; }
+        m_hostSize = 0;
+    }
     auto freeMem0 = (PFN_vkFreeMemory)m_pCtx->GetDeviceProc("vkFreeMemory");
     auto destroyImgView0 = (PFN_vkDestroyImageView)m_pCtx->GetDeviceProc("vkDestroyImageView");
     auto destroyImg0 = (PFN_vkDestroyImage)m_pCtx->GetDeviceProc("vkDestroyImage");
@@ -659,7 +671,10 @@ void VulkanCompose::ShutdownNv12() {
     auto destroyPipe = (PFN_vkDestroyPipeline)m_pCtx->GetDeviceProc("vkDestroyPipeline");
     auto destroyShaderModule = (PFN_vkDestroyShaderModule)m_pCtx->GetDeviceProc("vkDestroyShaderModule");
     auto destroyPipeLayout = (PFN_vkDestroyPipelineLayout)m_pCtx->GetDeviceProc("vkDestroyPipelineLayout");
-    auto destroySetLayout = (PFN_vkDestroyDescriptorSetLayout)m_pCtx->GetDeviceProc("vkDestroySetLayout");
+    // Correct name: "vkDestroySetLayout" does not exist in Vulkan, so the
+    // proc lookup returned null and m_csSetLayout leaked on every Nv12
+    // re-init (encoder restart / resolution change).
+    auto destroySetLayout = (PFN_vkDestroyDescriptorSetLayout)m_pCtx->GetDeviceProc("vkDestroyDescriptorSetLayout");
     auto destroyPool = (PFN_vkDestroyDescriptorPool)m_pCtx->GetDeviceProc("vkDestroyDescriptorPool");
     if (m_nv12Map && unmapMem) { unmapMem(d, m_nv12Mem); m_nv12Map = nullptr; }
     if (m_nv12Buf && destroyBuffer) { destroyBuffer(d, m_nv12Buf, nullptr); m_nv12Buf = VK_NULL_HANDLE; }

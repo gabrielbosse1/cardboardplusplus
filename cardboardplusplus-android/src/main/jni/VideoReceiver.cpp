@@ -3,6 +3,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <poll.h>
 #include <unistd.h>
 #include <cstring>
 #include <vector>
@@ -79,17 +80,19 @@ void VideoReceiver::Stop() {
 
   running_ = false;
 
-  if (socket_fd_ >= 0) {
-    shutdown(socket_fd_, SHUT_RDWR);
-    close(socket_fd_);
-    socket_fd_ = -1;
-  }
-
-  // Wake the forwarding thread out of WaitAndGetFrame so join() can't hang.
+  // Do NOT close socket_fd_ here: ReceiveLoop may be inside poll() on it,
+  // and a closed/reused descriptor under poll is undefined (it can even
+  // watch an unrelated recycled fd). The loop re-checks running_ every
+  // 100ms, so join() is bounded; close after the thread is gone.
   frame_cv_.notify_all();
 
   if (receive_thread_.joinable()) {
     receive_thread_.join();
+  }
+
+  if (socket_fd_ >= 0) {
+    close(socket_fd_);
+    socket_fd_ = -1;
   }
 
   LOGD("VideoReceiver stopped");
@@ -182,17 +185,24 @@ void VideoReceiver::ReceiveLoop() {
   std::vector<uint8_t> packet_buffer(kMaxPacketSize);
 
   while (running_) {
-    fd_set read_fds;
-    FD_ZERO(&read_fds);
-    FD_SET(socket_fd_, &read_fds);
-
-    struct timeval timeout;
-    timeout.tv_sec = 0;
-    timeout.tv_usec = 100000;
-
-    int select_result = select(socket_fd_ + 1, &read_fds, nullptr, nullptr, &timeout);
-    if (select_result <= 0) {
-      continue;
+    // poll() instead of select(): select's fd_set is capped at FD_SETSIZE
+    // (1024) and FD_SET past it is a buffer overflow; a process with many
+    // open descriptors (camera, codecs, sockets) can legitimately get an
+    // fd above that. poll() has no such limit. The 100ms timeout is also
+    // the Stop() wakeup path: running_ is re-checked each iteration, so
+    // the join in Stop() is bounded even though the fd stays open.
+    struct pollfd pfd;
+    pfd.fd = socket_fd_;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int poll_result = poll(&pfd, 1, 100);
+    if (poll_result <= 0) {
+      continue;  // timeout (incl. stop request) or transient error
+    }
+    if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+      // Socket is unusable; exit instead of spinning on a dead fd.
+      LOGE("Video socket poll error, revents=0x%x", pfd.revents);
+      break;
     }
 
     sockaddr_in sender;

@@ -314,10 +314,16 @@ After any code change, run the relevant test command:
 
 | Component | Test command | Build command |
 |-----------|-------------|---------------|
-| Bridge (Rust) | `cargo test --manifest-path bridge/Cargo.toml` | `scripts/compile-bridge.ps1` |
-| Driver (C++) | `scripts/compile-driver.ps1` | Same (tests are post-build events) |
+| Bridge (Rust) | `cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1` | `scripts/compile-bridge.ps1` |
+| Driver (C++) | Standalone `g++ -std=c++17 -O2 -I driver_cardboardplusplus/include` per test (exact lines: `.github/workflows/linux-driver.yml` `run_test` block); no tests/CMakeLists | `scripts/compile-driver.ps1` |
 | Android | `gradlew.bat testDebugUnitTest` (in `cardboardplusplus-android/`) | `scripts/compile-app.ps1` |
+| Scripts | `shellcheck -x -P scripts scripts/*.sh` + `bash -n scripts/*.sh` | — |
 | Everything | `scripts/compile-all.ps1` | Builds all three |
+
+Linux syntax-only checks when the real SDKs are unavailable:
+`g++ -std=c++17 -fsyntax-only -I driver_cardboardplusplus/include …` for driver
+TUs (spv headers are dxc-generated in CI — stub them under /tmp, never commit);
+JNI TUs need stub `android/`+`GLES2/` headers plus the JDK `jni.h`.
 
 ### CI pipeline (matches GitHub Actions)
 ```
@@ -475,7 +481,26 @@ wire constant, update ALL of:
    working. Do not "keep" sockets alive with `mem::forget` to dodge TIME_WAIT — process exit
    closes them anyway, and a leaked fd hides real disconnect handling.
 
-10. **Never spawn the real MediaPipe sidecar during tests; always reap it** —
+10. **The MediaPipe sidecar serves exactly ONE connection, ever** —
+   `mediapipe_server.py` accepts one TCP client, handles `set_config`
+   sentinels inline on that stream, and `os._exit(0)`s when it closes.
+   Never write code or tests that shutdown/reconnect the socket to send a
+   config (the old `set_config` shape did exactly that and killed the
+   sidecar before the ack); multiplex the 17-byte sentinel on the held
+   stream instead (`MediapipeClient::set_config`, `from_stream` for probes
+   that already connected). Readiness probes that connect must hand their
+   socket to the client or keep it open — dropping it ends the sidecar.
+
+11. **Android debug builds must sign with the committed
+   `cardboardplusplus-android/debug.keystore`** (alias `androiddebugkey`,
+   password `android` — debug credentials, never a release key). CI runners
+   mint a fresh `~/.android/debug.keystore` per job; without the repo
+   keystore every APK has a different signature and reinstalls fail with
+   `INSTALL_FAILED_UPDATE_INCOMPATIBLE` ("application already installed").
+   The `.gitignore` `*.keystore` rule has an explicit negation for this
+   file — keep it.
+
+12. **Never spawn the real MediaPipe sidecar during tests; always reap it** —
    `spawn_mediapipe_server` refuses to spawn when `CARDBOARD_TEST_MODE=1` (set by the e2e
    harness on every bridge it launches) or under `cfg!(test)` (in-process `AppCore::new`
    in lib unittests). A real sidecar spawned by one test target outlives its bridge by
@@ -485,6 +510,15 @@ wire constant, update ALL of:
    in its own process group and SIGKILLs the group on drop. The CI runs the suite twice
    back-to-back and `tests/sidecar_rebind.rs` runs first, so any port-ownership
    regression fails CI instead of the next local run.
+
+13. **Never hardcode Steam/SteamVR install paths** — discovery order is
+   `openvrpaths.vrpath` (SteamVR's own record) → HKCU `SteamPath` (Windows,
+   via `reg query`) → `libraryfolders.vdf` (other drives) → conventional
+   Program Files / native/Flatpak/Snap Unix layouts. Parsers live in
+   `bridge-core/src/steam_discovery.rs` (pure functions + unit tests);
+   `scripts/lib/linux-common.sh` has the shell equivalents
+   (`cbpp_find_steam_root`, `cbpp_find_openvr_dir`). Launch uses
+   `steam://rungameid/250820` and `start_steamvr` polls readiness for 60s.
 
 ---
 

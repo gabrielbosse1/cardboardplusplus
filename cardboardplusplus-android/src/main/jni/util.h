@@ -21,6 +21,7 @@
 #include <jni.h>
 
 #include <array>
+#include <string>  // TexturedMesh::Initialize takes const std::string&
 #include <vector>
 
 #include <GLES2/gl2.h>

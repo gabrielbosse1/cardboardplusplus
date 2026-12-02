@@ -2,7 +2,6 @@
 # Shared helpers for the Cardboard++ Linux installers. Source-only; no side effects.
 # Every path is per-user: installing never needs root except for --deps.
 
-CBPP_NAME="Cardboard++"
 CBPP_DRIVER="cardboardplusplus"
 
 cbpp_log()  { printf '[cbpp] %s\n' "$*"; }
@@ -42,7 +41,7 @@ cbpp_detect_distro() {
             *fedora*|*rhel*|*centos*) pm="dnf" ;;
             *arch*|*manjaro*) pm="pacman" ;;
             *alpine*) pm="apk" ;;
-            *suse*|*opensuse*) pm="zypper" ;;
+            *suse*) pm="zypper" ;;  # matches opensuse/SLES (ID_LIKE=opensuse)
             *gentoo*) pm="emerge" ;;
             *void*) pm="xbps-install" ;;
         esac
@@ -101,6 +100,30 @@ cbpp_download() {
 
 # Finds the SteamVR runtime containing bin/linux64/openvr_api.so. Checks the
 # native Steam tree, Steam's XDG data dir, Flatpak and Snap layouts.
+# Steam install root across native, Flatpak and Snap layouts. SteamVR logs
+# and steam.sh live under the Steam root, so launch helpers resolve them
+# from here instead of hardcoding ~/.steam/steam (which is absent when Steam
+# was installed to another library or under Flatpak/Snap).
+cbpp_find_steam_root() {
+    local candidates dir
+    candidates=(
+        "${STEAM_DIR:-}"
+        "${HOME}/.steam/steam"
+        "${HOME}/.local/share/Steam"
+        "${HOME}/.var/app/com.valvesoftware.Steam/.steam/steam"
+        "${HOME}/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+        "${HOME}/snap/steam/common"
+    )
+    for dir in "${candidates[@]}"; do
+        [ -n "$dir" ] || continue
+        if [ -x "$dir/steam.sh" ] || [ -f "$dir/steamapps" ]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+    done
+    return 1
+}
+
 cbpp_find_openvr_dir() {
     local candidates
     candidates=(
@@ -202,7 +225,7 @@ cbpp_stop_steamvr() {
     procs="$(cbpp_steamvr_processes)"
     [ -n "$procs" ] || { cbpp_log "SteamVR is not running"; return 0; }
     cbpp_log "stopping SteamVR ($procs)"
-    local openvr server
+    local openvr
     openvr="$(cbpp_find_openvr_dir 2>/dev/null || true)"
     if [ -n "$openvr" ] && [ -x "$openvr/bin/linux64/vrserver" ]; then
         "$openvr/bin/linux64/vrserver" --quit >/dev/null 2>&1 || true
