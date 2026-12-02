@@ -1,6 +1,6 @@
 // JSON module robustness: parse/serialize round-trips plus the malformed
 // inputs the protocol robustness suite relies on (truncation, trailing data,
-// bad escapes, deep nesting, control characters). Pure — no sockets, no
+// bad escapes, deep nesting, control characters). Pure: no sockets, no
 // SteamVR. Build: g++ -std=c++17 -O2 -I include -o json_test tests/json_test.cpp
 #include "Json.h"
 #include <cmath>

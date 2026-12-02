@@ -1,9 +1,9 @@
-// resolution.slint — §6 unified resolution control: one themed control for
+// resolution.slint: unified resolution control, one themed control for
 // any width/height pair that carries driver bounds (min/max/step in the
 // SettingsRowModel). Two mutually exclusive modes behind the aspect-link
 // toggle: LINKED = preset dropdown only (values follow the picked preset);
 // UNLINKED = free W/H entry with grid snap + clamp + numeric validation
-// (parsing goes through BridgeState.snap-dim — Slint has no string→number
+// (parsing goes through BridgeState.snap-dim: Slint has no string→number
 // conversion). Pending/effective state shows in both modes.
 //
 // Usage: pass the full settings-rows array plus the two row ids; the
@@ -99,7 +99,7 @@ component ResolutionControlInner inherits VerticalLayout {
 
     spacing: 6px;
 
-    // §4: one concise tag while a change is queued on either side.
+    // One concise tag while a change is queued on either side.
     if root.any-pending : HorizontalLayout {
         spacing: 6px;
         alignment: start;
@@ -109,7 +109,7 @@ component ResolutionControlInner inherits VerticalLayout {
         }
     }
 
-    // LINKED mode: the preset dropdown only — width and height follow the
+    // LINKED mode: the preset dropdown only: width and height follow the
     // picked preset (aspect chips removed: they duplicated the dropdown's job).
     if root.linked : HorizontalLayout {
         spacing: 8px;
@@ -310,7 +310,7 @@ component ResolutionControlInner inherits VerticalLayout {
         font-size: 11px;
     }
 
-    // Dropdown label: matched preset, else "Custom — W×H" from committed
+    // Dropdown label: matched preset, else "Custom: W×H" from committed
     // values. Slint functions have no loops, so the (at most four) presets
     // are matched by constant index.
     pure function matches(i: int) -> bool {
@@ -338,12 +338,12 @@ component ResolutionControlInner inherits VerticalLayout {
     }
 
     // Commit one side; when linked, derive the other from the current
-    // (committed) ratio and snap it to that side's grid — two settings-edit
+    // (committed) ratio and snap it to that side's grid: two settings-edit
     // calls through the existing pipeline.
     //
     // NOTE: a local assigned into a property is consumed there (the Slint →
     // Rust generator moves it), so every later check reads the *property*
-    // instead of the local — assign-then-reuse trips E0382 in app.rs.
+    // instead of the local: assign-then-reuse trips E0382 in app.rs.
     function commit-w() {
         let w = BridgeState.snap-dim(root.draft-w, "1", "1",
             root.row-w.min-value, root.row-w.max-value, root.row-w.step-value);

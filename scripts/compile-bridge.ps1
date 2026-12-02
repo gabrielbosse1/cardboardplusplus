@@ -1,6 +1,13 @@
-# Builds the bridge workspace (debug by default, -Release for release).
-# Produces target\<cfg>\cardboard-bridge-svc.exe, the desktop hub binary.
-# Fails the script when cargo fails (LASTEXITCODE check).
+# compile-bridge.ps1: builds the bridge Cargo workspace.
+#
+# Inputs: -Release (default debug).
+# Output: bridge\target\<debug|release>\cardboard-bridge-svc.exe, the Bridge
+#   desktop app. BRIDGE_BUILD_COUNT is baked by bridge-core/build.rs.
+# Side effects: Cargo target dir. Fails when cargo fails (exit code check;
+#   cargo's stderr progress output is not treated as failure).
+# Dependencies: Rust stable toolchain.
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes (incremental build).
 param([switch]$Release)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot

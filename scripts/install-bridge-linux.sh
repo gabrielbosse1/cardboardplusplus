@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
-# Install the bridge control plane on Linux: build/install the binary, stage the
-# MediaPipe sidecar files, and refresh the launcher entry.
+# install-bridge-linux.sh: installs the bridge (cardboard-bridge-svc) on Linux.
+#
+# Builds the bridge with cargo (unless --no-build), copies
+# the binary, stages the MediaPipe sidecar script + hand model, and refreshes
+# the desktop launcher entry.
+#
+# Options: --no-build (use an existing binary; the build is always
+#   --release). Inputs: CBPP_BRIDGE_BIN overrides the binary path
+#   (scripts/install-linux.sh maps CBPP_NO_BUILD=1 to --no-build).
+# Output: ~/.local/bin/cardboard-bridge-svc; mediapipe_server.py,
+#   models/hand_landmarker.task and (when a built driver .so exists, or
+#   CBPP_DRIVER_SO points at one) a driver bundle in driver/ for the in-app
+#   Install button, all under ${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus/.
+# Side effects: cargo build output in bridge/target/; .desktop entry + icons.
+# Dependencies: bash, coreutils; cargo (Rust stable) unless --no-build.
+# Idempotent: yes (overwrites the installed copies).
+# OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
+# All installs are per-user (no root) unless noted.
 set -euo pipefail
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 here="$(cd "${scripts_dir}/.." && pwd)"

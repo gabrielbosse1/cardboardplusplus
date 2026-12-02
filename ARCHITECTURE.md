@@ -1,9 +1,9 @@
-# CardboardPlusPlus — Architecture (audit of the actual repository, 2026-11-28)
+# CardboardPlusPlus — Architecture
 
-This document describes the codebase **as it is** at the start of the
-implementation phase (branch `arena/121ef27d-cardboardplusplus`, base
-`8d3f96e6`), not an idealized design. Differences from the phase-1
-specification are listed in "Specification mismatches" at the bottom.
+Authoritative description of the components, data paths and ports as they are
+implemented. Protocol byte layouts are in `PROTOCOL.md`; Linux port status is in
+`docs/LINUX_PORT.md`. Status words used below: implemented, partial,
+experimental, untested, not implemented.
 
 ## 1. Components and ownership
 
@@ -21,22 +21,41 @@ specification are listed in "Specification mismatches" at the bottom.
 │  │  VideoEncoder(FFmpeg) │  │
 │  │  Discovery/Sensor/UDP │  │
 │  │  BridgeServer (SHM)   │  │
-│  └───────┬───────────────┘  │
-└──────────┼──────────────────┘
-     SHM  │ UDP 42069/42070/42074      UDP 42071/42072        TCP 42073
-┌─────────▼────────────────┐   ┌───────────────────┐   ┌──────────────┐
-│ Bridge (Rust, Slint UI)  │   │ Android client    │   │ Python       │
-│ cardboard-bridge service │◄──│ (Java + JNI)      │   │ MediaPipe    │
-│ + legacy bridge-ui bin   │   │ Cardboard SDK     │   │ sidecar      │
-└──────────────────────────┘   └───────────────────┘   └──────────────┘
+│  │  ControlServer (TCP)  │  │
+│  └───────────────────────┘  │
+└──────┬──────────────┬───────┘
+       │ (a)          │ (b) video, UDP 42069 (driver → phone, direct)
+       ▼              ▼
+┌──────────────────┐   (c)   ┌──────────────────┐
+│ Bridge (Rust,    │◄────────│ Android client   │
+│ Slint UI)        │         │ (Java + JNI,     │
+│ cardboard-bridge │         │ Cardboard SDK)   │
+└────────┬─────────┘         └──────────────────┘
+         │ (d) TCP 42073 (127.0.0.1)
+         ▼
+┌──────────────────┐
+│ Python MediaPipe │
+│ sidecar          │
+└──────────────────┘
 ```
+
+Links:
+- (a) driver ↔ bridge, all on the same PC: UDP 42070 control (bridge →
+  driver `BRIDGE_HELLO`/`BRIDGE_CFG`/`CARDBOARD_CAP`, driver → bridge
+  `BRIDGE_ACK`/`BRIDGE_STATS`); UDP 42074 bridge → driver sensor forward
+  (rotation, gyro, hand skeleton); UDP 42069 driver → bridge Annex-B preview
+  copy on localhost; TCP 42075 settings protocol v2 (bridge connects to the
+  driver); SHM driver → bridge telemetry ring (the bridge only reads it).
+- (b) driver → phone: H.264 over UDP 42069; phone ↔ driver discovery on UDP 42070.
+- (c) phone → bridge: telemetry UDP 42071, camera JPEG UDP 42072.
+- (d) bridge → sidecar JPEG frames, sidecar → bridge landmarks.
+- No link carries audio. The bridge never relays video to the phone.
 
 | Component | Location | Responsibility |
 |---|---|---|
 | SteamVR driver | `driver_cardboardplusplus/` (C++) | Virtual HMD inside SteamVR; direct-mode swap textures; Vulkan eye compose → NV12 → FFmpeg H.264; UDP send to phone; discovery/control/sensor sockets; SHM telemetry producer |
 | Bridge | `bridge/crates/cardboard-bridge/` (Rust) | Desktop control plane: Slint UI, REST :8567, driver heartbeat, phone telemetry ingest + sensor forward, camera + MediaPipe hand pipeline, preview decode, installers |
-| Legacy bridge UI | `bridge/crates/bridge-ui/` (Rust) | Standalone Slint binary; persists `bridge.json`, pushes settings over the SHM command ring. Marked "legacy control surface" in its own header comment |
-| SHM protocol | `bridge/crates/bridge-shm/src/protocol.rs` ↔ `driver/include/BridgeProtocol.h` | Locked byte layout of the telemetry ring + command ring |
+| SHM protocol | `bridge/crates/bridge-shm/src/protocol.rs` ↔ `driver_cardboardplusplus/include/BridgeProtocol.h` | Locked byte layout of the driver → bridge telemetry ring |
 | Android client | `cardboardplusplus-android/` (Java + JNI C++) | Cardboard SDK renderer, MediaCodec decode of UDP H.264, discovery/telemetry/camera uplink, decoder-cap + net-stats reports |
 | MediaPipe sidecar | `bridge/crates/cardboard-bridge/mediapipe_server.py` | Hand landmarks over TCP 42073 |
 | Build scripts | `scripts/` | Windows .ps1 + Linux .sh build/install |
@@ -72,66 +91,71 @@ an IDR; Linux blocks on the condition variable.
 
 | Channel | Direction | Contents today |
 |---|---|---|
-| SHM `Local\cardboard_pp_bridge` / `/cardboard_pp_bridge` | driver → bridge | 64×256-byte slot ring: telemetry (MT_TELEMETRY), pose, cap |
-| SHM `..._cmd` | bridge → driver | 8×256-byte command ring: `PayloadSettingsChange` (width/height/fps/bitrate_kbps/encoder/stream_enabled/seq), polled in RunFrame |
+| SHM `Local\cardboard_pp_bridge` / `/cardboard_pp_bridge` | driver → bridge | 64×256-byte slot ring. The driver publishes only MT_TELEMETRY (encoder samples plus a 1 Hz status republish); the other message types in `BridgeProtocol.h` are defined but never published |
+| TCP 42075 | bridge ↔ driver | settings protocol v2 (`ControlServer`): hello, schema, state, set/reset/preset/profile, `changed`/`restart_required`/`stream_stats` broadcasts. Unauthenticated, binds all interfaces |
 | UDP 42070 | phone ↔ driver, bridge ↔ driver | discovery beacon/ACK, CARDBOARD_CAP clamp, BRIDGE_HELLO/ACK v1 + STATS, BRIDGE_CFG, BRIDGE_PREVIEW, KEYFRAME_REQ |
 | UDP 42074 | bridge → driver | sensor forward: gyro 0x10, rotation 0x12, skeleton 0x13 |
 | UDP 42071 | phone → bridge | telemetry tags 0x10/0x11/0x12/0x13/0x20 |
 | UDP 42072 | phone → bridge | camera JPEG |
 | UDP 42069 | driver → phone + bridge | H.264 |
 | TCP 42073 | bridge → python | MediaPipe landmarks |
-| REST 8567 | external → bridge | health/status/logs/preview/settings/debug |
+| REST 8567 (127.0.0.1) | external → bridge | health/status/logs/preview/settings (+ v2 `/settings/*`)/debug |
 
-## 4. Settings flow today (pre-protocol-v2)
+There is no audio channel: no component captures, sends or plays audio.
 
-1. Bridge UI (Slint `ui/app.slint` Stream tab) holds `video-width/height/fps/
-   bitrate/encoder-index` **as UI state with bridge-side defaults**
-   (2880×1620@60, 20 Mbps in `AppState::default`).
-2. Apply → `AppCore::apply_settings` → `net::driver::send_config` → two UDP
-   datagrams: `CARDBOARD_CAP W H` (clamp) and `BRIDGE_CFG fps kbps codec`.
-   Nothing is acknowledged; the bridge just records what it *sent*.
-3. Driver discovery thread parses them: `ApplyHardwareCap` (stores
-   m_pendingCap, only ever scales **down**) and `ApplyBridgeCfg`
-   (fps/bitrate/codec; encoder geometry kept) → `ApplyEncoderSettings`
-   validates via `EncoderSettings.h` and re-creates the FFmpeg encoder if
-   values changed.
-4. The legacy `bridge-ui` binary additionally pushes a
-   `PayloadSettingsChange` struct over the SHM command ring; the driver polls
-   it in `RunFrame` and applies the same fields (plus stream_enabled).
-5. Nothing persists: driver defaults are hardcoded in
-   `InitializeVideoEncoder` (1920×1080@60, 20 Mbps, "cpu"); every restart
-   resets. The bridge re-sends its UI state on Apply only.
-6. Render resolution is **not** connected to any of this:
-   `GetRecommendedRenderTargetSize` returns the hardcoded 960×1080 half-SBS
-   size; `GetWindowBounds`/`GetEyeOutputViewport` are hardcoded 1920×1080.
-   Stream (encode) resolution is a separate concept handled by the encoder.
+## 4. Settings flow
+
+1. **Driver-owned store (implemented).** `DriverSettings` holds the schema,
+   defaults, validation, presets and profiles and persists
+   `driver_settings.json` (atomic write + `.bak`) in
+   `DriverSettings::DefaultStorageDir()`: `%APPDATA%\CardboardPlusPlus` on
+   Windows, `${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus` on Linux.
+   `HmdDriver::SettingsApplyHook` applies changes (encoder rebuild for
+   `stream.*`/`encoder.*`, hands toggle, log level).
+2. **Protocol v2 (implemented).** The bridge's `net/settings_client.rs` +
+   `net/settings_service.rs` talk to `ControlServer` on TCP 42075. The UI
+   renders schema-backed rows from the driver's state; REST exposes the same
+   operations under `/settings/*`.
+3. **Stream tab Apply.** `main.rs` `on_apply_settings` first calls
+   `AppCore::apply_settings`, which sends the legacy UDP `CARDBOARD_CAP W H`
+   + `BRIDGE_CFG fps kbps codec` on 42070, then, when the v2 channel is
+   `ready`, sets `stream.width/height/fps/bitrate_kbps` through protocol v2.
+4. **Legacy path still accepted by the driver.** UDP `BRIDGE_CFG` /
+   `CARDBOARD_CAP` (discovery thread). Shared memory carries no settings.
+5. **Render resolution** comes from the store via
+   `cbpp::ResolveRenderGeometry` and is separate from the stream (encode)
+   resolution.
+6. **Not implemented:** `stream.adaptive_bitrate` is a stored preference only;
+   no rate controller consumes it. The bridge's link test only recommends a
+   bitrate tier. Controls-tab bindings are saved to `gesture_bindings.json`
+   and never reach the driver.
 
 ## 5. Platform split (driver)
 
 - `include/Platform.h` abstracts sockets, timing, env, parsing, shared
   memory (CreateFileMapping vs shm_open/mmap), logging format helpers.
-- Windows-only: DirectMode.cpp (D3D11 swap sets + keyed mutex),
-  DxbcToSpv.cpp + vendored dxil-spirv (runtime HLSL→SPIR-V), AMF via
-  AV_HWDEVICE_TYPE_D3D11VA, Winsock specifics.
-- Linux-only: DirectModePosix.cpp (Vulkan dma-buf swap textures +
-  external semaphores), h264_vaapi encoder probing via /dev/dri/renderD*,
-  dlopen Vulkan loader, chaperone path export in Activate.
-- The Linux build has **never been compiled** per `docs/LINUX_PORT.md`;
-  CMakeLists lists portable sources only.
+- Windows-only: `DirectMode.cpp` (D3D11 swap sets + keyed mutex), AMF via
+  `AV_HWDEVICE_TYPE_D3D11VA`, Winsock specifics. SPIR-V headers are generated
+  offline by `scripts/build-spirv.ps1`. `SpirvCompiler.cpp` (runtime DXBC
+  translation through the vendored dxil-spirv) is still compiled and linked
+  but has no caller.
+- Linux-only: `DirectModePosix.cpp` (Vulkan dma-buf swap textures registered
+  through `ImportDmabuf`, external semaphores), `h264_vaapi` probing, dlopen
+  Vulkan loader, chaperone path export in Activate. CMake embeds the SPIR-V at
+  build time.
+- Linux status: experimental; builds, loads and streams on one tested host
+  without a phone (see `docs/LINUX_PORT.md`).
 
-## 6. Encoder selection today
+## 6. Encoder selection
 
-`VideoEncoder::InitializeFFmpeg` tries a candidate list:
-- Windows: `h264_amf → h264_nvenc → h264_qsv → libx264` (when useGpu) or
-  `libx264` (CPU).
-- Linux: `h264_vaapi → h264_nvenc → h264_qsv → libx264`.
-- An explicit codec name (BRIDGE_CFG) short-circuits to that single
-  candidate; failure of `avcodec_find_encoder_by_name`/`avcodec_open2`
-  falls through to the next candidate, ending in libx264 as the final
-  fallback.
-- "Availability" = FFmpeg registration + successful `avcodec_open2`; there
-  is no pre-flight capability probe, no live fallback after init, and the
-  chosen encoder is not reported to the bridge except through logs.
+- Candidates (`EncoderProbe.h` `CandidateEncoders`): Windows
+  `h264_nvenc → h264_amf → h264_qsv`, Linux `h264_nvenc → h264_vaapi →
+  h264_qsv`, with libx264 as the final software fallback.
+- `cbpp::ProbeEncoders` opens each candidate at driver init; results feed the
+  settings schema and resolve an explicit choice that this machine cannot
+  open to a working candidate (`ResolveExplicitEncoderChoice`).
+- Runtime fallback: after `kEncoderFallbackStreak` (60) consecutive
+  encoder-stage failures a hardware encoder falls back to software.
 
 ## 7. Threading model (driver)
 
@@ -141,21 +165,23 @@ an IDR; Linux blocks on the condition variable.
 | Encoding thread | compose → readback → convert → encode → UDP send (via callback) |
 | Discovery thread | recv loop on 42070: cap/hello/preview/cfg/keyframe/phone beacon, phone timeout sweep |
 | Sensor thread | recv loop on 42074: gyro/rotation/skeleton packets |
-| RunFrame (SteamVR frame) | GetPose publish, SHM cmd poll, 1 Hz bridge status publish |
+| ControlServer accept + one thread per client | TCP 42075 settings protocol v2: frame parse, request dispatch into `DriverSettings`, broadcasts |
+| RunFrame (SteamVR frame) | GetPose publish, 1 Hz bridge status publish |
 
 Locks: `m_encoderMutex` (encoder geometry + re-init), `m_textureMapMutex`
 (Windows handle maps), `m_sensorMutex`, `m_skeletonMutex`,
 `m_submitLayersMutex`, `m_targetIpMutex`; encoder idle gate
 (`WaitEncoderIdle`) prevents re-init while a frame is in flight.
 
-## 8. Specification mismatches (spec vs. reality)
+## 8. Not implemented
 
-| Spec assumption | Reality | Consequence for this phase |
-|---|---|---|
-| "Settings system" exists somewhere | There is no settings system: 4 uncoordinated push paths (UDP BRIDGE_CFG, UDP CARDBOARD_CAP, SHM cmd ring, hardcoded defaults) | Protocol v2 + driver-owned store must replace/unify these; UDP 42070 and SHM paths stay for video-plane traffic |
-| Driver owns settings, persists independently | `docs/PROJECT_VISION.md` says the **bridge owns all settings**; today the bridge does (UI state + legacy bridge.json) | Spec is explicit and later; this phase moves ownership/persistence into the driver and documents the vision-doc change. Bridge becomes schema client |
-| Protocol with handshake/schema | UDP text prefixes only, no versioning, no schema, no acks | New `hello`/`get_capabilities`/`get_state`/`set` messages over a new TCP control channel (see PROTOCOL.md), keeping UDP 42070 for the legacy heartbeat/beacons |
-| Encoder probing exists | Candidate-list + open-failure fallback only | Real probe = try actual initialization + a frame-encode smoke test at driver init, cached results reported via capabilities |
-| ABR exists | Manual 10 s "link test" only (tier ladder, no automation) | Implement controller in the bridge (it owns phone decode stats) acting through driver-validated `set` messages |
-| Audio exists | No audio anywhere | Audio capture lands in the **driver** (WASAPI loopback + mic on Windows, Pulse/ALSA on Linux) → phone directly over a new UDP port, mirroring the video rule "real-time media never crosses the bridge"; status reported via protocol v2 |
-| Both OSes first-class | Windows verified live; Linux code never compiled | Keep Linux compiling (CMake), driver tests run on both; CI covers both |
+- Audio of any kind (capture, streaming, playback).
+- Automatic adaptive bitrate (see §4.6).
+- Gesture buttons / Controls bindings in the driver: the hand devices publish
+  pose and the 31-bone skeleton only (`HandDriver.cpp`).
+- Gamepad input of any kind. Planned: Xbox-compatible gamepads on the phone
+  or the PC plus gestures, mapped to emulated Meta Quest controllers and
+  usable together (`docs/PROJECT_VISION.md`, "Input: controllers and gestures
+  (planned)").
+- End-to-end latency measurement: the bridge's `latency_ms` field is never
+  written by any component, so the UI shows "—".

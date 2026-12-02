@@ -33,9 +33,8 @@ public class DiscoveryManager {
   private InetAddress cachedAddr;
   // Session-scoped fallback: after FALLBACK_AFTER_FAILURES misses from a
   // configured unicast IP, target broadcasts WITHOUT erasing the saved
-  // setting (the old code called setPcIp(""), which permanently lost the
-  // user's PC address after five transient misses — e.g. while the PC is
-  // rebooting — and forced them to re-type it). Cleared on any ACK.
+  // setting, so transient misses (e.g. while the PC reboots) never lose the
+  // user's PC address. Cleared on any ACK.
   private volatile boolean forceBroadcast = false;
   // Stores settings for PC-IP resolution; called from VrActivity.onCreate on the UI thread.
   public DiscoveryManager(AppSettings appSettings) {

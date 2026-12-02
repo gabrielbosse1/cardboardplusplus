@@ -2,7 +2,7 @@
 // sockets. These tests exist because a production incident shipped undetected:
 // an oversized frame burst overflowing socket buffers made senders abandon
 // frames mid-send (would-block), and receivers lost mid-frame datagrams
-// silently — every Annex-B consumer then decoded with bottom-of-frame
+// silently: every Annex-B consumer then decoded with bottom-of-frame
 // concealment stripes. The tests pin down the three defense layers:
 //   1. sender-side full-delivery reporting (SendFramedUdp false on failure),
 //   2. paced sending that stays under kernel buffer clamps between pumps,
@@ -130,7 +130,7 @@ static long PumpRead(int s, std::vector<uint8_t>& out, int pumpGapUs, int deadli
 // a desync (buffer reset + KEYFRAME_REQ in production), a >=9-byte head that is
 // not Annex-B is a desync, and a partial-frame backlog past kMaxPartialFrameBytes
 // is a desync. Frames are emitted whole even when their middle datagrams were
-// lost (no checksum on this wire) — Annex-B consumers conceal.
+// lost (no checksum on this wire): Annex-B consumers conceal.
 struct LengthFramer {
     static constexpr size_t kMaxFrameSize = 16 * 1024 * 1024;        // VideoReceiver.h
     static constexpr size_t kMaxPartialFrameBytes = 1024 * 1024;     // VideoReceiver.h
@@ -236,7 +236,7 @@ int main() {
         printf("   (T2 facts: rmem=%ld bytes, sent=%ld, delivered=%ld)\n",
                rmem, (long)frame.size(), total);
         // The sender must still report success (loopback never backpressures
-        // it) — this is exactly the silent-loss shape that produced stripes.
+        // it): silent receiver-side loss, which the phone shows as stripes.
         Check(ok && drops == 0, "T2 sender is unaware of receiver-side loss");
         Check(total < (long)frame.size(),
               "T2 unpaced burst into default buffers silently loses the frame tail (incident documented)");
@@ -305,8 +305,8 @@ int main() {
     // A dead target (closed socket fd) must return false without crashing and
     // must not poison the NEXT target's send on a healthy socket: the phone
     // send runs after the preview send in SendFannedOut, so a hard error in
-    // the first loop used to abandon only that frame — the second target gets
-    // its own SendFramedUdp call and must still deliver byte-exact.
+    // the first loop must abandon only that target's frame: the second target
+    // gets its own SendFramedUdp call and must still deliver byte-exact.
     {
         sockaddr_in badTarget = {};
         badTarget.sin_family = AF_INET;
@@ -377,7 +377,7 @@ int main() {
 
     // ---- T8: reassembler - lost frame TAIL: corrupt emission, then resync ----
     // FINDING pinned here: the wire carries no per-frame checksum, so when
-    // frame k's tail datagrams are lost the phone does NOT skip cleanly —
+    // frame k's tail datagrams are lost the phone does NOT skip cleanly:
     // frame k+1's bytes complete the stale length header and ONE CORRUPT
     // frame (frame k's length, mixed content) is emitted to the decoder, its
     // leftovers desync the parser, the guard/reset fires, and recovery lands
@@ -432,7 +432,7 @@ int main() {
     // A middle-hole long frame never completes on its own (the hole exceeds
     // the remaining bytes); the next frames' bytes fill the stale header past
     // its length and a corrupt frame is emitted, exactly like T8. No checksum
-    // on this wire — mid-frame loss is invisible at this layer until parser
+    // on this wire: mid-frame loss is invisible at this layer until parser
     // desync. The prevention layers are sender-side (VBV cap, pacing, SO_RCVBUF).
     {
         LengthFramer fr;

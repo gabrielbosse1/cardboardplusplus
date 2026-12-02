@@ -1,15 +1,28 @@
 #!/usr/bin/env bash
-# Universal Cardboard++ installer for Linux. Detects the distro/package manager
-# and runs the same steps as the Windows installers, per component:
-#   --deps       install build + runtime packages (default; needs sudo/doas)
-#   --no-deps    skip the distro package step
-#   --driver     SteamVR driver (.so, manifest, resources, registration)
-#   --bridge     bridge binary + launcher/desktop entry
-#   --mediapipe  MediaPipe sidecar in a per-user Python venv
-#   --steamvr    register/enable the driver in SteamVR
-#   --start      launch SteamVR after installing
-#   --uninstall  remove the per-user installs
-# With no arguments, everything except --deps and --start runs.
+# install-linux.sh: universal Cardboard++ installer for Linux.
+#
+# Detects the distro/package manager (apt, dnf/yum, pacman, apk, zypper) and
+# runs the per-component installers in this order: MediaPipe venv, driver,
+# bridge, SteamVR registration.
+#
+# Options (no options = --deps + driver + bridge + mediapipe + steamvr):
+#   --deps / --no-deps  distro packages via sudo/doas (ON unless --no-deps,
+#                       also when component flags are given)
+#   --driver            scripts/install-driver-linux.sh
+#   --bridge, --desktop scripts/install-bridge-linux.sh
+#   --mediapipe         scripts/install-mediapipe-linux.sh
+#   --steamvr           scripts/install-steamvr-linux.sh
+#   --all               driver + bridge + mediapipe + steamvr
+#   --start             launch SteamVR afterwards (never by default)
+#   --no-build          use prebuilt binaries (exports CBPP_NO_BUILD=1)
+#   --uninstall         exec scripts/uninstall-linux.sh instead
+# Dependencies: bash, coreutils, sudo or doas (for --deps only); the
+#   component scripts list their own.
+# Side effects: system packages (with --deps), plus everything the component
+#   scripts write (see their headers). Does not stop SteamVR.
+# Idempotent: yes; reruns reinstall over the previous per-user install.
+# OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
+# All installs are per-user (no root) unless noted.
 set -euo pipefail
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 here="$(cd "${scripts_dir}/.." && pwd)"
@@ -33,7 +46,7 @@ while [ "$#" -gt 0 ]; do
         --uninstall) do_uninstall=1 ;;
         --no-build) export CBPP_NO_BUILD=1 ;;
         -h|--help)
-            sed -n '2,13p' "${BASH_SOURCE[0]}"
+            sed -n '2,25p' "${BASH_SOURCE[0]}"
             exit 0 ;;
         *) cbpp_fail "unknown option: $1 (try --help)" ;;
     esac

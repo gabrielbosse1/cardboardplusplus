@@ -39,6 +39,14 @@ export global I18n {
     out property <string> requested-prefix: root.pt ? "Solicitado: " : "Requested: ";
     out property <string> current-prefix: root.pt ? "Atual: " : "Current: ";
     out property <string> driver-offline-tag: root.pt ? "Driver desconectado" : "Driver offline";
+    // Settings-channel state (TCP 42075) as one tag; mirrors SettingsConnStatus
+    // in app.rs. Only "ready" means live, editable driver values.
+    out property <string> settings-status-tag:
+        BridgeState.settings-status == "ready" ? (root.pt ? "Conectado" : "Connected")
+        : BridgeState.settings-status == "offline" ? root.driver-offline-tag
+        : BridgeState.settings-status == "incompatible" ? (root.pt ? "Driver incompatível" : "Incompatible driver")
+        : BridgeState.settings-status == "error" ? (root.pt ? "Erro no driver" : "Driver error")
+        : (root.pt ? "Conectando ao driver…" : "Connecting to driver…");
 
     // Driver settings connection & state banners
     out property <string> banner-stale: root.pt
@@ -50,7 +58,7 @@ export global I18n {
     out property <string> banner-restart-steamvr: root.pt
         ? "Reinicie o SteamVR para aplicar as alterações pendentes."
         : "Restart SteamVR to apply pending changes.";
-    // §5 restart-required modal
+    // Restart-required modal
     out property <string> modal-restart-title: root.pt ? "Reinício necessário" : "Restart required";
     out property <string> modal-restart-body: root.pt
         ? "Suas alterações foram salvas e serão aplicadas na próxima vez que o SteamVR iniciar. Reinicie o SteamVR para aplicá-las agora."
@@ -61,7 +69,7 @@ export global I18n {
         ? "Inicie o SteamVR para editar opções avançadas de codificação e óptica do visor."
         : "Start SteamVR to edit live driver encoder and headset optics settings.";
 
-    // Stream page — L-shaped preview & telemetry strip
+    // Stream page: L-shaped preview & telemetry strip
     out property <string> endpoint-driver: root.pt ? "Driver SteamVR" : "SteamVR Driver";
     out property <string> endpoint-phone: root.pt ? "Celular" : "Phone";
     out property <string> metric-resolution: root.pt ? "Resolução" : "Resolution";
@@ -88,7 +96,7 @@ export global I18n {
         : "Driver connected; the preview appears as soon as encoding starts.";
     out property <string> preview-drops-prefix: root.pt ? "Perdas: " : "Drops: ";
 
-    // Stream page — right settings pane
+    // Stream page: right settings pane
     out property <string> section-presets: root.pt ? "Predefinições de Qualidade" : "Quality Presets";
     out property <string> preset-potato: root.pt ? "Leve" : "Low";
     out property <string> preset-balanced: root.pt ? "Equilibrado" : "Balanced";
@@ -102,7 +110,7 @@ export global I18n {
     out property <string> res-width-label: root.pt ? "Largura da transmissão" : "Stream width";
     out property <string> res-height-label: root.pt ? "Altura da transmissão" : "Stream height";
     out property <string> target-fps-label: root.pt ? "Taxa de quadros alvo" : "Target frame rate";
-    // §6 unified resolution control
+    // Unified resolution control
     out property <string> res-custom-prefix: root.pt ? "Personalizado — " : "Custom — ";
     out property <string> err-number: root.pt ? "Digite um número" : "Enter a number";
     out property <string> res-link-label: root.pt ? "Vincular largura e altura" : "Link width and height";
@@ -111,8 +119,8 @@ export global I18n {
     out property <string> bitrate-label: root.pt ? "Taxa de bits" : "Bitrate";
     out property <string> adaptive-br-label: root.pt ? "Taxa de bits adaptativa" : "Adaptive bitrate";
     out property <string> adaptive-br-desc: root.pt
-        ? "Ajusta a taxa de bits automaticamente quando a rede Wi-Fi oscila."
-        : "Automatically lowers bitrate when Wi-Fi congestion is detected.";
+        ? "Ainda não implementado: o valor é salvo, mas a taxa de bits fica fixa."
+        : "Not implemented yet: the value is saved but the bitrate stays fixed.";
     out property <string> decoder-cap-label: root.pt ? "Limite do decodificador do celular" : "Phone hardware decoder limit";
     out property <string> test-link-btn: root.pt ? "Testar conexão (10 s)" : "Test link (10 s)";
     out property <string> testing-link-btn: root.pt ? "Testando conexão…" : "Testing link…";
@@ -138,6 +146,7 @@ export global I18n {
     out property <string> endpoint-tracker: root.pt ? "Detector de Mãos" : "Hand Tracker";
     out property <string> camera-sending: root.pt ? "Enviando quadros" : "Streaming frames";
     out property <string> tracker-active: root.pt ? "Rastreando mãos" : "Tracking active";
+    out property <string> tracker-waiting-camera: root.pt ? "Aguardando câmera" : "Waiting for camera";
     out property <string> metric-cam-fps: root.pt ? "Câmera" : "Camera";
     out property <string> metric-hands-count: root.pt ? "Mãos visíveis" : "Hands visible";
     out property <string> metric-hand-fps: root.pt ? "Rastreamento" : "Tracking rate";
@@ -178,14 +187,17 @@ export global I18n {
     out property <string> mode-hybrid: root.pt ? "Híbrido" : "Hybrid";
     out property <string> mode-full-finger: root.pt ? "Dedos Completos" : "Full Finger Tracking";
     out property <string> mode-desc-0: root.pt
-        ? "Publica apenas botões e eixos mapeados por gestos (sem curvatura individual nem esqueleto)."
-        : "Publishes gesture-mapped buttons and axes only (no finger curl or skeleton).";
+        ? "Apenas botões e eixos mapeados por gestos (sem curvatura individual nem esqueleto)."
+        : "Gesture-mapped buttons and axes only (no finger curl or skeleton).";
     out property <string> mode-desc-1: root.pt
-        ? "Publica botões por gestos e curvatura dos dedos estilo Index, mantendo compatibilidade ampla."
-        : "Publishes gesture buttons plus finger curl scalars — recommended for most VR games.";
+        ? "Botões por gestos e curvatura dos dedos estilo Index."
+        : "Gesture buttons plus finger curl scalars.";
     out property <string> mode-desc-2: root.pt
-        ? "Publica o esqueleto completo de 31 ossos para jogos com animação nativa das mãos."
-        : "Publishes the full 31-bone hand skeleton for apps that animate hands natively.";
+        ? "Esqueleto completo de 31 ossos para jogos com animação nativa das mãos."
+        : "Full 31-bone hand skeleton for apps that animate hands natively.";
+    out property <string> controls-local-note: root.pt
+        ? "O modo e os gestos são salvos apenas neste PC e ainda não são enviados ao driver. Em qualquer modo, as mãos virtuais publicam a pose e o esqueleto de 31 ossos, sem botões por gestos."
+        : "Mode and gesture bindings are saved on this PC only and are not sent to the driver yet. In every mode the virtual hands publish pose and the 31-bone skeleton, with no gesture buttons.";
 
     out property <string> section-bindings: root.pt ? "Mapeamento de Gestos" : "Gesture Bindings";
     out property <string> bindings-hint: root.pt
@@ -195,14 +207,14 @@ export global I18n {
     out property <string> right-controller-heading: root.pt ? "Mão Direita" : "Right Hand";
     out property <string> mirror-label: root.pt ? "Espelhar mão esquerda na direita" : "Mirror left hand bindings onto right";
     out property <string> reset-gestures-btn: root.pt ? "Restaurar gestos padrão" : "Reset default gestures";
-    out property <string> apply-controls-btn: root.pt ? "Aplicar controles ao driver" : "Apply controls to driver";
-    out property <string> apply-controls-dirty-btn: root.pt ? "Aplicar controles (alterações pendentes)" : "Apply controls (unsaved changes)";
+    out property <string> apply-controls-btn: root.pt ? "Salvar controles" : "Save controls";
+    out property <string> apply-controls-dirty-btn: root.pt ? "Salvar controles (alterações não salvas)" : "Save controls (unsaved changes)";
     out property <string> unbound-label: root.pt ? "Não atribuído" : "Unbound";
 
     out property <string> section-skeletal: root.pt ? "Saída Esquelética" : "Skeletal Output";
     out property <string> skeletal-desc-0: root.pt ? "Apenas botões mapeados" : "Buttons only";
     out property <string> skeletal-desc-1: root.pt ? "Curvatura dos dedos, sem esqueleto" : "Finger curl scalars, no skeleton";
-    out property <string> skeletal-desc-2: root.pt ? "Curvatura + esqueleto de 31 ossos" : "Finger curl + 31-bone skeleton";
+    out property <string> skeletal-desc-2: root.pt ? "Esqueleto de 31 ossos" : "31-bone skeleton";
     out property <string> section-overrides: root.pt ? "Substituições de Gestos" : "Gesture Overrides";
     out property <string> overrides-desc: root.pt
         ? "No modo de esqueleto completo, apenas gatilho e empunhadura vêm atribuídos por padrão para evitar cliques duplos."
@@ -288,9 +300,13 @@ export global I18n {
     out property <string> phone-uplink-label: root.pt ? "Endereço do celular" : "Phone address";
     out property <string> imu-sensors-label: root.pt ? "Amostra IMU (giroscópio / acelerômetro / magnetômetro)" : "Latest IMU sample (gyro / accel / mag)";
     out property <string> bridge-log-label: root.pt ? "Registro de eventos" : "Event log";
+    // Build numbers are bare commit numbers ("302") or "dev"; r<N>/d<N> labels
+    // belong to GitHub releases only (AGENTS.md, Version naming).
+    out property <string> build-label-prefix: root.pt ? "build " : "build ";
+    out property <string> dev-build-label: root.pt ? "build de desenvolvimento" : "development build";
     out property <string> about-line: root.pt
-        ? "Cardboard++ " + BridgeState.app-version + " · Licença GPL-3.0"
-        : "Cardboard++ " + BridgeState.app-version + " · GPL-3.0 License";
+        ? "Cardboard++ " + (BridgeState.app-version == "dev" ? root.dev-build-label : root.build-label-prefix + BridgeState.app-version) + " · Licença GPL-3.0"
+        : "Cardboard++ " + (BridgeState.app-version == "dev" ? root.dev-build-label : root.build-label-prefix + BridgeState.app-version) + " · GPL-3.0 License";
 
     // Setup Wizard (WizardWindow)
     out property <string> wiz-window-title: root.pt ? "Configuração do Cardboard++" : "Cardboard++ Setup";

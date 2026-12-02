@@ -11,7 +11,7 @@ jobs:
   # Build the SteamVR driver as a Linux shared object, run the driver wire
   # protocol tests under g++, and validate the install path. The driver's
   # OpenVR driver-API calls are all inline accessors (see openvr_driver.h), so
-  # it links against a stub openvr_api.so with no real symbols — the same .so
+  # it links against a stub openvr_api.so with no real symbols: the same .so
   # SteamVR loads at runtime provides the context at load time, not link time.
   driver:
     runs-on: ubuntu-latest
@@ -139,7 +139,7 @@ jobs:
         # VulkanCompose, VideoEncoder + FFmpeg) on top of the SPIR-V replica,
         # so the shipped code paths run under test on lavapipe. DriverLog.cpp
         # is NOT linked: outside SteamVR the driver context is null and its
-        # first call would crash — the test provides a stderr sink instead.
+        # first call would crash: the test provides a stderr sink instead.
         g++ -std=c++17 -O1 -DCBPP_ENCODER_E2E_TEST \
           -I driver_cardboardplusplus/include -I driver_cardboardplusplus/build/spirv \
           -o /tmp/vk_smoke driver_cardboardplusplus/tests/vulkan_pipeline_smoke.cpp \
@@ -297,7 +297,7 @@ jobs:
           driver_cardboardplusplus/tests/udp_transport_test.cpp
         run_test udp_tests ./driver_cardboardplusplus/build/udp_tests
         # Encoder unit tests: H.264 helper matrix (IDR insertion points, BE
-        # framing) — pure phase; the CBPP_ENCODER_E2E_TEST phase links the real
+        # framing): pure phase; the CBPP_ENCODER_E2E_TEST phase links the real
         # encoder sources in the smoke step below.
         g++ -std=c++17 -O2 -Wall -Wextra -I driver_cardboardplusplus/include \
           -o driver_cardboardplusplus/build/encoder_unit_tests \

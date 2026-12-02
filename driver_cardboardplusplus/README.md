@@ -1,78 +1,54 @@
 # Cardboard++ SteamVR Driver
 
-Virtual HMD driver that captures SteamVR compositor frames, encodes to H.264, and streams to an Android phone over UDP.
+SteamVR direct-mode HMD driver: composes the eye layers SteamVR submits,
+encodes them to H.264 and streams them to the Android phone over UDP. It also
+owns and persists the stream/encoder settings and publishes two hand devices
+(pose + skeleton) fed by the Bridge.
 
-## How it works
+This file is a short orientation. The authoritative descriptions are:
 
-1. Registers as a virtual HMD with SteamVR via `IVRDriverDirectModeComponent`
-2. SteamVR renders into shared D3D11 textures (one per eye)
-3. `VideoEncoder` composites both eyes into a side-by-side frame using a GPU shader pass
-4. GPU→CPU readback, BGRA→NV12 conversion, FFmpeg H.264 encoding
-5. Encoded packets sent over UDP (port 42069) to the phone
+- `../ARCHITECTURE.md`: frame path, settings flow, platform split, encoder
+  selection, threading.
+- `../PROTOCOL.md`: every port and message (video, discovery, sensors, settings
+  protocol v2 on TCP 42075).
+- `../docs/LINUX_PORT.md`: Linux status (experimental).
+- `../AGENTS.md`: build and test commands.
 
-The phone announces itself via UDP broadcast (port 42070). On discovery, the driver switches the data target to the phone's IP. The phone also sends its hardware decoder cap (max resolution) so the driver can clamp the encoder to a compatible size.
+## Frame path (summary)
 
-## Build
+1. `IVRDriverDirectModeComponent` receives the submitted layers (D3D11 shared
+   textures on Windows, Vulkan images on Linux).
+2. `VulkanCompose` composes both eyes side by side and converts to NV12 on the
+   GPU (Windows imports the D3D11 textures into Vulkan first).
+3. `VideoEncoder` encodes with FFmpeg (hardware candidate or `libx264`).
+4. `UdpTransport` sends each access unit with a 4-byte big-endian length prefix,
+   chunked into 1400-byte datagrams, to the phone on UDP 42069, plus a raw copy
+   to the Bridge preview on `127.0.0.1:42069`.
 
-Open `driver_cardboardplusplus.sln` in Visual Studio and build **Release|x64**.
+## Defaults
 
-Requires:
-- FFmpeg (libavcodec, libavformat, libavutil, swscale) — included in `lib/ffmpeg/`
-- OpenVR SDK — included in `include/` and `lib/`
-
-## Install
-
-Copy to `<SteamVR>/drivers/cardboardplusplus/bin/win64/`:
-
-- `driver_cardboardplusplus.dll` (from build output)
-- All FFmpeg DLLs from `lib/ffmpeg/` (`avcodec-*.dll`, `avformat-*.dll`, `avutil-*.dll`, `swscale-*.dll`, etc.)
-
-## Test
-
-Start SteamVR, then view the live H.264 stream with ffplay:
-
-```
-ffplay -f h264 -an udp://127.0.0.1:42069
-```
-
-## Configuration
-
-Default encoder settings (can be changed in code):
-
-| Setting | Value |
-|---------|-------|
-| Resolution | 2880x1620 SBS (1440x1620 per eye) |
-| FPS | 60 |
-| Bitrate | 20 Mbps |
-| Encoder | Auto-detect: AMF > NVENC > QSV > libx264 |
-| GOP size | 10 |
-| B-frames | 0 (zero-latency) |
-| Profile | Baseline |
+Defaults come from the settings schema in `src/DriverSettings.cpp` and are
+editable at runtime from the Bridge: stream 1920×1072 at 60 fps, 20 Mbps,
+GOP 10, encoder `auto`. Stored in `driver_settings.json` under
+`DriverSettings::DefaultStorageDir()`.
 
 ## Encoder selection
 
-The driver tries hardware encoders in order:
-1. `h264_amf` (AMD GPU)
-2. `h264_nvenc` (NVIDIA GPU)
-3. `h264_qsv` (Intel GPU)
-4. `libx264` (software fallback, ultrafast/zerolatency)
+`auto` probes the candidates from `CandidateEncoders()` (`include/EncoderProbe.h`):
+Windows `h264_nvenc` → `h264_amf` → `h264_qsv`; Linux `h264_nvenc` →
+`h264_vaapi` → `h264_qsv`; then `libx264`. The chosen encoder is logged in
+`vrserver.txt`.
 
-The selected encoder is logged on startup.
+## Build
 
-## Network protocol
+- Windows: `scripts/compile-driver.ps1` (generates SPIR-V headers, builds
+  `driver_cardboardplusplus.sln` Release|x64, runs the driver unit tests).
+- Linux: `scripts/compile-driver-linux.sh` (CMake).
 
-- **Port 42069 (UDP):** Encoded H.264 frames. Each frame is prefixed with a 4-byte big-endian length. Large frames are fragmented into 60KB chunks.
-- **Port 42070 (UDP):** Discovery. Phone broadcasts `CARDBOARD_DISCOVERY`, driver replies with `ACK`. Phone can also send `CARDBOARD_CAP <w> <h>` to negotiate resolution.
-
-## Known issues
-
-See `CODEBASE_ISSUES.md` in the project root for a detailed list of architectural problems and redundant work being addressed.
-
-- Encoding blocks SteamVR's compositor thread (should use PostPresent or separate thread)
-- BGRA→NV12 conversion happens on CPU instead of GPU
-- Fake triple-buffering (same texture handle for all 3 swap slots)
-- Manual keyframe NAL fixup is fragile and duplicates BSF work
-- `m_encoderUseGpu` flag does nothing (dead code)
+FFmpeg (`lib/ffmpeg/`) and the OpenVR headers (`include/`) are vendored.
+Install with `scripts/install-driver.ps1` (Windows) or the Linux scripts
+described in `../docs/LINUX_SETUP_GUIDE.md`; the Bridge's General tab can also
+install the driver.
 
 ## License
 

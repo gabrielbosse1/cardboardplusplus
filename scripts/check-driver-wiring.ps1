@@ -1,6 +1,15 @@
-# Guard the production call sites behind the two app-transition fixes. The
-# pure policy tests pass even if a later edit deletes the call in the driver,
-# so this check fails the build when that happens.
+# check-driver-wiring.ps1: guards required production call sites in the driver.
+#
+# The pure policy tests (fence-wait and bounds normalization) pass even if a
+# later edit deletes the call in the driver, so this greps
+# VulkanCompose.cpp/.h and EncodingThread.cpp for the calls and fails the
+# build when one disappears. Called by scripts/compile-driver.ps1 and
+# .github/workflows/build-driver.yml.
+#
+# Inputs: none. Output: ok/FAIL lines; exit 1 on a missing call site.
+# Side effects: none (read-only). Dependencies: PowerShell.
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes.
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $compose = Join-Path $root "driver_cardboardplusplus\src\VulkanCompose.cpp"

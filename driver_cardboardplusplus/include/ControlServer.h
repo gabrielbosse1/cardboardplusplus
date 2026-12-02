@@ -15,7 +15,7 @@ namespace cbpp {
 // Protocol v2 control channel: JSON documents over TCP with a 4-byte
 // little-endian length prefix. The driver listens (default port 42075); the
 // bridge and test clients connect. UDP 42070 keeps its legacy heartbeat and
-// phone beacons — this channel is for schema/state/set traffic that needs
+// phone beacons: this channel is for schema/state/set traffic that needs
 // request-response semantics, reliable delivery, and framing.
 //
 // Wire rules:
@@ -41,7 +41,8 @@ public:
     // Server-side broadcasts (thread-safe, best-effort per client).
     void BroadcastChanged(const std::string& id, const Json* reqId = nullptr);
     void BroadcastRestartRequired(const std::string& level, const std::string& id);
-    // Sends an arbitrary prepared JSON object (stream_stats, audio_status).
+    // Sends an arbitrary prepared JSON object to every client (state docs,
+    // stream_stats from HmdDriver). There is no audio message.
     void BroadcastJson(const Json& doc);
 
 private:
@@ -53,7 +54,7 @@ private:
         std::atomic<PlatformSocket> sock{kInvalidSocket};
         // Set by HandleHello on a protocol-version mismatch: asks ClientLoop
         // to stop reading and close the socket on its way out (the handler
-        // runs on the loop thread, so it must not close the fd itself — that
+        // runs on the loop thread, so it must not close the fd itself: that
         // left the next ReadFrame polling an invalid fd for the full idle
         // budget before the client was reaped).
         std::atomic<bool> close_requested{false};

@@ -8,7 +8,9 @@ use crate::app::{AppState, SharedState};
 use crate::net::mediapipe::{MediapipeClient, Reclaim};
 use crate::net::{self, EncoderChoice, DRIVER_DISCOVERY_PORT, MEDIAPIPE_PORT, VIDEO_PORT};
 use bridge_core::paths;
-/// Crate version stamped into /health, the hub title, and release URLs.
+/// Cargo package version (tool-required x.y.z, not the release identity):
+/// reported by /health, StatusSnapshot and the protocol v2 hello. The UI shows
+/// the commit number (BRIDGE_BUILD_COUNT) instead.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Preview frame size the ffmpeg decode scales to (keeps the hub cheap).
 pub const PREVIEW_W: u32 = 480;
@@ -52,7 +54,7 @@ pub struct SettingsRowSnapshot {
     pub options_note: String,
     pub options: Vec<SettingsOptionSnapshot>,
     /// Numeric driver bounds (schema truth) for controls that must snap and
-    /// clamp in the UI — Slint cannot parse the `*_text` strings.
+    /// clamp in the UI: Slint cannot parse the `*_text` strings.
     pub min_value: f64,
     pub max_value: f64,
     pub step_value: f64,
@@ -570,7 +572,7 @@ impl AppCore {
         {
             let mut s = state.lock().expect("state lock");
             s.gestures = crate::gestures::GestureStore::load();
-            s.push_log(format!("bridge v{APP_VERSION}"));
+            s.push_log(format!("bridge build {}", bridge_core::driver_install::BUILD_COUNT));
             s.push_log(format!(
                 "driver discovery: sending BRIDGE_HELLO on udp {DRIVER_DISCOVERY_PORT} (waits for BRIDGE_ACK protocol support)"
             ));
@@ -898,7 +900,7 @@ impl AppCore {
         }
     }
     /// Toggles painting the skeleton onto the camera preview. Detection still
-    /// runs and counts hands when off — only the drawing stops.
+    /// runs and counts hands when off: only the drawing stops.
     pub fn set_hand_overlay(&self, enabled: bool) {
         if let Ok(mut s) = self.state.lock() {
             s.hand_overlay = enabled;
@@ -936,8 +938,9 @@ impl AppCore {
             "sidecar not running — model applies on next bridge start".into()
         });
     }
-    // ---- Controls-tab gesture store (T9) --------------------------------
-    // Bridge-side persistence only — no driver gesture protocol exists.
+    // ---- Controls-tab gesture store --------------------------------------
+    // Bridge-side persistence only: no protocol carries gesture bindings or
+    // the input mode to the driver.
 
     /// Row summary for the bindings list (`"unbound"` sentinel included).
     pub fn gesture_summary(&self, hand: i32, target: i32) -> String {
@@ -1347,11 +1350,9 @@ impl AppCore {
     /// slot, waits out any in-flight restart, then re-enters
     /// start_preview_decode.
     ///
-    /// E28: the Weak MUST be captured from the live Arc. The previous
-    /// `Arc::downgrade(&{ Arc::new(self.clone()) })` built a temporary that
-    /// dropped at the end of the statement — strong count hit zero at once,
-    /// upgrade() stayed None forever, and a single ffmpeg death permanently
-    /// killed the preview (black UI video until the bridge restarted).
+    /// The Weak must be downgraded from the live `Arc<Self>`. A Weak taken
+    /// from a temporary Arc never upgrades, so the watchdog would never
+    /// restart the preview after an ffmpeg exit.
     fn spawn_preview_watchdog(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let preview_decode = self.preview_decode.clone();
@@ -1414,7 +1415,7 @@ const STEAMVR_PROCS: [&str; 2] = ["vrserver.exe", "vrmonitor.exe"];
 #[cfg(not(windows))]
 const STEAMVR_PROCS: [&str; 2] = ["vrserver", "vrmonitor"];
 /// Windows: steam.exe via HKCU `SteamPath` first (Steam often lives outside
-/// Program Files — another drive, a per-user install), then the Program
+/// Program Files: another drive, a per-user install), then the Program
 /// Files fallbacks. Linux: SteamVR's vrmonitor.sh in the native, Flatpak or
 /// Snap Steam layout.
 #[cfg(windows)]
@@ -1540,7 +1541,7 @@ fn detect_steamvr_in_tasklist(output: &str) -> Vec<&'static str> {
         .copied()
         .collect()
 }
-/// Live check: which SteamVR processes run right now. Windows parses tasklist,
+/// Live check, which SteamVR processes run right now. Windows parses tasklist,
 /// Linux asks pgrep. Empty on failure so installs can still proceed.
 #[cfg(windows)]
 fn steamvr_running_now() -> Vec<&'static str> {
@@ -1733,10 +1734,10 @@ fn install_driver_files(report: &dyn Fn(f32, &str)) -> Result<String, String> {
     ))
 }
 
-/// §4 dashboard contract: the telemetry strip must report the values the driver
+/// Dashboard contract: the telemetry strip must report the values the driver
 /// is *actually running*, never the configured-but-unapplied (staged) ones.
 ///
-/// Priority per metric: settings-row `effective` (runtime truth — when a change
+/// Priority per metric: settings-row `effective` (runtime truth: when a change
 /// is pending, `effective` still holds the old running value) → the last values
 /// pushed over the legacy UDP path (`applied_*`) → `0`, which the UI renders as
 /// "—" while the driver is offline.
@@ -1761,7 +1762,7 @@ pub fn active_stream_stats(snap: &StatusSnapshot) -> (i32, i32, i32, i32) {
     (width, height, fps, bitrate_kbps)
 }
 
-/// §5 restart-required modal bookkeeping: at most one interruption per
+/// Restart-required modal bookkeeping: at most one interruption per
 /// pending SteamVR-restart episode. Dismissal hides the modal without ever
 /// touching the pending settings, and suppresses re-shows until the pending
 /// state clears (which re-arms the next change).
@@ -1776,7 +1777,7 @@ impl RestartModal {
     /// the modal should be visible now.
     pub fn update(&mut self, needs_steamvr_restart: bool) -> bool {
         if !needs_steamvr_restart {
-            // Episode over — re-arm so the next change can announce itself.
+            // Episode over: re-arm so the next change can announce itself.
             self.episode_active = false;
             self.dismissed = false;
         } else if !self.episode_active {
@@ -1793,7 +1794,7 @@ impl RestartModal {
     }
 }
 
-/// §6: parse a digits-only value, scale it by `num / den` (aspect
+/// Parses a digits-only value, scales it by `num / den` (aspect
 /// derivation), snap to the driver's grid, and clamp to its range.
 /// `None` means the text was not a number (UI shows "Enter a number").
 /// Slint has no string→number conversion, so every typed resolution value
@@ -2018,9 +2019,8 @@ mod tests {
     }
     #[test]
     fn preview_watchdog_restarts_after_decode_handle_clears() {
-        // E28 regression: the watchdog held a Weak to a *temporary* Arc, so
-        // upgrade() was always None and one ffmpeg death permanently killed
-        // the preview (black UI video). Once the decode handle clears, the
+        // A Weak taken from a temporary Arc never upgrades; the watchdog must
+        // hold one from the live core. Once the decode handle clears, the
         // "preview auto-restarting..." log MUST appear.
         let core = AppCore::new();
         let sleeper = if cfg!(windows) {
@@ -2062,7 +2062,7 @@ mod tests {
         }
         assert!(
             restarted,
-            "watchdog never restarted the preview (Weak dead -- E28 regression)"
+            "watchdog never restarted the preview (its Weak no longer upgrades)"
         );
     }
 
@@ -2125,7 +2125,7 @@ mod tests {
         );
     }
 
-    /// §4: the dashboard reads runtime state — effective rows first (a pending
+    /// The dashboard reads runtime state: effective rows first (a pending
     /// change must keep showing the old running value), then the last UDP
     /// push, and nothing at all while the driver is offline. Staged UI props
     /// (video-width/fps/bitrate) never participate.
@@ -2147,7 +2147,7 @@ mod tests {
         let (w, h, fps, kbps) = active_stream_stats(&base);
         assert_eq!((w, h, fps, kbps), (2880, 1620, 60, 20_000));
 
-        // Effective rows win — including when requested ≠ effective (pending):
+        // Effective rows win, including when requested ≠ effective (pending):
         // the dashboard must keep reporting the running (effective) value.
         let mut with_rows = base.clone();
         with_rows.settings_rows = ["stream.width", "stream.height", "stream.fps", "stream.bitrate_kbps"]
@@ -2190,7 +2190,7 @@ mod tests {
         assert_eq!(active_stream_stats(&offline), (0, 0, 0, 0));
     }
 
-    /// §5: one modal per pending episode — dismiss suppresses repeats, the
+    /// One modal per pending episode: dismiss suppresses repeats, the
     /// pending state re-arms the next change, dismissal never blocks.
     #[test]
     fn restart_modal_shows_once_per_episode_and_rearms_after_pending_clears() {
@@ -2212,7 +2212,7 @@ mod tests {
         assert!(m.update(true));
     }
 
-    /// §6: grid snap + clamp + aspect scaling + numeric validation.
+    /// Grid snap + clamp + aspect scaling + numeric validation.
     #[test]
     fn snap_dim_snaps_scales_and_clamps_to_driver_bounds() {
         // Plain snap onto the stream grid (min 320, step 16).

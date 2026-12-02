@@ -146,7 +146,7 @@ fn advance_from_wizard(
 }
 /// 500ms wizard refresher: pushes install/driver/phone state into the wizard
 /// UI and auto-advances when the phone connects on the final step. Leaked on
-/// purpose — it lives as long as the event loop.
+/// purpose: it lives as long as the event loop.
 fn start_wizard_watcher(core: Arc<AppCore>, reopen: WizardHandle, hub_open: std::rc::Rc<std::cell::Cell<bool>>) {
     let timer = slint::Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
@@ -176,12 +176,14 @@ fn start_wizard_watcher(core: Arc<AppCore>, reopen: WizardHandle, hub_open: std:
 }
 /// Builds and shows the main hub window: stamps the version, restores UI
 /// preferences, wires all callbacks, and starts the state pollers. Leaked like
-/// the watcher — the window outlives this call.
+/// the watcher: the window outlives this call.
 fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
     let prefs = bridge_core::paths::load_ui_preferences();
     let ui = MainWindow::new().expect("failed to build the bridge UI");
+    // Human-facing build identity: the bare commit number (or "dev"), not the
+    // Cargo package version, which is a tool-required placeholder.
     ui.global::<BridgeState>()
-        .set_app_version(format!("v{}", core::APP_VERSION).into());
+        .set_app_version(bridge_core::driver_install::BUILD_COUNT.into());
     ui.global::<BridgeState>()
         .set_theme_name(prefs.theme.as_str().into());
     ui.global::<BridgeState>()
@@ -199,10 +201,10 @@ fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
 /// stream settings apply, link test, hand-tracking toggles, model retune, and
 /// persisted theme/language preferences. One closure per callback.
 fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &WizardHandle) {
-    // §5 restart-required modal: record the dismissal (Slint already hid it)
-    // so the current pending episode stays quiet, and wire SteamVR launch for
-    // the main window (previously only the wizard had it — the preview
-    // "Launch SteamVR" button was dead).
+    // Restart-required modal: record the dismissal (Slint already hid it) so
+    // the current pending episode stays quiet. SteamVR launch is wired for
+    // the main window as well as the wizard (the preview's "Launch SteamVR"
+    // action uses it).
     {
         let ui_weak = ui.as_weak();
         ui.global::<BridgeState>().on_dismiss_restart_modal(move || {
@@ -218,7 +220,7 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
             core.start_steamvr();
         });
     }
-    // §6: typed resolution values — Slint cannot parse strings, so the UI
+    // Typed resolution values: Slint cannot parse strings, so the UI
     // routes every parse/snap/clamp through this pure callback.
     ui.global::<BridgeState>().on_snap_dim(|text, num, den, min, max, step| {
         // Slint floats are f32 in generated code; snap_dim works in f64.
@@ -411,8 +413,8 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
             });
         });
     }
-    // ---- Controls tab: gesture store callbacks (T9) ----------------------
-    // Bridge-side persistence only — no driver gesture protocol exists.
+    // ---- Controls tab: gesture store callbacks --------------------------
+    // Bridge-side persistence only: nothing here reaches the driver.
     {
         let core = std::sync::Arc::clone(core);
         ui.global::<BridgeState>()
@@ -596,7 +598,7 @@ fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>, last_test_res
     // dragging snap to the applied value. They are seeded once at startup instead.
     global.set_net_decoded_fps(snap.net_decoded_fps);
     global.set_net_stalls(snap.net_stalls as i32);
-    // §4 dashboard: runtime stream stats (effective rows → last UDP push → 0
+    // Dashboard: runtime stream stats (effective rows → last UDP push → 0
     // offline). Guarded so the 50 ms poll only dirties the property on change.
     let (active_w, active_h, active_fps, active_kbps) = core::active_stream_stats(&snap);
     if global.get_active_width() != active_w {
@@ -721,7 +723,7 @@ fn push_settings_snapshot(core: &AppCore, state: &BridgeState) {
         state.set_settings_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
     }
 
-    // §5: open the restart-required modal once per pending SteamVR-restart
+    // Open the restart-required modal once per pending SteamVR-restart
     // episode (edge detection lives in RestartModal; see core.rs).
     let needs_steamvr_restart = snap.settings_restart_level == "steamvr"
         && snap
@@ -735,7 +737,7 @@ fn push_settings_snapshot(core: &AppCore, state: &BridgeState) {
 }
 thread_local! {
     static SETTINGS_FINGERPRINT: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
-    /// §5: one restart-required modal per pending episode (see core::RestartModal).
+    /// One restart-required modal per pending episode (see core::RestartModal).
     static RESTART_MODAL: std::cell::RefCell<core::RestartModal> =
         std::cell::RefCell::new(core::RestartModal::default());
 }

@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
-# Install the MediaPipe hand-tracking sidecar on Linux into a per-user venv.
-# Works on distros that mark the system Python as externally managed.
+# install-mediapipe-linux.sh: installs the MediaPipe hand-tracking sidecar.
+#
+# Copies mediapipe_server.py + the hand model into the per-user data dir and
+# installs bridge/crates/cardboard-bridge/requirements.txt (mediapipe,
+# opencv-python, numpy) into a per-user venv, which works on distros that
+# mark the system Python as externally managed.
+#
+# Options: --system (pip install --user into the system python3 instead of a venv).
+# Output: ${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus/{mediapipe_server.py,
+#   models/hand_landmarker.task, mediapipe-venv/}.
+# Side effects: downloads Python packages from PyPI.
+# Dependencies: bash, python3 with venv support, network access.
+# Idempotent: yes (reuses an existing venv, re-runs pip install).
+# OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
+# All installs are per-user (no root) unless noted.
 set -euo pipefail
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 here="$(cd "${scripts_dir}/.." && pwd)"

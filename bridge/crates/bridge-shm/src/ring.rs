@@ -1,12 +1,14 @@
-use crate::mem::{MemResult, SharedMemory, cmd_region_name, region_name};
+use crate::mem::{MemResult, SharedMemory, region_name};
 use crate::protocol::{
-    BridgeMessage, MsgType, slot_offset, CMD_SLOT_COUNT, CMD_SLOT_SIZE, HEADER_SIZE, MAGIC,
-    MIN_SLOT_SIZE, PROTOCOL_VERSION,
+    BridgeMessage, MsgType, slot_offset, HEADER_SIZE, MAGIC, MIN_SLOT_SIZE, PROTOCOL_VERSION,
 };
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 /// Binary header at offset 0 of each region. Mirrors `protocol.rs` layout; `write_seq`/`read_seq` form the producer→consumer cursor.
+/// Every field exists for the byte layout shared with the driver, so fields
+/// this side never reads (`header_size`, `flags`) are kept.
 #[repr(C)]
+#[allow(dead_code)]
 struct RegionHeader {
     magic: [u8; 4],
     version: u32,
@@ -142,102 +144,8 @@ fn decode_msg(msg_type: u32, payload: &[u8]) -> Option<BridgeMessage> {
     };
     Some(m)
 }
-pub struct CmdProducer {
-    _mem: SharedMemory,
-    base: *mut u8,
-    slot_size: u32,
-    slot_count: u32,
-    write_seq: u64,
-}
-unsafe impl Send for CmdProducer {}
-impl CmdProducer {
-    pub fn open(expected_size: usize) -> MemResult<Self> {
-        let mem = SharedMemory::create(&cmd_region_name(), expected_size, 0)?;
-        let base = mem.base();
-        let need_init;
-        let header = unsafe { &*(base as *const RegionHeader) };
-        let valid = &header.magic[..] == &MAGIC[..]
-            && header.version == PROTOCOL_VERSION
-            && header.slot_size >= MIN_SLOT_SIZE as u32
-            && header.slot_count != 0
-            && header.header_size == HEADER_SIZE as u32;
-        let existing = if valid {
-            let expected_region = header.header_size as usize
-                + header.slot_size as usize * header.slot_count as usize;
-            Some(expected_region)
-        } else {
-            None
-        };
-        match existing {
-            Some(expected_region) if expected_region <= expected_size => {
-                need_init = false;
-            }
-            _ => {
-                need_init = true;
-            }
-        }
-        if need_init {
-            unsafe {
-                std::ptr::write_bytes(base, 0u8, expected_size);
-            }
-            let h = unsafe { &mut *(base as *mut RegionHeader) };
-            h.magic = MAGIC;
-            h.version = PROTOCOL_VERSION;
-            h.header_size = HEADER_SIZE as u32;
-            h.slot_size = CMD_SLOT_SIZE as u32;
-            h.slot_count = CMD_SLOT_COUNT as u32;
-            h.flags = 0;
-            h.write_seq = 0;
-        }
-        unsafe {
-            std::ptr::write_volatile(
-                &mut (*(base as *mut RegionHeader)).write_seq,
-                if need_init { 0 } else { (*(base as *const RegionHeader)).write_seq },
-            );
-        }
-        let slot_size = CMD_SLOT_SIZE as u32;
-        let slot_count = CMD_SLOT_COUNT as u32;
-        let write_seq = unsafe { std::ptr::read_volatile(&(*(base as *const RegionHeader)).write_seq) };
-        Ok(Self {
-            _mem: mem,
-            base,
-            slot_size,
-            slot_count,
-            write_seq,
-        })
-    }
-    pub fn write_seq(&self) -> u64 {
-        self.write_seq
-    }
-    pub fn publish_settings(&mut self, settings: &crate::protocol::payload::SettingsChange) -> u64 {
-        let seq = self.write_seq;
-        let slot = unsafe { &mut *(self.slot_ptr(seq) as *mut SlotHeader) };
-        unsafe {
-            std::ptr::write_bytes(slot as *mut SlotHeader as *mut u8, 0u8, self.slot_size as usize);
-        }
-        slot.slot_seq = seq;
-        slot.msg_type = MsgType::SETTINGS;
-        slot.payload_len = crate::protocol::payload::SettingsChange::SIZE as u32;
-        unsafe {
-            let dst = (self.slot_ptr(seq) as *mut u8).add(std::mem::size_of::<SlotHeader>());
-            std::ptr::copy_nonoverlapping(
-                settings as *const crate::protocol::payload::SettingsChange as *const u8,
-                dst,
-                crate::protocol::payload::SettingsChange::SIZE,
-            );
-        }
-        let next = seq + 1;
-        unsafe {
-            std::ptr::write_volatile(&mut (*(self.base as *mut RegionHeader)).write_seq, next);
-        }
-        self.write_seq = next;
-        next
-    }
-    fn slot_ptr(&self, msg_index: u64) -> *mut u8 {
-        let off = slot_offset(msg_index, self.slot_count, self.slot_size);
-        unsafe { (self.base as *mut u8).add(off) }
-    }
-}
+/// Reinterprets a slot payload as `T` when it is long enough; `None` for a
+/// short payload. Used by `decode_msg`.
 fn bytes_to<T: Copy>(b: &[u8]) -> Option<&T> {
     if b.len() < std::mem::size_of::<T>() {
         return None;

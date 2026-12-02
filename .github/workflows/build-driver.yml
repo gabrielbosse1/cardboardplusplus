@@ -27,9 +27,9 @@ jobs:
 
     - name: Compile SPIR-V shaders (dxc)
       # Generates include/shaders/spirv/*.spv.h with the same dxc flags as the
-      # Linux build; VulkanCompose embeds these instead of runtime-translating
-      # DXBC through dxil-spirv (which emitted descriptor sets the pipeline
-      # layouts never matched, and crashed on the NV12 compute shader).
+      # Linux build; VulkanCompose embeds these. Runtime DXBC translation
+      # through dxil-spirv is not used: its descriptor-set mapping does not
+      # match the single-set pipeline layouts (see scripts/build-spirv.ps1).
       shell: pwsh
       run: |
         # Syntax-check the script first: a parse error would otherwise fail the

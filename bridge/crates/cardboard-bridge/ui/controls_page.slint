@@ -6,6 +6,7 @@ import {
     Divider,
     SectionHeader,
     StateTag,
+    InlineBanner,
     ActionButton,
     IconButton,
     SegmentedTrack,
@@ -135,7 +136,7 @@ component BindingRow inherits Rectangle {
 
     // Token-based hover: entering a row counts without pointer movement, and
     // rows sharing a diagram part (trackpad-x/y both → part 5) can't clear
-    // each other — a leaving row only clears its own token.
+    // each other: a leaving row only clears its own token.
     property <bool> has-hover: ta.has-hover;
     property <int> my-token: root.hand * 16 + root.target-idx + 1;
     changed has-hover => {
@@ -277,7 +278,7 @@ component ConditionEditor inherits VerticalLayout {
     }
 }
 
-// Anchored gesture editor dialog — fully themed in Black/White and localized in EN/PT-BR.
+// Anchored gesture editor dialog: fully themed in Black/White and localized in EN/PT-BR.
 export component GestureEditor inherits Rectangle {
     function push() {
         BridgeState.set-gesture-target(
@@ -398,7 +399,7 @@ export component GestureEditor inherits Rectangle {
     }
 }
 
-// Controls tab — responsive 3-mode SteamVR controller & skeletal configuration.
+// Controls tab: responsive 3-mode SteamVR controller & skeletal configuration.
 export component ControlsPage inherits ScrollView {
     // Hover state: rows publish one unique token (hand*16+target+1); the
     // page derives hand/target/part from it. Editor selection overrides.
@@ -505,7 +506,7 @@ export component ControlsPage inherits ScrollView {
                     }
                 }
 
-                // Mode description on its own caption row — squeezing it into
+                // Mode description on its own caption row: squeezing it into
                 // the toolbar wrapped it into an unreadable narrow column.
                 Text {
                     text: BridgeState.input-mode == 0 ? I18n.mode-desc-0
@@ -517,7 +518,14 @@ export component ControlsPage inherits ScrollView {
                     vertical-alignment: center;
                 }
 
-                // Skeletal output note — slim inline banner, not a card.
+                // Scope note: the save button only writes gesture_bindings.json
+                // (core::gesture_persist); no protocol sends it to the driver.
+                InlineBanner {
+                    text: I18n.controls-local-note;
+                    tone: "info";
+                }
+
+                // Skeletal output note: slim inline banner, not a card.
                 if BridgeState.input-mode == 2 : Rectangle {
                     border-radius: Theme.radius-sm;
                     background: Theme.surface-subtle;

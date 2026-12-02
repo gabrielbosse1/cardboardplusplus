@@ -32,7 +32,7 @@ bool HmdDriver::InitializeUDP()
     // Disable WSAECONNRESET delivery on this unconnected send socket. The
     // loopback preview target (127.0.0.1:42069) legitimately disappears when
     // the bridge's ffmpeg pump restarts or the bridge exits, and Windows then
-    // reports the ICMP port-unreachable as a hard error on the NEXT sendto —
+    // reports the ICMP port-unreachable as a hard error on the NEXT sendto:
     // which abandoned the frame mid-send for BOTH targets (they share this
     // socket) and armed IDR resync against a dead buffer. With
     // SIO_UDP_CONNRESET off, datagrams to a vanished target are simply lost;

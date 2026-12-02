@@ -1,9 +1,15 @@
 name: Release
 
-# One GitHub Release per master commit: builds the bridge (release), the
-# driver (Release DLL) and the APK, then attaches all three to a release
-# tagged r<commit-count>. The commit count is also the version the driver
-# and the app report to the bridge at runtime.
+# One GitHub Release per master commit: builds the bridge, the Windows
+# installers, the driver DLL, the APK and the Linux installers, then attaches
+# them to a release tagged r<N> and titled "r<N> (<short_sha>)".
+#
+# <N> is the commit number defined by scripts/release-id.sh
+# (git rev-list --count, full history; the job fails on a shallow checkout
+# instead of guessing). The full SHA goes in the release notes. The same
+# number is baked into the driver (DriverVersion.h), the bridge
+# (BRIDGE_BUILD_COUNT) and the APK versionName as a bare number, never with
+# an r/d prefix. Version naming rules: AGENTS.md, "Version naming".
 on:
   workflow_dispatch:
   push:
@@ -17,15 +23,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       count: ${{ steps.ver.outputs.count }}
-      sha: ${{ steps.ver.outputs.sha }}
+      sha: ${{ steps.ver.outputs.short_sha }}
+      full_sha: ${{ steps.ver.outputs.sha }}
+      id: ${{ steps.ver.outputs.id }}
+      title: ${{ steps.ver.outputs.title }}
     steps:
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0 # rev-list --count needs the full history
     - id: ver
-      run: |
-        echo "count=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
-        echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      run: bash scripts/release-id.sh --kind release --github-output
 
   bridge:
     needs: version
@@ -304,8 +311,9 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: |
         COUNT="${{ needs.version.outputs.count }}"
-        SHA="${{ needs.version.outputs.sha }}"
-        TAG="r$COUNT"
+        FULL_SHA="${{ needs.version.outputs.full_sha }}"
+        TAG="${{ needs.version.outputs.id }}"
+        TITLE="${{ needs.version.outputs.title }}"
         mv "dist/bridge-r$COUNT/cardboard-bridge-svc.exe" "dist/cardboard-bridge-svc-r$COUNT.exe"
         mv "dist/driver-r$COUNT/driver_cardboardplusplus.dll" "dist/driver_cardboardplusplus-r$COUNT.dll"
         if [ -f "dist/app-r$COUNT/app-release.apk" ]; then
@@ -320,16 +328,21 @@ jobs:
         # Linux installers in every packager format (tar.gz + deb + rpm).
         mv "dist/setup-msi/"*.msi dist/CardboardPlusPlus-Setup.msi
         EXTRA_ASSETS=(dist/CardboardPlusPlus-Setup.msi)
-        for f in dist/linux-installer/CardboardPlusPlus-*-linux-x86_64.tar.gz \
-                 dist/linux-installer/CardboardPlusPlus-*-linux-x86_64.deb \
-                 dist/linux-installer/CardboardPlusPlus-*-linux-x86_64.rpm; do
-          [ -f "$f" ] && EXTRA_ASSETS+=("$f")
+        # The packager names carry the Cargo package version (a tool-required
+        # field, not the release identity); publish them under stable names.
+        for ext in tar.gz deb rpm; do
+          for f in dist/linux-installer/CardboardPlusPlus-*-linux-x86_64."$ext"; do
+            [ -f "$f" ] || continue
+            mv "$f" "dist/CardboardPlusPlus-linux-x86_64.$ext"
+            EXTRA_ASSETS+=("dist/CardboardPlusPlus-linux-x86_64.$ext")
+          done
         done
-        NOTES="$(git log -1 --format='%h %s')"
+        NOTES="$(printf '%s\n\nCommit: %s\nCommit number: %s\n' \
+          "$(git log -1 --format='%s' "$FULL_SHA")" "$FULL_SHA" "$COUNT")"
         if gh release view "$TAG" >/dev/null 2>&1; then
           # Re-run on the same commit: just refresh the files.
           gh release upload "$TAG" dist/cardboard-bridge-svc-r$COUNT.exe dist/driver_cardboardplusplus-r$COUNT.dll dist/cardboardplusplus-r$COUNT.apk dist/bridge-files.zip dist/CardboardBridge-Setup.exe "${EXTRA_ASSETS[@]}" --clobber
         else
           gh release create "$TAG" dist/cardboard-bridge-svc-r$COUNT.exe dist/driver_cardboardplusplus-r$COUNT.dll dist/cardboardplusplus-r$COUNT.apk dist/bridge-files.zip dist/CardboardBridge-Setup.exe "${EXTRA_ASSETS[@]}" \
-            --title "r$COUNT ($SHA)" --notes "$NOTES"
+            --title "$TITLE" --notes "$NOTES"
         fi

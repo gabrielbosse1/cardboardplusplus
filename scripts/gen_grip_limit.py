@@ -1,9 +1,19 @@
-"""Generate the bare-hand full-fist grip limit for vr_glove.
+"""gen_grip_limit.py: generates driver_cardboardplusplus/include/GripLimit.h.
 
-Reads Valve's bind tables straight out of the Rust source (no transcription),
-curls each finger about its own hinge axis, runs the same parent-relative
-transform composition the live skeleton path uses, and emits a C++ table of 31
-parent-space VRBoneTransform-equivalents per hand.
+Builds the bare-hand full-fist grip limit for the driver's skeleton
+(HandDriver.cpp uses kGripLimitLeft/Right). Reads Valve's bind tables
+straight out of the Rust source (no transcription), curls each finger about
+its own hinge axis, runs the same parent-relative transform composition the
+live skeleton path uses, and emits a C++ table of 31 parent-space
+VRBoneTransform-equivalents per hand.
+
+Usage: python3 scripts/gen_grip_limit.py \
+           bridge/crates/cardboard-bridge/src/ovr_bones.rs \
+           driver_cardboardplusplus/include/GripLimit.h
+Inputs: argv[1] Rust source with the bind tables, argv[2] output path.
+Output: the generated header (overwritten). Side effects: none else.
+Dependencies: Python 3 standard library. OS: any. Working directory: any
+(paths are arguments). Idempotent: yes (deterministic output).
 """
 import math
 import re
@@ -61,7 +71,7 @@ def flexion(pos, bone):
 
 # Metacarpal bone, phalangeal chain, and the ABSOLUTE flexion each joint should
 # end at in a closed fist (MCP, PIP, DIP), in degrees. Valve's bind pose is not
-# flat — it already carries 13-29 deg of flexion — so these are targets, not
+# flat (it already carries 13-29 deg of flexion) so these are targets, not
 # amounts to add. Human maxima: MCP ~90, PIP ~110, DIP ~80.
 FINGERS = [
     (6, [7, 8, 9], [85.0, 100.0, 65.0]),

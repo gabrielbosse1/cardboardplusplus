@@ -1,5 +1,9 @@
 # GOAL — Vulkan-ize the driver, then run it on Linux
 
+> **Historical record.** This file documents a past work phase and is kept for
+> history only; it does not describe the current code. Current behavior:
+> `ARCHITECTURE.md`, `PROTOCOL.md`, `DESIGN.md`, `docs/LINUX_PORT.md`.
+
 ## Why the direct port failed (read before touching Vulkan code)
 
 - On Linux, SteamVR hands the driver **Vulkan** image handles in SubmitLayer,

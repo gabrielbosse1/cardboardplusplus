@@ -8,9 +8,9 @@ pub mod telemetry;
 
 /// Enlarges a UDP socket's receive buffer. The driver bursts a whole encoded
 /// frame (~30+ datagrams, several hundred KB on IDRs) within a millisecond;
-/// OS-default buffers are far smaller, so bursts overflowed and the kernel
-/// silently dropped mid-frame datagrams — the decoder lost trailing slices and
-/// drew concealment stripes in the bottom of the frame. std has no
+/// OS-default buffers are far smaller; an overflowing burst makes the kernel
+/// silently drop mid-frame datagrams, and the decoder then loses trailing
+/// slices and draws concealment stripes at the bottom of the frame. std has no
 /// set_recv_buffer_size, so this goes through the raw syscall on each OS.
 /// Returns the size the OS reports after the attempt (doubled values are
 /// normal), or None when unsupported.
@@ -201,7 +201,7 @@ mod tests {
 
     // The bridge's defense against frame-tail loss: the bump must succeed and
     // be readable back. Linux clamps to net.core.rmem_max (~208 KB default,
-    // reported doubled), Windows does not clamp — both must apply the request.
+    // reported doubled), Windows does not clamp: both must apply the request.
     #[test]
     fn recv_buffer_bump_applies_and_reads_back() {
         let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -222,7 +222,7 @@ mod encoder_choice_tests {
 
     #[test]
     fn encoder_from_name_accepts_short_and_ffmpeg_names() {
-        // E13: config files and the REST API may use either spelling; parsing
+        // Config files and the REST API may use either spelling; parsing
         // must be case-insensitive and whitespace-tolerant.
         assert_eq!(EncoderChoice::from_name("amf"), EncoderChoice::Amf);
         assert_eq!(EncoderChoice::from_name("H264_AMF"), EncoderChoice::Amf);
@@ -237,7 +237,7 @@ mod encoder_choice_tests {
     }
     #[test]
     fn encoder_from_name_unknown_or_empty_falls_back_to_auto() {
-        // E17: a typo in the config must degrade to auto, never panic and
+        // A typo in the config must degrade to auto, never panic and
         // never leave the BRIDGE_CFG push unsent.
         assert_eq!(EncoderChoice::from_name("nonsense-codec"), EncoderChoice::Auto);
         assert_eq!(EncoderChoice::from_name(""), EncoderChoice::Auto);
@@ -245,7 +245,7 @@ mod encoder_choice_tests {
     }
     #[test]
     fn encoder_picker_index_maps_ui_order_and_out_of_range_falls_back_to_gpu() {
-        // E18: the Stream-tab picker index (stale UI selections included)
+        // The Stream-tab picker index (stale UI selections included)
         // must never break the BRIDGE_CFG push: out-of-range -> gpu.
         assert_eq!(EncoderChoice::from(0), EncoderChoice::Gpu);
         assert_eq!(EncoderChoice::from(1), EncoderChoice::Cpu);

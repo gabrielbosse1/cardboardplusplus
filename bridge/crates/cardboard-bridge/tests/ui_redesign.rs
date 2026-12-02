@@ -174,7 +174,7 @@ fn stream_restart_warning_is_absent_but_steamvr_restart_warning_remains() {
 #[test]
 fn gesture_callbacks_are_declared_and_wired() {
     // FFI parity: every Controls gesture callback the Slint side declares
-    // must be registered by main.rs (and vice versa — no dead handlers).
+    // must be registered by main.rs (and vice versa: no dead handlers).
     let root = repo_root();
     let ui_dir = root.join("bridge/crates/cardboard-bridge/ui");
     let all = read_all_slint(&ui_dir);

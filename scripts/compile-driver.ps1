@@ -1,7 +1,19 @@
-# Builds the SteamVR driver DLL (Release|x64 by default): ensures the FFmpeg
-# runtime, bakes the version header, locates MSBuild via vswhere, builds the
-# solution, then compiles and runs the driver unit tests. Fails the script when
-# MSBuild is missing or the build fails.
+# compile-driver.ps1: builds the Windows SteamVR driver DLL and runs its unit tests.
+#
+# Ensures the FFmpeg runtime (ffmpeg-deps.ps1), bakes DriverVersion.h
+# (bake-driver-version.ps1), generates the SPIR-V headers (build-spirv.ps1),
+# locates MSBuild via vswhere, builds the solution, runs
+# check-driver-wiring.ps1, then compiles and runs the standalone driver tests.
+#
+# Inputs: -Configuration (Release default, or Debug).
+# Output: driver_cardboardplusplus\x64\<Configuration>\driver_cardboardplusplus.dll
+#   plus test executables (deleted and rebuilt each run).
+# Side effects: rewrites DriverVersion.h and the SPIR-V headers; may download
+#   the FFmpeg runtime into driver_cardboardplusplus\lib\ffmpeg.
+# Dependencies: Visual Studio 2022 (C++ workload, Windows SDK), git (for the
+#   version number), network access on first run (FFmpeg, dxc).
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes.
 param([string]$Configuration = "Release")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot

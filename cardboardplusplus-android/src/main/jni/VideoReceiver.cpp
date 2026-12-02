@@ -160,7 +160,7 @@ void VideoReceiver::MaybeSendKeyframeNack() {
   if (elapsed_ms < kNackIntervalMs) return;
   last_nack_ = now;
 
-  // Wire string shared with the PC driver (see CardboardWire.h) — the driver
+  // Wire string shared with the PC driver (see CardboardWire.h): the driver
   // forces the next frame to IDR and replies with nothing.
   static const char kKeyframeReq[] = "KEYFRAME_REQ";
   sockaddr_in target = last_sender_;
@@ -258,7 +258,7 @@ void VideoReceiver::ReceiveLoop() {
 
       if (buffer.size() - buf_head_ < 4 + frame_len) {
         // Frame not fully arrived yet; if the backlog already exceeds the
-        // largest plausible frame, we missed its length prefix long ago —
+        // largest plausible frame, we missed its length prefix long ago:
         // desync now instead of buffering dead air. Otherwise wait for more
         // datagrams.
         if (buffer.size() - buf_head_ > (size_t)kMaxPartialFrameBytes) {

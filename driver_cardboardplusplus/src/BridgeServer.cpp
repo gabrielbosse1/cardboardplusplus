@@ -4,20 +4,16 @@
 namespace cbpp {
 #ifdef _WIN32
 const char* kRegionName = "Local\\cardboard_pp_bridge";
-const char* kCmdRegionName = "Local\\cardboard_pp_bridge_cmd";
 #else
 const char* kRegionName = "/cardboard_pp_bridge";
-const char* kCmdRegionName = "/cardboard_pp_bridge_cmd";
 #endif
 // Telemetry region name; the bridge opens the same name to read slots published here.
-// Command region name; owned and written by the bridge, polled here for settings changes.
 // Constructs an idle server; call Start to create the shared-memory region.
 BridgeServer::BridgeServer() = default;
-// Tears down both mappings; called from HmdDriver::ShutdownBridge via Stop/ShutdownCmdConsumer.
+// Tears down the mapping; HmdDriver::ShutdownBridge also calls Stop explicitly.
 BridgeServer::~BridgeServer()
 {
     Stop();
-    ShutdownCmdConsumer();
 }
 // Creates and zeroes the telemetry file mapping with slotCount slots of slotSize bytes; called once from InitializeBridge.
 bool BridgeServer::Start(uint32_t slotCount, uint32_t slotSize)
@@ -52,7 +48,7 @@ bool BridgeServer::Start(uint32_t slotCount, uint32_t slotSize)
     running_.store(true, std::memory_order_release);
     return true;
 }
-// Unmaps and closes the telemetry region; leaves the command consumer to ShutdownCmdConsumer.
+// Unmaps and closes the telemetry region.
 void BridgeServer::Stop()
 {
     running_.store(false, std::memory_order_release);
@@ -71,101 +67,6 @@ void* BridgeServer::SlotPtr(uint64_t seq) const
 {
     const uint64_t idx = seq % slot_count_;
     return base_ + HEADER_SIZE + (size_t)idx * slot_size_;
-}
-// Releases the bridge-owned command mapping without touching the telemetry region.
-void BridgeServer::CleanupCmdMapping()
-{
-    if (cmd_base_) {
-        PlatformUnmapView(cmd_base_, cmd_region_size_);
-        cmd_base_ = nullptr;
-    }
-    if (cmd_mapping_ != kInvalidMapping) {
-        PlatformCloseMapping(cmd_mapping_);
-        cmd_mapping_ = kInvalidMapping;
-    }
-    cmd_region_size_ = 0;
-}
-// Opens the bridge-owned command region and validates magic/version/geometry; positions the cursor at the latest slot.
-bool BridgeServer::OpenCmdMapping()
-{
-    const size_t regionSize = CMD_REGION_SIZE;
-    PlatformMapping h = PlatformOpenMapping(kCmdRegionName, regionSize);
-    if (h == kInvalidMapping)
-        return false;
-    uint8_t* base = PlatformMapView(h, regionSize);
-    if (!base) {
-        PlatformCloseMapping(h);
-        return false;
-    }
-    RegionHeader* header = reinterpret_cast<RegionHeader*>(base);
-    if (std::memcmp(header->magic, MAGIC, sizeof(MAGIC)) != 0 ||
-        header->version != VERSION || header->header_size != HEADER_SIZE ||
-        header->slot_size < MIN_SLOT_SIZE || header->slot_count == 0) {
-        PlatformUnmapView(base, regionSize);
-        PlatformCloseMapping(h);
-        return false;
-    }
-    cmd_mapping_ = h;
-    cmd_base_ = base;
-    cmd_region_size_ = regionSize;
-    cmd_slot_size_ = header->slot_size;
-    cmd_slot_count_ = header->slot_count;
-    uint64_t ws = LoadRelaxedU64(reinterpret_cast<volatile uint64_t&>(header->write_seq));
-    cmd_cursor_ = ws > 0 ? ws - 1 : 0;
-    return true;
-}
-// Lazily attaches to the command region on first PollSettings; no-op when already mapped.
-bool BridgeServer::EnsureCmdMapping()
-{
-    if (cmd_base_)
-        return true;
-    return OpenCmdMapping();
-}
-// Detaches the command consumer and resets its cursor; called from ShutdownBridge and the destructor.
-void BridgeServer::ShutdownCmdConsumer()
-{
-    CleanupCmdMapping();
-    cmd_cursor_ = 0;
-}
-// Maps a command sequence number to its ring slot; helper for PollSettings.
-// Checks that a command slot holds the expected sequence and a non-empty message.
-void* BridgeServer::CmdSlotPtr(uint64_t seq) const
-{
-    const uint64_t idx = seq % cmd_slot_count_;
-    return cmd_base_ + HEADER_SIZE + (size_t)idx * cmd_slot_size_;
-}
-// Checks that a command slot holds the expected sequence and a non-empty message.
-bool BridgeServer::CmdSlotValid(uint64_t seq) const
-{
-    SlotHeader* slot = reinterpret_cast<SlotHeader*>(CmdSlotPtr(seq));
-    return slot->slot_seq == seq && slot->msg_type != MT_EMPTY;
-}
-// Drains new command slots on the RunFrame thread; copies MT_SETTINGS payloads into out for ApplyStreamSettings.
-bool BridgeServer::PollSettings(PayloadSettingsChange& out)
-{
-    if (!EnsureCmdMapping())
-        return false;
-    RegionHeader* header = reinterpret_cast<RegionHeader*>(cmd_base_);
-    uint64_t ws = LoadRelaxedU64(reinterpret_cast<volatile uint64_t&>(header->write_seq));
-    if (ws == cmd_cursor_)
-        return false;
-    if (ws < cmd_cursor_)
-        cmd_cursor_ = 0;
-    if (!CmdSlotValid(cmd_cursor_)) {
-        cmd_cursor_ = ws > 0 ? ws - 1 : 0;
-        if (!CmdSlotValid(cmd_cursor_)) {
-            cmd_cursor_ = ws;
-            return false;
-        }
-    }
-    SlotHeader* slot = reinterpret_cast<SlotHeader*>(CmdSlotPtr(cmd_cursor_));
-    bool isSettings = (slot->msg_type == MT_SETTINGS);
-    if (isSettings && slot->payload_len >= sizeof(PayloadSettingsChange)) {
-        out = *reinterpret_cast<const PayloadSettingsChange*>(
-            reinterpret_cast<uint8_t*>(slot) + sizeof(SlotHeader));
-    }
-    cmd_cursor_ = ws;
-    return isSettings;
 }
 // Writes one message into the next ring slot under the spinlock; payload is truncated to the slot capacity.
 uint64_t BridgeServer::Publish(uint32_t msgType, const void* payload, uint32_t payloadLen)

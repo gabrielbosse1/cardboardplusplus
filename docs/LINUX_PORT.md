@@ -1,22 +1,36 @@
-# Linux port status and handoff
+# Linux port status
 
-Windows is the verified reference: `scripts/compile-driver.ps1` builds it, it runs live
-(60 fps compose, 0 drops, no driver errors). The Linux code in this tree has **never been
-compiled** — there was no Linux host while it was written. Treat every Linux-only file as
-a reviewed first draft, not as working code.
+This is the authoritative status of the Linux port. Installation steps live in
+`docs/LINUX_SETUP_GUIDE.md`; the full test log is
+`audit-reports/linux-port-test-report.md` (2026-11-25).
+
+**Status: experimental, partially verified.** On one host (CachyOS, AMD RX 6600M /
+RADV, X11, SteamVR 2.17.10, no HMD and no phone) the Linux driver builds, installs,
+loads in SteamVR and runs the full Vulkan compose + NV12 + libx264 + UDP + DirectMode
+pipeline; the bridge attached to the POSIX shared memory and reported 60 fps preview
+with 0 drops. CI (`.github/workflows/linux-driver.yml`) builds the driver and runs the
+driver tests on Ubuntu.
+
+Not verified on Linux:
+- End to end with a phone (head pose, SBS image on the phone, sensor path 42071/42074).
+  Without a phone SteamVR keeps the headset in `Searching`; that is expected.
+- `h264_vaapi` GPU encoding (the live run used libx264).
+- The MediaPipe sidecar (`cv2` was missing on the test host; the bridge then runs
+  preview-only).
+- Other distros, NVIDIA/Intel GPUs, Wayland, Flatpak/Snap Steam (code paths exist in
+  `scripts/lib/linux-common.sh`, not exercised).
 
 ## Build and run (Linux)
 
 ```bash
-sudo apt install build-essential cmake pkg-config libavcodec-dev libavformat-dev \
-     libavutil-dev libswscale-dev libvulkan-dev libx11-dev spirv-tools
-# dxc: grab a DirectXShaderCompiler Linux release and put `dxc` on PATH
-scripts/compile-driver-linux.sh
-scripts/install-driver-linux.sh
-"$OPENVR_DIR/bin/linux64/vrserver.sh" -vrdriver cardboardplusplus
+scripts/compile-driver-linux.sh   # driver .so (needs cmake, FFmpeg dev libs, Vulkan, dxc)
+scripts/install-linux.sh          # per-user install of driver + bridge (+ MediaPipe)
 ```
 
-Logs: `$HOME/.local/share/Steam/logs/driver.log`.
+Per-distro dependencies, the dxc download, verification steps and uninstalling are in
+`docs/LINUX_SETUP_GUIDE.md`.
+
+Driver log: SteamVR's `vrserver.txt` (native Steam: `~/.local/share/Steam/logs/`).
 `CARDBOARD_DEBUG=1` enables the verbose lines; before the SteamVR log host exists, driver
 lines fall back to stderr.
 
@@ -28,54 +42,34 @@ lines fall back to stderr.
 | Timing / env | `PlatformNowMs/PlatformNowUs` (steady_clock), `PlatformGetEnv`, `PlatformDebugEnv` | verified |
 | Logging | `snprintf` everywhere, stderr fallback when `VRDriverLog()` is null | verified |
 | Parsing | `PlatformParseInts` / `PlatformParseWord` replace `sscanf_s` | verified |
-| Bridge SHM | `PlatformCreateMapping/PlatformOpenMapping/PlatformMapView/PlatformUnmapView` — `CreateFileMappingW` vs `shm_open`+`ftruncate`+`mmap` | verified on Windows |
+| Bridge SHM | `PlatformCreateMapping/PlatformMapView/PlatformUnmapView/PlatformCloseMapping` — `CreateFileMappingW` vs `shm_open`+`ftruncate`+`mmap` | verified on Windows |
 | Vulkan loader | `dlopen` instead of `LoadLibrary`, `libvulkan.so.1`, adapter LUID optional (`PlatformAdapterLuid`) | verified |
 | Vulkan extensions | Linux requests `VK_KHR_external_memory{,_fd,_dma_buf}`, `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`, `VK_KHR_external_semaphore{,_fd}` | not yet exercised |
 | Shader source | HLSL moved to `include/shaders/*.hlsli`, one copy for both builds | verified |
-| SPIR-V | CMake runs `dxc -spirv` and embeds the result (`cmake/EmbedSpirv.cmake`); Windows keeps runtime `D3DCompile` + `DxbcToSpv` | Linux untested |
+| SPIR-V | CMake runs `dxc -spirv` with `-fvk-*-shift` register mapping and embeds the result (`cmake/EmbedSpirv.cmake`); Windows generates the same headers offline with `scripts/build-spirv.ps1` | verified on Linux (spirv-val, live run) |
 | Eye images | `GpuImage` struct (handle + extent + format) replaces `ID3D11Texture2D*` end to end; `VideoEncoder::OpenSharedEyeTextures` deleted | verified |
-| Eye import | `VulkanCompose::FindOrImportEye` has a dma-buf branch behind `#else` | Linux untested |
-| Swap textures | `src/DirectModePosix.cpp`: Vulkan images + `vkGetMemoryFdKHR` export, external-semaphore sync | Linux untested |
-| Encoder | `h264_vaapi` candidate via `/dev/dri/renderD128`; D3D11VA/AMF path is Windows-only | Linux untested |
+| Eye import | `VulkanCompose::FindOrImportEye` has a dma-buf branch behind `#else` | verified on Linux (live run, no HMD) |
+| Swap textures | `src/DirectModePosix.cpp`: Vulkan images with DRM format modifiers, exported as dma-buf and registered through `IVRIPCResourceManagerClient::ImportDmabuf` (`include/LinuxDmabuf.h`) | verified on Linux (compositor starts, no HMD) |
+| Encoder | Linux candidates NVENC > VAAPI > QSV, libx264 fallback (`EncoderProbe.h`) | libx264 verified; VAAPI/NVENC/QSV untested on Linux |
 
-Windows-only files that Linux does not compile: `DirectMode.cpp`, `DxbcToSpv.cpp`,
+Windows-only files that Linux does not compile: `DirectMode.cpp`, `SpirvCompiler.cpp`
+(runtime DXBC translation; still in the Windows project but no longer called) and
 everything under `include/dxil-spirv/`. Everything else is in the CMake source list.
 
-## Ordered task list for the Linux side
+## Open items for the Linux side
 
-1. **Descriptor bindings (do this first).** `dxbc-spirv` assigns SPIR-V descriptor slots by
-   first use, so the pipelines were written for graphics `0=cbuffer, 1=sampler, 2=t0,
-   3=t1` and compute `0=UBO, 1=image, 2=storage`. `dxc` assigns them per register space
-   instead, so the generated SPIR-V will **not** match the `VkDescriptorSetLayout` in
-   `VulkanCompose.cpp`. Check what you got:
-   ```bash
-   spirv-dis driver_cardboardplusplus/build/spirv/nv12_cs.spv | grep -i binding
-   spirv-dis driver_cardboardplusplus/build/spirv/compose_ps.spv | grep -i binding
-   ```
-   then align the layout on the Linux branch. `[[vk::binding(n)]]` in the `.hlsli` files
-   would fix both compilers, but it was tried and **breaks the Windows path**
-   (`DxbcToSpv` rejects it), so it is not in the tree.
-2. **First compile.** Expect header/attribute errors; `pkg-config` names, `std::min` in
-   constant expressions and missing includes are the usual ones.
-3. **Swap-set handle convention.** `DirectModePosix.cpp` returns the dma-buf fd as
-   `rSharedTextureHandles[i]` and `VulkanCompose::FindOrImportEye` imports it with
-   `VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT`. If SteamVR's compositor on Linux
-   instead expects the raw `VkImage` handle, `CreateSwapTextureSet` is the only place to
-   change. Confirm against what `vrserver.sh` logs for an unknown handle.
-4. **DRM format modifier.** `FindOrImportEye` uses `VkImageDrmFormatModifierExplicitCreateInfoEXT`
-   with `DRM_FORMAT_MOD_INVALID`. If `vkCreateImage` fails, query the supported modifiers
-   with `vkGetPhysicalDeviceImageFormatProperties2` + `VK_IMAGE_FORMAT_PROPERTIES_DMA_BUF_MODIFIER_BIT_EXT`
-   and use the fd's real modifier (needs `VK_EXT_image_format_reinterpret`).
-5. **Sync semaphore.** `AcquireSyncTexture` imports the compositor's handle with
-   `vkImportSemaphoreFdKHR`. If the handle is not an fd semaphore, this is where the
-   mismatch shows up.
-6. **Encoder.** With `useGpuEncoding` off, `libx264` encodes the host-visible NV12 that the
-   Vulkan compute pass produces, which needs nothing new. Turn GPU encoding on only after
-   `h264_vaapi` opens.
-7. **Bridge SHM name.** The driver uses `/cardboard_pp_bridge` and `/cardboard_pp_bridge_cmd`
-   on Linux. The Rust bridge opens the Windows names, so `bridge/crates/...` needs the
-   POSIX names (same `BridgeProtocol.h` layout, byte for byte) or the driver will publish
-   nothing and the UI will show `driver_connected: false`.
+The original first-compile items (descriptor bindings, first compile, swap-set handle
+convention, bridge SHM names) are resolved; see the test report. Remaining notes:
+
+1. **Sync semaphore.** `HmdDriver::AcquireSyncTexture` (`DirectModePosix.cpp`) imports the
+   compositor's sync handle with `vkImportSemaphoreFdKHR`. With an HMD-less run it was
+   not exercised against real app frames; if the handle is not an fd semaphore, this is
+   where the mismatch shows up.
+2. **GPU encoding.** With GPU encoding off, `libx264` encodes the host-visible NV12 from
+   the Vulkan compute pass (verified). `h264_vaapi` is a probe candidate but has never
+   been seen to open on a test host.
+3. **Phone end to end.** Head pose, the SBS image on the phone and the hand path have
+   not been run on Linux.
 
 ## Do not change
 
@@ -88,4 +82,4 @@ everything under `include/dxil-spirv/`. Everything else is in the CMake source l
 - Windows verification recipe: `scripts/compile-driver.ps1` → `scripts/install-driver.ps1`
   → restart SteamVR → `vrserver.txt` shows `VK-COMPOSE: frame=<n>`, bridge `/preview`
   reports 60 fps and 0 drops.
-- `docs/PROJECT_VISION.md` explains the component split.
+- `ARCHITECTURE.md` describes the component split and data paths.

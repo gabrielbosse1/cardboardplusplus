@@ -71,7 +71,7 @@ fn draw_dot(rgba: &mut [u8], w: u32, h: u32, cx: i32, cy: i32, r: i32, c: [u8; 4
     }
 }
 /// Bresenham bone segment between two landmark pixels. No std drawing
-/// dependency — the bridge draws overlays with these few lines instead.
+/// dependency: the bridge draws overlays with these few lines instead.
 fn draw_line(rgba: &mut [u8], w: u32, h: u32, mut x0: i32, mut y0: i32, x1: i32, y1: i32, c: [u8; 4]) {
     let dx = (x1 - x0).abs();
     let dy = -(y1 - y0).abs();

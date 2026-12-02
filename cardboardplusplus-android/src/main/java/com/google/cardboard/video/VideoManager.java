@@ -51,7 +51,7 @@ public class VideoManager {
   }
   // Creates the decoder on a fresh video texture; called from VrActivity start and VrRenderer setup on the GL thread.
   // Both callers fire after a resume (VrRenderer's EGL callback and
-  // VrActivity's queued event) — the second must be a no-op, or it would
+  // VrActivity's queued event): the second must be a no-op, or it would
   // release the healthy decoder the first one just built and restart
   // reception mid-handshake.
   public void onSurfaceCreated() {

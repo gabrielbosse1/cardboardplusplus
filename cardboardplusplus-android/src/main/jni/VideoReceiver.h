@@ -36,16 +36,16 @@ class VideoReceiver {
   std::thread receive_thread_;
   std::atomic<bool> running_;
 
-  // Queue of complete, decoder-ready frames. A single buffer was previously
-  // used, but the receive thread runs far ahead of the render thread and
-  // overwrote it. We keep a queue but bound its depth.
+  // Bounded queue of complete, decoder-ready frames. A single buffer is not
+  // enough: the receive thread runs far ahead of the render thread and would
+  // overwrite it.
   //
   // Frames are dropped only in whole GOPs: a P-frame decoded without its
   // reference (because an earlier frame was dropped) corrupts the picture
   // until the next keyframe, so we must never break a keyframe->P-frame
   // chain. frame_is_key_ parallels frame_queue_ and records whether each
   // queued frame is a keyframe (detected by scanning the whole payload for
-  // SPS/IDR NALs — libx264 emits AUD first, so checking only the first NAL
+  // SPS/IDR NALs: libx264 emits AUD first, so checking only the first NAL
   // would miss real keyframes).
   std::deque<std::vector<uint8_t>> frame_queue_;
   std::deque<bool> frame_is_key_;
@@ -78,7 +78,7 @@ class VideoReceiver {
   // Loss recovery: the driver's discovery port. When reassembly desyncs (a
   // UDP datagram was lost) we send KEYFRAME_REQ here so the driver forces
   // the next frame to IDR. Mirrors wire::kDiscoveryPort / kKeyframeReq in
-  // the driver's CardboardWire.h — change together.
+  // the driver's CardboardWire.h: change together.
   static const int kDiscoveryPort = 42070;
   // Minimum gap between keyframe requests so a loss burst sends one NACK,
   // not one per dropped datagram.

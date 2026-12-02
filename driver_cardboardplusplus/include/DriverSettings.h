@@ -1,6 +1,6 @@
 #pragma once
 // Driver-owned settings system: schema, validation, persistence, apply
-// modes, presets, and profiles. The driver is the single source of truth —
+// modes, presets, and profiles. The driver is the single source of truth:
 // the bridge only renders what this module reports and sends change intents.
 //
 // Persistence is a JSON document in the driver's user-data directory,
@@ -82,7 +82,7 @@ class DriverSettings;
 
 // SteamVR-facing geometry resolved from a loaded store: what
 // GetRecommendedRenderTargetSize must report after Activate (render.*), plus
-// the headset IPD. This is the SteamVR render target — deliberately distinct
+// the headset IPD. This is the SteamVR render target: deliberately distinct
 // from the encoded stream size (stream.width/height, encoder rebuild path).
 // SteamVR may scale the reported base with its own user render scale.
 struct RenderGeometry {

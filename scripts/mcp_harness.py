@@ -1,14 +1,26 @@
 #!/usr/bin/env python3
-"""Headless harness: instantiate the Cardboard++ MainWindow with the Slint
-testing backend and expose the embedded MCP server for UI inspection.
+"""mcp_harness.py: headless UI harness for the Bridge Slint UI with an embedded MCP server.
+
+Instantiates bridge/crates/cardboard-bridge/ui/app.slint's MainWindow (or
+the wizard window) with the Slint testing backend and exposes the embedded
+MCP server for UI inspection by scripts/mcp_client.py and scripts/shot.py.
 
 Env:
   SLINT_MCP_PORT   TCP port for the MCP HTTP endpoint (default 65441); setting it
                    also selects the slint-dev binary (system-testing + headless)
   SLINT_BACKEND    must be "headless"
+Arguments: --setup=<file.py> exec's a scenario (scripts/scenario_*.py) with
+  `win`/`mod` in scope; see the argument loop below for the window choice.
 
 Run: SLINT_MCP_PORT=65441 SLINT_BACKEND=headless \
      LD_LIBRARY_PATH=/tmp/slintstubs /tmp/slintenv/bin/python scripts/mcp_harness.py
+
+Side effects: listens on 127.0.0.1:<SLINT_MCP_PORT> until killed. OS: Linux.
+Working directory: any (paths resolve from this file). Idempotent: yes.
+
+Experimental local UI tooling, not used by CI. Needs the session toolchain
+described in UI_REFINE_TODO.md: /tmp/slintenv (Python slint + slint-dev with
+the system-testing/headless backend) and stub X libraries in /tmp/slintstubs.
 """
 import math
 import os
@@ -62,7 +74,7 @@ def main():
         with open(setup_file, encoding="utf-8") as fh:
             exec(compile(fh.read(), setup_file, "exec"), ns)
 
-    # §6: Slint cannot parse strings — the UI routes typed resolution values
+    # Slint cannot parse strings: the UI routes typed resolution values
     # through the pure snap-dim callback. Mirror core::snap_dim here so the
     # control works under the harness (no Rust in this process).
     def _snap_dim(text, num, den, mn, mx, step):
