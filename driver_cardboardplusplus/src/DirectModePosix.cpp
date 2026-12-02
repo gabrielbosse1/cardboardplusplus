@@ -173,25 +173,60 @@ void HmdDriver::CreateSwapTextureSet(uint32_t unPid, const SwapTextureSetDesc_t*
         pOutSwapTextureSet->rSharedTextureHandles[i] = shared;
     }
     pOutSwapTextureSet->unTextureFlags = 0;
-    m_swapTextureSets[unPid].push_back(set);
-    m_orderedSets.push_back(set);
-    for (uint32_t i = 0; i < kSwapImages; i++)
-        m_setByHandle[pOutSwapTextureSet->rSharedTextureHandles[i]] = set;
+    {
+        // SteamVR tears sets down on a different thread than Present runs on;
+        // the maps must be mutated under the shared map lock (parity with the
+        // Windows path, which had this lock and the POSIX path did not).
+        std::lock_guard<std::mutex> mapLock(m_textureMapMutex);
+        m_swapTextureSets[unPid].push_back(set);
+        m_orderedSets.push_back(set);
+        for (uint32_t i = 0; i < kSwapImages; i++)
+            m_setByHandle[pOutSwapTextureSet->rSharedTextureHandles[i]] = set;
+    }
     DriverLog("DirectMode: swap set %ux%u fmt=%u for pid=%u (%u shared images)", width, height,
               (uint32_t)format, unPid, kSwapImages);
 }
 
 void HmdDriver::DestroySwapTextureSet(vr::SharedTextureHandle_t sharedTextureHandle)
 {
-    auto it = m_setByHandle.find(sharedTextureHandle);
-    if (it == m_setByHandle.end()) return;
-    auto set = it->second;
+    // Let the encode thread finish importing these fds before we close them:
+    // closing an fd the composer is mid-import on yields EBADF frame drops,
+    // and the retired-fd queue keeps the eye cache from going stale when the
+    // kernel recycles the fd number (parity with Windows, which idles the
+    // encoder and retires handles here).
+    WaitEncoderIdle();
+    std::shared_ptr<SwapTextureSet> set;
+    uint64_t retired[kSwapImages] = {};
+    {
+        std::lock_guard<std::mutex> mapLock(m_textureMapMutex);
+        auto it = m_setByHandle.find(sharedTextureHandle);
+        if (it == m_setByHandle.end()) return;
+        set = it->second;
+        // Drop the set from every index it can still be resolved through:
+        // m_setByHandle, the owning pid's list, AND m_orderedSets (the
+        // 1-based fallback index). Leaving stale entries behind let Present
+        // resolve a destroyed set and read closed fds.
+        for (uint32_t i = 0; i < kSwapImages; i++) {
+            m_setByHandle.erase(set->ipcHandles[i]);
+            retired[i] = (uint64_t)set->ipcHandles[i];
+        }
+        m_setByHandle.erase(sharedTextureHandle);
+        for (auto& pair : m_swapTextureSets) {
+            for (auto sit = pair.second.begin(); sit != pair.second.end(); ++sit) {
+                if (*sit == set) { pair.second.erase(sit); break; }
+            }
+        }
+        m_orderedSets.erase(std::remove(m_orderedSets.begin(), m_orderedSets.end(), set),
+                            m_orderedSets.end());
+    }
     if (vr::IVRIPCResourceManagerClient* ipc = vr::IPCResourceManager()) {
         for (uint32_t i = 0; i < kSwapImages; i++) {
             if (set->ipcHandles[i]) ipc->UnrefResource(set->ipcHandles[i]);
         }
     }
-    for (uint32_t i = 0; i < kSwapImages; i++) m_setByHandle.erase(set->ipcHandles[i]);
+    // Retire before close: the eye cache is keyed by fd value, and the value
+    // becomes reusable the instant it is closed.
+    RetireEyeHandles(retired, kSwapImages);
     auto destroyImage = (PFN_vkDestroyImage)m_vulkan.GetDeviceProc("vkDestroyImage");
     auto freeMem = (PFN_vkFreeMemory)m_vulkan.GetDeviceProc("vkFreeMemory");
     for (uint32_t i = 0; i < kSwapImages; i++) {
@@ -202,25 +237,66 @@ void HmdDriver::DestroySwapTextureSet(vr::SharedTextureHandle_t sharedTextureHan
         set->memory[i] = VK_NULL_HANDLE;
         set->fds[i] = -1;
     }
-    m_setByHandle.erase(sharedTextureHandle);
 }
 
 void HmdDriver::DestroyAllSwapTextureSets(uint32_t unPid)
 {
-    auto it = m_swapTextureSets.find(unPid);
-    if (it == m_swapTextureSets.end()) return;
-    for (auto& set : it->second) {
-        if (set->ipcHandles[0]) {
-            DestroySwapTextureSet(set->ipcHandles[0]);
-            continue;
+    // Same teardown choreography as Windows: idle the encoder, drop any
+    // queued frame, then unhook this pid's sets under the map lock and
+    // destroy them outside it.
+    WaitEncoderIdle();
+    {
+        std::lock_guard<std::mutex> lock(m_encodeMutex);
+        m_frameQueued = false;
+        m_pendingFrame = { 0, false };
+    }
+    std::vector<std::shared_ptr<SwapTextureSet>> dying;
+    std::vector<uint64_t> retired;
+    {
+        std::lock_guard<std::mutex> mapLock(m_textureMapMutex);
+        auto it = m_swapTextureSets.find(unPid);
+        if (it != m_swapTextureSets.end()) {
+            for (auto& set : it->second) {
+                for (uint32_t i = 0; i < kSwapImages; i++) {
+                    m_setByHandle.erase(set->ipcHandles[i]);
+                    retired.push_back((uint64_t)set->ipcHandles[i]);
+                }
+                // Only THIS pid's entries leave m_orderedSets. The old code
+                // called m_orderedSets.clear(), which shifted the 1-based
+                // handles other live pids had published and made Present
+                // resolve their frames to the wrong set.
+                m_orderedSets.erase(std::remove(m_orderedSets.begin(), m_orderedSets.end(), set),
+                                    m_orderedSets.end());
+                dying.push_back(set);
+            }
+            m_swapTextureSets.erase(it);
         }
     }
-    m_swapTextureSets.erase(it);
-    m_orderedSets.clear();
+    if (!retired.empty()) RetireEyeHandles(retired.data(), retired.size());
+    if (vr::IVRIPCResourceManagerClient* ipc = vr::IPCResourceManager()) {
+        for (auto& set : dying) {
+            for (uint32_t i = 0; i < kSwapImages; i++) {
+                if (set->ipcHandles[i]) ipc->UnrefResource(set->ipcHandles[i]);
+            }
+        }
+    }
+    auto destroyImage = (PFN_vkDestroyImage)m_vulkan.GetDeviceProc("vkDestroyImage");
+    auto freeMem = (PFN_vkFreeMemory)m_vulkan.GetDeviceProc("vkFreeMemory");
+    for (auto& set : dying) {
+        for (uint32_t i = 0; i < kSwapImages; i++) {
+            if (set->images[i] && destroyImage) destroyImage(m_vulkan.Device(), set->images[i], nullptr);
+            if (set->memory[i] && freeMem) freeMem(m_vulkan.Device(), set->memory[i], nullptr);
+            if (set->fds[i] >= 0) ::close(set->fds[i]);
+            set->images[i] = VK_NULL_HANDLE;
+            set->memory[i] = VK_NULL_HANDLE;
+            set->fds[i] = -1;
+        }
+    }
 }
 
 std::shared_ptr<SwapTextureSet> HmdDriver::ResolveSwapSet(vr::SharedTextureHandle_t handle)
 {
+    std::lock_guard<std::mutex> mapLock(m_textureMapMutex);
     auto it = m_setByHandle.find(handle);
     if (it != m_setByHandle.end()) return it->second;
     if (handle >= 1 && handle <= m_orderedSets.size()) return m_orderedSets[handle - 1];
@@ -290,6 +366,12 @@ void HmdDriver::SubmitLayer(const SubmitLayerPerEye_t (&perEye)[2])
 // the imported images from being read mid-render.
 void HmdDriver::Present(vr::SharedTextureHandle_t syncTexture)
 {
+    // Same gate as the Windows path: while streaming is paused/disabled the
+    // compositor still calls Present; composing here would encode frames the
+    // phone is not receiving and burn a full compose+encode per vsync.
+    if (!m_streamEnabled.load(std::memory_order_relaxed)) {
+        return;
+    }
     m_presentCount++;
     static uint32_t presentLogs = 0;
     if (++presentLogs == 1 || presentLogs % 300 == 1) {
@@ -320,9 +402,22 @@ void HmdDriver::Present(vr::SharedTextureHandle_t syncTexture)
         std::lock_guard<std::mutex> lock(m_encodeMutex);
         m_pendingFrame = { m_encoderPts++, true };
         m_pendingFrame.layers.clear();
+        // Resolve + copy fd values under the map lock: this is the POSIX
+        // equivalent of the Windows path's AddRef-under-lock. A concurrent
+        // DestroySwapTextureSet/DestroyAll closes the fds; reading them
+        // unlocked could hand the composer an already-closed (or recycled)
+        // fd number. The map lock also serializes against the resolve in
+        // GetNextSwapTextureSetIndex.
+        std::lock_guard<std::mutex> mapLock(m_textureMapMutex);
         for (const auto& l : layers) {
-            auto set = ResolveSwapSet(l.hTextureLeft);
-            auto setRight = ResolveSwapSet(l.hTextureRight);
+            auto resolve = [&](vr::SharedTextureHandle_t h) -> std::shared_ptr<SwapTextureSet> {
+                auto it = m_setByHandle.find(h);
+                if (it != m_setByHandle.end()) return it->second;
+                if (h >= 1 && h <= m_orderedSets.size()) return m_orderedSets[h - 1];
+                return {};
+            };
+            auto set = resolve(l.hTextureLeft);
+            auto setRight = resolve(l.hTextureRight);
             if (!set || !setRight) {
                 DriverLog("Present: unknown swap handle (left=%llu right=%llu)",
                           (unsigned long long)l.hTextureLeft, (unsigned long long)l.hTextureRight);
@@ -338,6 +433,15 @@ void HmdDriver::Present(vr::SharedTextureHandle_t syncTexture)
                     DriverLog("Present: swap slot not found (left=%llu/%d right=%llu/%d, drop=%u)",
                               (unsigned long long)l.hTextureLeft, idxLeft,
                               (unsigned long long)l.hTextureRight, idxRight, slotMisses);
+                }
+                continue;
+            }
+            // A closed-out slot (teardown racing this Present) must drop the
+            // layer, not hand -1 to the composer as an "fd".
+            if (set->fds[idxLeft] < 0 || setRight->fds[idxRight] < 0) {
+                static unsigned closedFds = 0;
+                if (++closedFds <= 5 || closedFds % 300 == 0) {
+                    DriverLog("Present: swap slot already destroyed (drop=%u)", closedFds);
                 }
                 continue;
             }

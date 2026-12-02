@@ -34,7 +34,12 @@ C=[(180,180,180),(255,255,255),(0,160,255),(0,160,255),(0,160,255),(0,160,255),
 
 def v3(x,y,z): return np.array([x,y,z],dtype=np.float64)
 def nrm(v):
-    l=np.linalg.norm(v); return v/l
+    # Zero-length guard: MediaPipe emits coincident landmarks for a
+    # collapsed finger; v/0 produced NaNs that poisoned every downstream
+    # rotation matrix (the mesh then vanished instead of holding pose).
+    l=float(np.linalg.norm(v))
+    if l < 1e-9: return np.zeros_like(v)
+    return v/l
 
 def build_rot(fwd, up_ref=None):
     f=nrm(fwd)
@@ -112,6 +117,10 @@ class Converter:
         def _short_meta(mcp, L):
             d = mcp - w
             l = float(np.linalg.norm(d))
+            if l < 1e-9:
+                # Wrist and MCP coincide (collapsed hand): keep the MCP
+                # rather than dividing by zero and emitting NaN bones.
+                return mcp.copy()
             return w + d * (L / l)
         imc0=_short_meta(imc, 0.0258); mmc0=_short_meta(mmc, 0.0179)
         rmc0=_short_meta(rmc, 0.0176); pmc0=_short_meta(pmc, 0.0245)
@@ -126,8 +135,39 @@ class Converter:
         b[BONE_PINKY0]=pmc0; b[BONE_PINKY1]=pmc.copy(); b[BONE_PINKY2]=pp.copy(); b[BONE_PINKY3]=pdp.copy(); b[BONE_PINKY4]=pt.copy(); b[BONE_AUX_PINKY]=pt.copy()
         return b
 
-GLOVE_LEFT_PATH = "C:/Program Files (x86)/Steam/steamapps/common/SteamVR/resources/rendermodels/vr_glove/vr_glove_left_model_slim.glb"
-GLOVE_RIGHT_PATH = "C:/Program Files (x86)/Steam/steamapps/common/SteamVR/resources/rendermodels/vr_glove/vr_glove_right_model_slim.glb"
+def _glove_path(name: str) -> str:
+    """Resolve Valve's vr_glove GLB across platforms/layouts.
+
+    The old code hardcoded C:/Program Files (x86)/... so the mesh preview
+    silently failed on Linux (native/Flatpak/Snap) and on Windows Steam
+    installs moved to another drive.
+    """
+    rel = f"steamapps/common/SteamVR/resources/rendermodels/vr_glove/{name}"
+    roots = []
+    override = os.environ.get("STEAM_DIR") or os.environ.get("ProgramFiles(x86)") \
+        or os.environ.get("ProgramFiles")
+    if override:
+        roots.append(override)
+    if os.name == "nt":
+        roots += ["C:/Program Files (x86)", "C:/Program Files"]
+    home = os.path.expanduser("~")
+    roots += [
+        f"{home}/.steam/steam",
+        f"{home}/.local/share/Steam",
+        f"{home}/.var/app/com.valvesoftware.Steam/.steam/steam",
+        f"{home}/.var/app/com.valvesoftware.Steam/.local/share/Steam",
+        f"{home}/snap/steam/common",
+    ]
+    for root in roots:
+        candidate = os.path.join(root, rel)
+        if os.path.isfile(candidate):
+            return candidate
+    # Last resort: historical default (keeps old behavior when nothing matches).
+    return os.path.join(roots[0] if roots else ".", rel)
+
+
+GLOVE_LEFT_PATH = _glove_path("vr_glove_left_model_slim.glb")
+GLOVE_RIGHT_PATH = _glove_path("vr_glove_right_model_slim.glb")
 TRI_STRIDE = 1  # full mesh (4899 tris); decimation by stride leaves holes
 
 def kabsch_rigid(A, B):

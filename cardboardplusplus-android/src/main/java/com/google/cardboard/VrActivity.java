@@ -72,6 +72,9 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
   private WifiManager.WifiLock wifiLock;
   private SensorManager sensorManager;
   private Sensor proximitySensor;
+  // Camera is optional (display-only mode): once denied, never re-prompt
+  // and run the session without passthrough.
+  private boolean cameraPermissionDenied = false;
   // Proximity guard: re-acquires the wake lock when the face covers the
   // sensor, so VR never sleeps mid-session.
   private final SensorEventListener proximityListener =
@@ -174,8 +177,14 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
   @Override
   protected void onResume() {
     super.onResume();
+    resumeSessionFlow();
+  }
+  // Shared by onResume and the storage-grant callback. The old callback
+  // called onResume() directly, re-running super.onResume() outside the
+  // lifecycle and double-initializing GL view state.
+  private void resumeSessionFlow() {
     DebugLog.setGlobalEnabled(appSettings.isDebugLogging());
-    DBG.i("onResume, debug=%b", appSettings.isDebugLogging());
+    DBG.i("resumeSessionFlow, debug=%b", appSettings.isDebugLogging());
     if (delayResumeUntilPermissionsGranted()) {
       return;
     }
@@ -210,6 +219,13 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
         });
     glView.queueEvent(
         () -> {
+          // Passthrough is optional: without CAMERA permission the
+          // openCamera() call would throw SecurityException on some
+          // devices, so skip the whole camera block (video streaming from
+          // the PC continues to work).
+          if (permissionManager != null && !permissionManager.isCameraGranted()) {
+            return;
+          }
           if (!cameraController.isTexturePassed()) {
             int textureId = createCameraTexture();
             cameraController.ensureCameraTexture(textureId);
@@ -254,12 +270,15 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
   }
   // Requests storage (pre-Q) then camera permission in order. True means
   // "hold the session": onResume returns and the grant callback starts it.
+  // Camera is OPTIONAL: once the user has denied it we never re-prompt and
+  // the session starts without passthrough (the old code held the session
+  // forever after a denial, leaving a black screen with no way forward).
   private boolean delayResumeUntilPermissionsGranted() {
     if (VERSION.SDK_INT < VERSION_CODES.Q && !permissionManager.isReadExternalStorageGranted()) {
       permissionManager.requestReadExternalStorage();
       return true;
     }
-    if (!permissionManager.isCameraGranted()) {
+    if (!permissionManager.isCameraGranted() && !cameraPermissionDenied) {
       permissionManager.requestCamera();
       return true;
     }
@@ -314,18 +333,21 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
         }
         finish();
       } else {
-        onResume();
+        resumeSessionFlow();
       }
     } else if (requestCode == AppConstants.CAMERA_PERMISSIONS_REQUEST_CODE) {
       if (permissionManager.isCameraGranted()) {
         Log.i(TAG, "Camera permission granted, starting session");
         startSession();
       } else {
-        Toast.makeText(this, "Camera permission is required for passthrough", Toast.LENGTH_LONG)
+        // Camera is optional: record the denial (no re-prompt on later
+        // resumes) and start the session without passthrough instead of
+        // leaving the user on a dead screen.
+        cameraPermissionDenied = true;
+        Log.i(TAG, "Camera permission denied — starting session without passthrough");
+        Toast.makeText(this, "Camera permission denied — passthrough disabled", Toast.LENGTH_LONG)
             .show();
-        if (!permissionManager.shouldShowCameraRationale()) {
-          launchPermissionsSettings();
-        }
+        startSession();
       }
     }
   }

@@ -169,21 +169,25 @@ private:
 #endif
     uint64_t m_cachedSyncHandle = 0;
     bool m_syncAcquired = false;
-#ifdef _WIN32
-    std::map<vr::SharedTextureHandle_t, ID3D11Texture2D*> m_textureHandleMap;
-    // Guards m_textureHandleMap + m_setByHandle. SteamVR tears sets down on a
-    // different thread than Present runs on; without this lock the teardown
-    // erased map entries (and released the textures) mid-copy - use-after-free
-    // on the GPU, device corruption, and a multi-second Present stall
-    // (purple reprojection) exactly at app-switch time.
+    // Guards m_setByHandle + m_swapTextureSets (+ m_orderedSets / the DXGI
+    // handle map on Windows). SteamVR tears sets down on a different thread
+    // than Present runs on; without this lock the teardown erased map entries
+    // (and released/closed the textures) mid-copy - use-after-free on the GPU,
+    // device corruption, and a multi-second Present stall (purple
+    // reprojection) exactly at app-switch time. Shared by both platforms:
+    // the POSIX path had no lock at all, racing the same maps.
     std::mutex m_textureMapMutex;
-    // KMT shared-handle values whose backing resources we destroyed. The
-    // encoder thread drains this before composing so the Vulkan eye-import
-    // cache cannot hit an entry whose handle value the kernel has since
-    // recycled for a DIFFERENT texture (stale samples -> black/garbage frames).
+    // Shared-handle values whose backing resources we destroyed (KMT handles
+    // on Windows, dma-buf fds on Linux — both are aggressively recycled by
+    // the kernel). The encoder thread drains this before composing so the
+    // Vulkan eye-import cache cannot hit an entry whose handle value has
+    // since been recycled for a DIFFERENT texture (stale samples ->
+    // black/garbage frames after an app switch).
     std::mutex m_retiredMutex;
     std::vector<uint64_t> m_retiredHandles;
     void RetireEyeHandles(const uint64_t* handles, size_t count);
+#ifdef _WIN32
+    std::map<vr::SharedTextureHandle_t, ID3D11Texture2D*> m_textureHandleMap;
     ID3D11Texture2D* m_pSyncTexture;
     IDXGIKeyedMutex* m_pSyncMutex;
 #else

@@ -3,7 +3,6 @@
 # safe-mode block, and optionally start SteamVR.
 set -euo pipefail
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-here="$(cd "${scripts_dir}/.." && pwd)"
 # shellcheck source=lib/linux-common.sh
 source "${scripts_dir}/lib/linux-common.sh"
 

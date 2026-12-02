@@ -111,19 +111,66 @@ fn which_adb() -> bool {
 }
 #[cfg(windows)]
 fn which_adb() -> bool { false }
-/// SteamVR driver slot the installer copies into:
-/// <SteamVR>/drivers/cardboardplusplus. ProgramFiles(x86) first because
-/// SteamVR installs 32-bit by default.
+/// SteamVR root on Windows, most-authoritative source first:
+/// `openvrpaths.vrpath` (SteamVR's own record, reached via the HKCU
+/// `SteamPath` config dir) → `libraryfolders.vdf` libraries → the
+/// conventional Program Files layout. Returns the root even when it does not
+/// exist yet so install paths stay stable; discovery only reorders candidates.
 #[cfg(windows)]
-pub fn default_steamvr_drivers_dir() -> String {
+fn windows_steamvr_root() -> PathBuf {
+    use crate::steam_discovery::{
+        looks_like_steamvr, query_hkcu_steam_path, read_libraryfolders_paths,
+        read_openvrpaths_runtime, steamvr_candidates_from_steam_roots,
+    };
+    // HKCU SteamPath (via reg query — no winreg dependency).
+    let hkcu = query_hkcu_steam_path();
+    let mut steam_roots: Vec<String> = Vec::new();
+    if let Some(root) = &hkcu {
+        steam_roots.push(root.clone());
+        // openvrpaths.vrpath lives in the Steam config dir and is the
+        // authoritative record of where SteamVR actually is (users can move
+        // the runtime without moving Steam).
+        for rt in read_openvrpaths_runtime(&PathBuf::from(root).join("config")) {
+            if looks_like_steamvr(std::path::Path::new(&rt)) {
+                return PathBuf::from(rt);
+            }
+        }
+        for lib in read_libraryfolders_paths(&PathBuf::from(root).join("steamapps")) {
+            if !steam_roots.contains(&lib) {
+                steam_roots.push(lib);
+            }
+        }
+    }
+    // Conventional layout last (ProgramFiles(x86) first: SteamVR 32-bit).
     let pf = std::env::var("ProgramFiles(x86)")
         .or_else(|_| std::env::var("ProgramFiles"))
         .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+    let default_root = PathBuf::from(&pf).join("Steam");
+    let default_root = default_root.to_string_lossy().into_owned();
+    if !steam_roots.contains(&default_root) {
+        steam_roots.push(default_root);
+    }
+    for cand in steamvr_candidates_from_steam_roots(&steam_roots) {
+        let p = PathBuf::from(&cand);
+        if looks_like_steamvr(&p) {
+            return p;
+        }
+    }
+    // Nothing validated: keep the historical Program Files slot so the
+    // installer still has a well-defined destination on a fresh machine.
     PathBuf::from(pf)
         .join("Steam")
         .join("steamapps")
         .join("common")
         .join("SteamVR")
+}
+/// SteamVR driver slot the installer copies into:
+/// <SteamVR>/drivers/cardboardplusplus. ProgramFiles(x86) first because
+/// SteamVR installs 32-bit by default; overridden by openvrpaths/library
+/// discovery when Steam lives elsewhere.
+#[cfg(windows)]
+pub fn default_steamvr_drivers_dir() -> String {
+    windows_steamvr_root()
         .join("drivers")
         .join("cardboardplusplus")
         .to_string_lossy()
