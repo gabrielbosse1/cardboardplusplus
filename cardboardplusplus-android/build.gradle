@@ -26,6 +26,17 @@ try {
 def daysSinceEpoch = (int) (System.currentTimeMillis() / 86400000L)
 def versionCodeValue = Math.max(commitCount, daysSinceEpoch)
 
+// Resolve the debug keystore once, shared by both buildTypes and
+// signingConfigs below. Prefer the GitHub-hosted keystore (CBPP_DEBUG_KEYSTORE,
+// decoded from CBPP_DEBUG_KEYSTORE_B64) and fall back to a local debug.keystore
+// file. When NEITHER exists (fork PRs without access to the encrypted secrets,
+// or secret-less local builds) we deliberately leave the debug signing config
+// unregistered: Android then auto-generates its own ~/.android/debug.keystore
+// so the build succeeds instead of failing on a missing storeFile.
+def cbppDebugKeystorePath = System.getenv('CBPP_DEBUG_KEYSTORE')
+def cbppDebugKeystoreFile = cbppDebugKeystorePath ? new File(cbppDebugKeystorePath) : file('debug.keystore')
+def cbppDebugKeystoreExists = cbppDebugKeystoreFile.exists()
+
 android {
     compileSdk = 35
     lintOptions {
@@ -61,13 +72,13 @@ android {
     }
     buildTypes {
         debug {
-            // Prefer the GitHub-hosted debug keystore (decoded from the
-            // CBPP_DEBUG_KEYSTORE_B64 secret); fall back to the local
-            // debug.keystore file for secret-less builds. Both use the same
-            // stable androiddebugkey identity so CI and local reinstalls stay
-            // compatible (a fresh ~/.android/debug.keystore per runner would
-            // otherwise break upgrades with INSTALL_FAILED_UPDATE_INCOMPATIBLE).
-            if (System.getenv('CBPP_DEBUG_KEYSTORE') || file('debug.keystore').exists()) {
+            // Sign with the stable androiddebugkey identity when the keystore
+            // is present. The debug keystore is REQUIRED: a missing keystore
+            // must fail the build (see the debug signing guard below), never
+            // silently fall back to AGP's auto-generated ~/.android/debug.keystore
+            // (a different signature per machine/runner would break reinstalls
+            // with INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+            if (cbppDebugKeystoreExists) {
                 signingConfig signingConfigs.debug
             }
         }
@@ -98,14 +109,17 @@ android {
     // builds. Passwords come from CBPP_DEBUG_STORE_PASSWORD /
     // CBPP_DEBUG_KEY_PASSWORD (fallback "android" for the legacy local file).
     signingConfigs {
-        debug {
-            // Same stable debug identity everywhere: the GitHub-hosted secret
-            // (CBPP_DEBUG_KEYSTORE, decoded from CBPP_DEBUG_KEYSTORE_B64) wins
-            // when present; the local file is the fallback.
-            def ksPath = System.getenv('CBPP_DEBUG_KEYSTORE')
-            def ksFile = ksPath ? new File(ksPath) : file('debug.keystore')
-            if (ksFile.exists()) {
-                storeFile ksFile
+        // Only register the debug signing config when the keystore exists.
+        // With no keystore we omit it entirely so AGP falls back to its default
+        // auto-generated debug keystore and the build does not fail (a debug
+        // signing config defined without a storeFile would otherwise abort the
+        // build with "Keystore file not set for signing config debug").
+        if (cbppDebugKeystoreExists) {
+            debug {
+                // Same stable debug identity everywhere: the GitHub-hosted
+                // secret (CBPP_DEBUG_KEYSTORE, decoded from CBPP_DEBUG_KEYSTORE_B64)
+                // wins when present; the local file is the fallback.
+                storeFile cbppDebugKeystoreFile
                 storeType 'PKCS12'
                 storePassword System.getenv('CBPP_DEBUG_STORE_PASSWORD') ?: 'android'
                 keyAlias 'androiddebugkey'
@@ -154,6 +168,31 @@ tasks.matching { it.name.toLowerCase().contains('release') && it.name.toLowerCas
                 'Release signing is not configured: set CBPP_RELEASE_KEYSTORE, ' +
                 'CBPP_RELEASE_STORE_PASSWORD, CBPP_RELEASE_KEY_ALIAS and ' +
                 'CBPP_RELEASE_KEY_PASSWORD, or build a debug variant.'
+            )
+        }
+    }
+}
+
+// Debug signing guard: the debug keystore is required, and a missing one
+// must fail the build rather than silently falling back to AGP's
+// auto-generated ~/.android/debug.keystore (a different signature per
+// machine/runner breaks reinstalls with INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+// The stable androiddebugkey identity is provided via the CBPP_DEBUG_KEYSTORE
+// secret (decoded onto the runner) or a local debug.keystore file. The check
+// runs at execution time (not configuration) so debug builds and unit tests
+// configure normally; only assembling/packaging a debug APK without the key
+// fails.
+def cbppDebugKeystoreResolved = System.getenv('CBPP_DEBUG_KEYSTORE') ? new File(System.getenv('CBPP_DEBUG_KEYSTORE')) : file('debug.keystore')
+tasks.matching { name ->
+    def n = name.toLowerCase()
+    n.contains('debug') && (n.contains('assemble') || n.contains('package'))
+}.configureEach {
+    doFirst {
+        if (!cbppDebugKeystoreResolved.exists()) {
+            throw new GradleException(
+                'Debug signing keystore not configured: set CBPP_DEBUG_KEYSTORE ' +
+                '(decode CBPP_DEBUG_KEYSTORE_B64) or provide a local debug.keystore. ' +
+                'Debug builds must be signed with the stable androiddebugkey identity.'
             )
         }
     }
