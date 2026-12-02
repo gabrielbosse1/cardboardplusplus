@@ -1408,7 +1408,6 @@ impl AppCore {
 }
 /// Steam app id used to launch SteamVR, and the process names whose presence
 /// blocks driver installs (locked DLLs) and gates the "already running" path.
-#[cfg(windows)]
 const STEAMVR_APP_ID: u32 = 250820;
 #[cfg(windows)]
 const STEAMVR_PROCS: [&str; 2] = ["vrserver.exe", "vrmonitor.exe"];
@@ -1497,7 +1496,7 @@ fn linux_steamvr_launch_command(
 ) -> Option<(String, Vec<String>)> {
     if let Some((launcher, mut args)) = steam_client {
         args.push("-applaunch".into());
-        args.push(STEAMVR_APP_ID.into());
+        args.push(STEAMVR_APP_ID.to_string());
         return Some((launcher, args));
     }
     vrmonitor.map(|launcher| (launcher, Vec::new()))
@@ -1999,7 +1998,7 @@ mod tests {
         let vrmonitor = Some("/home/u/.local/share/Steam/steamapps/common/SteamVR/bin/vrmonitor.sh".into());
         let (launcher, args) = linux_steamvr_launch_command(client, vrmonitor).unwrap();
         assert_eq!(launcher, "/usr/bin/steam");
-        assert_eq!(args, vec!["-applaunch", STEAMVR_APP_ID]);
+        assert_eq!(args, vec!["-applaunch", STEAMVR_APP_ID.to_string()]);
     }
 
     #[cfg(not(windows))]

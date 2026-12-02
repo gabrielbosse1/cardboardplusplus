@@ -374,7 +374,10 @@ mod tests {
 
     #[test]
     fn libraryfolders_handles_crlf_and_inline_keys() {
-        let vdf = "\r\n\"libraryfolders\"\r\n{\r\n\"path\"\"D:\\SteamLibrary\"\r\n\"label\"\"games\"\r\n}\r\n";
+        // VDF escapes: \\ -> \ in path values. The CRLF + inline-key shape
+        // (key immediately followed by value, no whitespace) exercises the
+        // token scanner rather than line parsing.
+        let vdf = "\r\n\"libraryfolders\"\r\n{\r\n\"path\"\"D:\\\\SteamLibrary\"\r\n\"label\"\"games\"\r\n}\r\n";
         assert_eq!(parse_libraryfolders_paths(vdf), vec!["D:\\SteamLibrary"]);
     }
 }
