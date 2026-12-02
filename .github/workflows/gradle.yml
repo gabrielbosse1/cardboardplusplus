@@ -12,6 +12,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      # Debug keystore stored on GitHub as an encrypted secret, never in the
+      # repo. The committed file remains a local fallback so secret-less
+      # builds still work; CI prefers the secret for a stable signature.
+      CBPP_DEBUG_KEYSTORE_B64: ${{ secrets.CBPP_DEBUG_KEYSTORE_B64 }}
+      CBPP_DEBUG_STORE_PASSWORD: ${{ secrets.CBPP_DEBUG_STORE_PASSWORD }}
+      CBPP_DEBUG_KEY_PASSWORD: ${{ secrets.CBPP_DEBUG_KEY_PASSWORD }}
 
     steps:
     - uses: actions/checkout@v4
@@ -26,10 +33,27 @@ jobs:
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v4
 
+    - name: Decode debug keystore from secret
+      id: debug-keystore
+      if: ${{ env.CBPP_DEBUG_KEYSTORE_B64 != '' }}
+      run: |
+        set -euo pipefail
+        echo "${{ env.CBPP_DEBUG_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/cbpp-debug.keystore"
+        ls -l "$RUNNER_TEMP/cbpp-debug.keystore"
+        echo "path=$RUNNER_TEMP/cbpp-debug.keystore" >> "$GITHUB_OUTPUT"
+
     - name: Run unit tests
+      env:
+        CBPP_DEBUG_KEYSTORE: ${{ steps.debug-keystore.outputs.path }}
+        CBPP_DEBUG_STORE_PASSWORD: ${{ env.CBPP_DEBUG_STORE_PASSWORD }}
+        CBPP_DEBUG_KEY_PASSWORD: ${{ env.CBPP_DEBUG_KEY_PASSWORD }}
       run: ./gradlew testDebugUnitTest
 
     - name: Build APK
+      env:
+        CBPP_DEBUG_KEYSTORE: ${{ steps.debug-keystore.outputs.path }}
+        CBPP_DEBUG_STORE_PASSWORD: ${{ env.CBPP_DEBUG_STORE_PASSWORD }}
+        CBPP_DEBUG_KEY_PASSWORD: ${{ env.CBPP_DEBUG_KEY_PASSWORD }}
       run: ./gradlew assembleDebug
 
     - name: Upload APK

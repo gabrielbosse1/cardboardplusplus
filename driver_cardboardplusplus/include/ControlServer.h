@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -60,7 +61,7 @@ private:
         // closes it once the client thread is done with it.
         PlatformSocket taken_sock = kInvalidSocket;
         std::thread thread;
-        bool handshaken = false;
+        std::atomic<bool> handshaken{false};
         std::atomic<bool> dead{false};  // set by ClientLoop right before it returns
         uint32_t protocol_version = 0;
         std::string client_name;
@@ -95,7 +96,8 @@ private:
     std::atomic<bool> accept_running_{false};
     std::thread accept_thread_;
     std::mutex clients_mutex_;
-    std::vector<Client*> clients_;
+    // Snapshots retain client lifetime while broadcasts race reaping/Stop.
+    std::vector<std::shared_ptr<Client>> clients_;
     DriverSettings* settings_ = nullptr;
     std::string driver_version_;
     uint16_t port_ = kDefaultPort;
