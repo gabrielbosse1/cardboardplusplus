@@ -305,6 +305,10 @@ static size_t RssKb() {
 
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    // Disable Mesa's asynchronous on-disk shader cache (disk$0 worker thread)
+    // before loading Vulkan so /proc/self/fd checks in C20/C23/C38 measure our
+    // eye-import lifetimes rather than background mesa_shader_cache_db opens.
+    setenv("MESA_SHADER_CACHE_DISABLE", "true", 0);
     printf("== Vulkan compose matrix (production VulkanCompose on lavapipe) ==\n");
     vr::VRDriverContext() = &g_stubContext;
 
@@ -669,6 +673,7 @@ int main() {
             Check(false, "C20 auxiliary eye imports created");
         }
         for (auto& e : extra) {
+            if (e.fd >= 0) close(e.fd);
             if (e.img) vkDestroyImage(g_dev, e.img, nullptr);
             if (e.mem) vkFreeMemory(g_dev, e.mem, nullptr);
         }
@@ -769,6 +774,18 @@ int main() {
         ComposeCase cc = MakeComposer(512, 256);
         Check(cc.ready, "C38 composer setup");
         if (cc.ready) {
+            // Warm up 1 frame before snapshotting fds/RSS: frame 0 populates
+            // the 2-entry eye-import cache (gRed + gGreen, +2 dup'd fds) and
+            // runs initial pipeline JIT; sampling fdStart before warmup ate
+            // the entire +2 budget on cold-cache imports alone, so a single
+            // async Mesa fd open pushed fdEnd to fdStart+3.
+            {
+                auto [wlb, wrb] = fullRects();
+                const uint8_t* wnv12 = nullptr; size_t wsz = 0;
+                bool warmOk = cc.compose.Compose({ gRed }, { gGreen }, wlb, wrb) &&
+                              cc.compose.ToNv12(&wnv12, &wsz) && wnv12 != nullptr;
+                Check(warmOk, "C38 warm-up compose+NV12 cycle");
+            }
             size_t rssStart = RssKb();
             long fdStart = FdCount();
             bool allOk = true;
@@ -782,7 +799,11 @@ int main() {
             size_t rssEnd = RssKb();
             long fdEnd = FdCount();
             Check(rssEnd <= rssStart + 50 * 1024, "C38 RSS growth < 50 MB over the soak");
-            Check(fdEnd <= fdStart + 2, "C38 fd count stable over the soak (no import leak)");
+            char fdMsg[160];
+            snprintf(fdMsg, sizeof(fdMsg),
+                     "C38 fd count stable over the soak (no import leak, fd %ld -> %ld)",
+                     fdStart, fdEnd);
+            Check(fdEnd <= fdStart + 2, fdMsg);
             cc.compose.Shutdown();
         }
     }
