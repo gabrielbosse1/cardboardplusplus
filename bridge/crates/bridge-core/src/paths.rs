@@ -115,6 +115,17 @@ pub fn default_steamvr_drivers_dir() -> String {
 }
 #[cfg(not(windows))]
 pub fn default_steamvr_drivers_dir() -> String {
+    // Flatpak SteamVR's sandbox virtualizes $HOME, so its auto-scanned
+    // drivers directory is <flatpak-home>/.local/share/SteamVR/drivers.
+    // Installing on the host ~/.local/share would be invisible to it, and
+    // the Flatpak runtime's vrpathreg registry does not apply either.
+    if linux_is_flatpak_steamvr() {
+        if let Some(fp) = linux_flatpak_home() {
+            return fp.join(".local/share/SteamVR/drivers/cardboardplusplus")
+                .to_string_lossy()
+                .into_owned();
+        }
+    }
     if let Some(dir) = linux_registered_driver_dir() {
         return dir.to_string_lossy().into_owned();
     }
@@ -138,6 +149,31 @@ fn linux_steamvr_dir() -> Option<PathBuf> {
     candidates.into_iter().find(|p| {
         p.join("bin/linux64/openvr_api.so").exists() || p.join("bin/linux64/libopenvr_api.so").exists()
     })
+}
+
+/// Flatpak Steam app home (host-visible). Inside the Flatpak sandbox the
+/// virtual `$HOME` and `~/.local/share` are backed by this directory, so
+/// anything SteamVR must see has to live under it.
+#[cfg(not(windows))]
+fn linux_flatpak_home() -> Option<PathBuf> {
+    let home = home()?;
+    if let Ok(fp) = std::env::var("FLATPAK_HOME") {
+        let dir = PathBuf::from(fp);
+        if dir.is_dir() {
+            return Some(dir);
+        }
+    }
+    let dir = home.join(".var/app/com.valvesoftware.Steam");
+    dir.is_dir().then_some(dir)
+}
+
+/// True when the discovered SteamVR runtime is the Flatpak one, i.e. SteamVR
+/// runs inside the Flatpak sandbox and cannot see host-side SteamVR trees.
+#[cfg(not(windows))]
+fn linux_is_flatpak_steamvr() -> bool {
+    let Some(runtime) = linux_steamvr_dir() else { return false };
+    let Some(fp) = linux_flatpak_home() else { return false };
+    runtime.starts_with(&fp)
 }
 #[cfg(not(windows))]
 fn linux_registered_driver_dir() -> Option<PathBuf> {
@@ -166,8 +202,15 @@ pub fn steamvr_root_from_drivers_dir(dir: &str) -> String {
         .unwrap_or_default()
 }
 /// Linux config root: <home>/.local/share/Steam/config/steamvr.vrsettings.
+/// Flatpak SteamVR reads its vrsettings from the sandbox-virtualized
+/// <flatpak-home>/.local/share/Steam, not the host one.
 #[cfg(not(windows))]
 pub fn steamvr_root_from_drivers_dir(_dir: &str) -> String {
+    if linux_is_flatpak_steamvr() {
+        if let Some(fp) = linux_flatpak_home() {
+            return fp.join(".local/share/Steam").to_string_lossy().into_owned();
+        }
+    }
     home().map(|h| h.join(".local/share/Steam").to_string_lossy().into_owned())
         .unwrap_or_default()
 }
@@ -204,6 +247,9 @@ pub fn mark_setup_done() {
 }
 /// Ensures SteamVR scans the driver slot. Windows uses a fixed slot; Linux
 /// registers the external path with vrpathreg.sh when SteamVR is installed.
+/// Flatpak SteamVR runs in a sandbox whose vrpathreg registry and absolute
+/// paths do not apply — its drivers directory is auto-scanned, so
+/// registration is skipped (returns false, honestly reported in the log).
 pub fn register_driver(dir: &str) -> bool {
     #[cfg(windows)]
     {
@@ -212,6 +258,9 @@ pub fn register_driver(dir: &str) -> bool {
     }
     #[cfg(not(windows))]
     {
+        if linux_is_flatpak_steamvr() {
+            return false;
+        }
         let Some(runtime) = linux_steamvr_dir() else { return false; };
         let reg = runtime.join("bin/vrpathreg.sh");
         if !reg.exists() {
@@ -363,6 +412,109 @@ mod tests {
         let loaded = load_ui_preferences_from(&tmp);
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(loaded, UiPreferences::default());
+    }
+
+    /// Runs `f` with HOME/FLATPAK_HOME overridden, restoring the previous
+    /// values afterwards so other tests see the real environment.
+    #[cfg(not(windows))]
+    fn with_home_env<F: FnOnce() -> R, R>(home: Option<&str>, flatpak: Option<&str>, f: F) -> R {
+        let old_home = std::env::var("HOME").ok();
+        let old_fp = std::env::var("FLATPAK_HOME").ok();
+        match home {
+            Some(h) => std::env::set_var("HOME", h),
+            None => std::env::remove_var("HOME"),
+        }
+        match flatpak {
+            Some(f) => std::env::set_var("FLATPAK_HOME", f),
+            None => std::env::remove_var("FLATPAK_HOME"),
+        }
+        let result = f();
+        match (old_home, old_fp) {
+            (Some(h), Some(f)) => {
+                std::env::set_var("HOME", h);
+                std::env::set_var("FLATPAK_HOME", f);
+            }
+            (Some(h), None) => {
+                std::env::set_var("HOME", h);
+                std::env::remove_var("FLATPAK_HOME");
+            }
+            (None, Some(f)) => {
+                std::env::remove_var("HOME");
+                std::env::set_var("FLATPAK_HOME", f);
+            }
+            (None, None) => {
+                std::env::remove_var("HOME");
+                std::env::remove_var("FLATPAK_HOME");
+            }
+        }
+        result
+    }
+
+    /// A Flatpak SteamVR runtime (under the Flatpak home) must resolve the
+    /// driver slot and vrsettings root inside the Flatpak app home, so the
+    /// sandboxed SteamVR can actually see them.
+    #[cfg(not(windows))]
+    #[test]
+    fn flatpak_steamvr_resolves_paths_under_flatpak_home() {
+        let tmp = std::env::temp_dir().join(format!("cbpp-flatpak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let openvr_so = tmp
+            .join(".steam/steam/steamapps/common/SteamVR/bin/linux64/openvr_api.so");
+        std::fs::create_dir_all(openvr_so.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&openvr_so, b"x").expect("write openvr_api.so");
+
+        let tmp_str = tmp.to_string_lossy().into_owned();
+        let result = with_home_env(Some(&tmp_str), Some(&tmp_str), || {
+            (
+                linux_flatpak_home(),
+                linux_is_flatpak_steamvr(),
+                default_steamvr_drivers_dir(),
+                steamvr_root_from_drivers_dir(""),
+            )
+        });
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(result.0, Some(tmp.clone()));
+        assert!(result.1, "SteamVR under the Flatpak home must be detected");
+        assert_eq!(
+            result.2,
+            tmp.join(".local/share/SteamVR/drivers/cardboardplusplus")
+                .to_string_lossy(),
+            "driver slot must live under the Flatpak home"
+        );
+        assert_eq!(
+            result.3,
+            tmp.join(".local/share/Steam").to_string_lossy(),
+            "vrsettings root must live under the Flatpak home"
+        );
+    }
+
+    /// Without a Flatpak SteamVR runtime, the host layout is used unchanged.
+    #[cfg(not(windows))]
+    #[test]
+    fn flatpak_steamvr_detection_false_without_flatpak_runtime() {
+        let tmp = std::env::temp_dir().join(format!("cbpp-nonflatpak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+
+        let tmp_str = tmp.to_string_lossy().into_owned();
+        let result = with_home_env(Some(&tmp_str), None, || {
+            (
+                linux_flatpak_home(),
+                linux_is_flatpak_steamvr(),
+                default_steamvr_drivers_dir(),
+            )
+        });
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(result.0.is_none());
+        assert!(!result.1);
+        assert_eq!(
+            result.2,
+            tmp.join(".local/share/SteamVR/drivers/cardboardplusplus")
+                .to_string_lossy(),
+            "non-Flatpak layout keeps the host ~/.local/share driver slot"
+        );
     }
 }
 

@@ -8,8 +8,12 @@
 # distro + package-manager detection and installs (cbpp_install_packages,
 # the only root-requiring helper), Steam/SteamVR discovery across native,
 # Flatpak and Snap layouts (cbpp_find_steam_root, cbpp_find_openvr_dir,
-# cbpp_find_vrpathreg), driver registration/enabling in SteamVR, SteamVR
-# start/stop (stop only when the caller opted in), desktop entry install.
+# cbpp_find_vrpathreg), Flatpak-aware driver slot / vrsettings / SteamVR
+# launch (cbpp_flatpak_home, cbpp_is_flatpak_steamvr — the Flatpak sandbox
+# virtualizes $HOME, so the driver and config must live under the Flatpak
+# app home for the sandboxed SteamVR to see them), driver
+# registration/enabling in SteamVR, SteamVR start/stop (stop only when the
+# caller opted in), desktop entry install.
 # Used by every scripts/*-linux.sh, play-vrchat-vr.sh, steamvr-vrchat-launch.sh.
 # Dependencies: bash 4+, coreutils; individual helpers need curl/wget,
 #   sudo/doas, pgrep, python3 as noted at each function. OS: Linux.
@@ -157,6 +161,36 @@ cbpp_find_openvr_dir() {
     return 1
 }
 
+# Flatpak Steam home: where the Flatpak Steam app keeps its (host-visible)
+# data. Inside the Flatpak sandbox $HOME and ~/.local/share are virtualized
+# to this directory, so anything SteamVR must see has to live under it.
+# cbpp_is_flatpak_steamvr tells whether the discovered SteamVR runtime is
+# the Flatpak one (its path starts with this home).
+cbpp_flatpak_home() {
+    local candidates=()
+    [ -n "${FLATPAK_HOME:-}" ] && candidates+=("$FLATPAK_HOME")
+    candidates+=("${HOME}/.var/app/com.valvesoftware.Steam")
+    local dir
+    for dir in "${candidates[@]}"; do
+        [ -n "$dir" ] && [ -d "$dir" ] && { printf '%s\n' "$dir"; return 0; }
+    done
+    return 1
+}
+
+# True when the discovered SteamVR runtime lives under the Flatpak Steam
+# home, i.e. SteamVR runs inside the Flatpak sandbox.
+cbpp_is_flatpak_steamvr() {
+    local openvr home
+    openvr="$(cbpp_find_openvr_dir 2>/dev/null || true)"
+    [ -n "$openvr" ] || return 1
+    home="$(cbpp_flatpak_home 2>/dev/null || true)"
+    [ -n "$home" ] || return 1
+    case "$openvr" in
+        "$home"/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 cbpp_find_vrpathreg() {
     local openvr candidate
     openvr="$(cbpp_find_openvr_dir 2>/dev/null || true)"
@@ -183,13 +217,31 @@ cbpp_registered_driver_dir() {
         | head -1 || true
 }
 
+# Driver slot SteamVR actually scans. Flatpak SteamVR's sandbox virtualizes
+# $HOME to the Flatpak app home, so its auto-scanned drivers directory is
+# <flatpak-home>/.local/share/SteamVR/drivers — installing on the host
+# ~/.local/share would be invisible to the sandboxed SteamVR.
 cbpp_default_driver_dir() {
-    printf '%s/drivers/%s\n' "${HOME}/.local/share/SteamVR" "$CBPP_DRIVER"
+    if cbpp_is_flatpak_steamvr; then
+        local home
+        home="$(cbpp_flatpak_home)"
+        printf '%s/.local/share/SteamVR/drivers/%s\n' "$home" "$CBPP_DRIVER"
+    else
+        printf '%s/drivers/%s\n' "${HOME}/.local/share/SteamVR" "$CBPP_DRIVER"
+    fi
 }
 
-# Directory that holds config/steamvr.vrsettings on this machine.
+# Directory that holds config/steamvr.vrsettings on this machine. Flatpak
+# SteamVR reads its vrsettings from the sandbox-virtualized
+# <flatpak-home>/.local/share/Steam, not the host one.
 cbpp_steamvr_config_root() {
-    printf '%s' "${HOME}/.local/share/Steam"
+    if cbpp_is_flatpak_steamvr; then
+        local home
+        home="$(cbpp_flatpak_home)"
+        printf '%s/.local/share/Steam' "$home"
+    else
+        printf '%s' "${HOME}/.local/share/Steam"
+    fi
 }
 
 # Clears the SteamVR safe-mode block for our driver in both config copies.
@@ -290,6 +342,25 @@ cbpp_start_steamvr() {
         cbpp_log "SteamVR is already running ($procs); not launching a duplicate"
         return 0
     fi
+    # Flatpak SteamVR must be launched through the Flatpak runtime: running
+    # the app's steam/vrmonitor binaries directly would start a host-side
+    # SteamVR that uses the host SteamVR tree — a different instance from
+    # the one the user's Flatpak Steam actually opens.
+    if cbpp_is_flatpak_steamvr; then
+        if cbpp_has_cmd flatpak; then
+            if cbpp_has_cmd setsid; then
+                setsid flatpak run com.valvesoftware.Steam -applaunch 250820 \
+                    >/dev/null 2>&1 < /dev/null &
+            else
+                flatpak run com.valvesoftware.Steam -applaunch 250820 \
+                    >/dev/null 2>&1 < /dev/null &
+            fi
+            cbpp_log "launched Flatpak SteamVR via flatpak run com.valvesoftware.Steam"
+            return 0
+        fi
+        cbpp_warn "Flatpak Steam detected but 'flatpak' is not on PATH — start SteamVR from the Steam library manually"
+        return 1
+    fi
     monitor="$(cbpp_find_vrmonitor || true)"
     if [ -z "$monitor" ]; then
         cbpp_warn "vrmonitor.sh not found — start SteamVR from the Steam library manually"
@@ -301,8 +372,15 @@ cbpp_start_steamvr() {
 }
 
 # Registers (or re-registers) the driver so SteamVR scans its directory.
+# Flatpak SteamVR runs in a sandbox where the host vrpathreg registry and
+# absolute paths do not apply; its drivers dir is auto-scanned, so
+# registration is skipped (and would be a no-op or a wrong-path entry).
 cbpp_register_driver() {
     local dir="$1" reg
+    if cbpp_is_flatpak_steamvr; then
+        cbpp_log "Flatpak SteamVR: driver auto-scanned from $dir (vrpathreg skipped)"
+        return 0
+    fi
     reg="$(cbpp_find_vrpathreg || true)"
     [ -n "$reg" ] || { cbpp_warn "vrpathreg.sh not found; driver may still be auto-discovered"; return 0; }
     local runtime=""

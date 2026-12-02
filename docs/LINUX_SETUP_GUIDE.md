@@ -339,6 +339,12 @@ with:
 "$OPENVR_DIR/bin/vrpathreg.sh" show | grep -i cardboard
 ```
 
+**Flatpak Steam** runs SteamVR inside a sandbox that virtualizes `$HOME`, so the
+driver slot is `~/.var/app/com.valvesoftware.Steam/.local/share/SteamVR/drivers/cardboardplusplus`
+instead (the installer detects this and uses it automatically); the same
+applies to the `steamvr.vrsettings` location, and SteamVR is launched through
+`flatpak run com.valvesoftware.Steam`.
+
 To replay the first-run wizard, delete `setup.done` from the data directory.
 
 ### 3b. No Rust installed

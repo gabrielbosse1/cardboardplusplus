@@ -1440,6 +1440,39 @@ fn find_steam_exe() -> Option<String> {
     }
     None
 }
+/// True when a path lives inside a Flatpak Steam app home (the host-visible
+/// data root of the sandboxed Steam). Binaries there must be launched
+/// through the Flatpak runtime, not run directly as host processes.
+#[cfg(not(windows))]
+fn is_flatpak_steam_path(p: &std::path::Path) -> bool {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(fp) = std::env::var("FLATPAK_HOME") {
+        roots.push(std::path::PathBuf::from(fp));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(std::path::PathBuf::from(home).join(".var/app/com.valvesoftware.Steam"));
+    }
+    roots.iter().any(|r| p.starts_with(r))
+}
+
+/// Launch command for a discovered steam binary. On Linux, a binary inside a
+/// Flatpak app dir must go through the Flatpak runtime: running it directly
+/// starts a host-side Steam that uses the host SteamVR tree — a different
+/// instance from the user's Flatpak Steam, which is why the driver never
+/// showed up.
+#[cfg(not(windows))]
+fn launch_for_steam_binary(p: &std::path::Path) -> (String, Vec<String>) {
+    if is_flatpak_steam_path(p) && std::path::Path::new("/usr/bin/flatpak").exists() {
+        return ("flatpak".into(), vec!["run".into(), "com.valvesoftware.Steam".into()]);
+    }
+    (p.to_string_lossy().into_owned(), Vec::new())
+}
+
+#[cfg(windows)]
+fn launch_for_steam_binary(p: &std::path::Path) -> (String, Vec<String>) {
+    (p.to_string_lossy().into_owned(), Vec::new())
+}
+
 /// Steam client executable on Linux. SteamVR normally runs inside the Steam
 /// client, so launching the client (`-applaunch`) works even when Steam is
 /// cold; `vrmonitor.sh` only works when Steam is already running.
@@ -1456,7 +1489,7 @@ fn find_steam_client_exe() -> Option<(String, Vec<String>)> {
         native.push(std::path::PathBuf::from(fp).join(".steam/steam/steam"));
     }
     if let Some(p) = native.into_iter().find(|p| p.is_file()) {
-        return Some((p.to_string_lossy().into_owned(), Vec::new()));
+        return Some(launch_for_steam_binary(&p));
     }
     // Packaged clients: the wrapper is on PATH, the real install is hidden.
     if std::path::Path::new("/usr/bin/flatpak").exists() {
@@ -1484,7 +1517,16 @@ fn find_steam_exe() -> Option<String> {
         candidates.push(std::path::PathBuf::from(fp)
             .join(".steam/steam/steamapps/common/SteamVR/bin/vrmonitor.sh"));
     }
-    candidates.into_iter().find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
+    candidates.into_iter().find(|p| p.is_file()).and_then(|p| {
+        // A vrmonitor.sh inside a Flatpak app dir belongs to the sandboxed
+        // SteamVR; running it from the host would start a mismatched
+        // SteamVR instance. The Steam client path is preferred anyway, so
+        // treat this fallback as unavailable for Flatpak layouts.
+        if is_flatpak_steam_path(&p) {
+            return None;
+        }
+        Some(p.to_string_lossy().into_owned())
+    })
 }
 
 /// Chooses the Linux SteamVR launch command. The Steam client is preferred
@@ -1846,6 +1888,57 @@ mod tests {
         assert_eq!(snapshot.gyro_fps, 1000);
         assert_eq!(snapshot.hands_detected, 2);
         assert_eq!(snapshot.hands_detected as usize, snapshot.camera_detected_hands);
+    }
+
+    /// A steam binary inside the Flatpak app home must be recognized as a
+    /// Flatpak path and (when flatpak is installed) launched through the
+    /// Flatpak runtime; a native binary must keep the direct launch.
+    #[cfg(not(windows))]
+    #[test]
+    fn flatpak_steam_binary_launches_through_flatpak_runtime() {
+        let tmp = std::env::temp_dir().join(format!("cbpp-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let app_home = tmp.join(".var/app/com.valvesoftware.Steam");
+        let steam_bin = app_home.join(".steam/steam/steam");
+        std::fs::create_dir_all(steam_bin.parent().unwrap()).unwrap();
+        std::fs::write(&steam_bin, b"x").unwrap();
+        let native_bin = tmp.join(".steam/steam/steam");
+        std::fs::create_dir_all(native_bin.parent().unwrap()).unwrap();
+        std::fs::write(&native_bin, b"x").unwrap();
+
+        let old_home = std::env::var("HOME").ok();
+        let old_fp = std::env::var("FLATPAK_HOME").ok();
+        std::env::set_var("HOME", &tmp);
+        std::env::remove_var("FLATPAK_HOME");
+        let res = (
+            is_flatpak_steam_path(&steam_bin),
+            is_flatpak_steam_path(&native_bin),
+            launch_for_steam_binary(&steam_bin),
+            launch_for_steam_binary(&native_bin),
+        );
+        if let Some(h) = old_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+        if let Some(f) = old_fp {
+            std::env::set_var("FLATPAK_HOME", f);
+        } else {
+            std::env::remove_var("FLATPAK_HOME");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(res.0, "steam binary under the Flatpak app home is a Flatpak path");
+        assert!(!res.1, "native steam binary is not a Flatpak path");
+        if std::path::Path::new("/usr/bin/flatpak").exists() {
+            assert_eq!(res.2 .0, "flatpak");
+            assert_eq!(res.2 .1, vec!["run", "com.valvesoftware.Steam"]);
+        } else {
+            assert_eq!(res.2 .0, steam_bin.to_string_lossy());
+            assert!(res.2 .1.is_empty());
+        }
+        assert_eq!(res.3 .0, native_bin.to_string_lossy());
+        assert!(res.3 .1.is_empty());
     }
     #[test]
     fn status_snapshot_field_order_is_stable() {
