@@ -318,10 +318,12 @@ jobs:
         TITLE="${{ needs.version.outputs.title }}"
         mv "dist/bridge-r$COUNT/cardboard-bridge-svc.exe" "dist/cardboard-bridge-svc-r$COUNT.exe"
         mv "dist/driver-r$COUNT/driver_cardboardplusplus.dll" "dist/driver_cardboardplusplus-r$COUNT.dll"
-        if [ -f "dist/app-r$COUNT/app-release.apk" ]; then
-          mv "dist/app-r$COUNT/app-release.apk" "dist/cardboardplusplus-r$COUNT.apk"
+        # upload-artifact keeps the common outputs/apk parent, so the APKs
+        # arrive under debug/ and release/ inside the downloaded artifact.
+        if [ -f "dist/app-r$COUNT/release/app-release.apk" ]; then
+          mv "dist/app-r$COUNT/release/app-release.apk" "dist/cardboardplusplus-r$COUNT.apk"
         else
-          mv "dist/app-r$COUNT/app-debug.apk" "dist/cardboardplusplus-r$COUNT.apk"
+          mv "dist/app-r$COUNT/debug/app-debug.apk" "dist/cardboardplusplus-r$COUNT.apk"
         fi
         # Stable names: the web installer fetches these from latest/download.
         mv dist/bridge-files/bridge-files.zip dist/bridge-files.zip
