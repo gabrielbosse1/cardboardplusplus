@@ -1133,7 +1133,8 @@ impl AppCore {
                         if let Ok(mut s) = state.lock() {
                             s.steamvr_note =
                                 "SteamVR has not started yet (60s) — check the Steam window for prompts, or start it from Library → Tools".into();
-                            s.push_log(s.steamvr_note.clone());
+                            let note = s.steamvr_note.clone();
+                            s.push_log(note);
                         }
                         break;
                     }
