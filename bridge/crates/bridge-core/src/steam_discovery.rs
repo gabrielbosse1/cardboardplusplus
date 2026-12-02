@@ -48,11 +48,13 @@ pub fn parse_libraryfolders_paths(vdf: &str) -> Vec<String> {
         let Some(rest) = t.strip_prefix("\"path\"") else {
             continue;
         };
-        let rest = rest.trim();
-        let Some(end) = rest.find('"') else { continue };
-        if end == 0 {
+        // Skip whitespace, then the value's opening quote — otherwise
+        // find('"') lands on that quote at index 0 and every path is dropped.
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix('"') else {
             continue;
-        }
+        };
+        let Some(end) = rest.find('"') else { continue };
         let raw = &rest[..end];
         // VDF escapes backslashes: "D:\\Steam" means D:\Steam.
         let unescaped = raw.replace("\\\\", "\\");
@@ -261,7 +263,15 @@ mod tests {
     #[test]
     fn steamvr_candidates_are_steam_root_plus_common_layout() {
         let c = steamvr_candidates_from_steam_roots(&["/x/Steam".to_string()]);
-        assert_eq!(c, vec!["/x/Steam/steamapps/common/SteamVR"]);
+        assert_eq!(c.len(), 1);
+        // Layout is <root>/steamapps/common/SteamVR. Path::join emits the
+        // platform separator (backslash on Windows), so compare segments
+        // instead of the raw string.
+        let parts: Vec<&str> = c[0]
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty())
+            .collect();
+        assert_eq!(parts, ["x", "Steam", "steamapps", "common", "SteamVR"]);
     }
 
     #[test]
