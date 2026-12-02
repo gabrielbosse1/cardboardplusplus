@@ -483,6 +483,13 @@ If a script parses its own header for `--help`, keep the line range in sync.
   (`bridge-core/build.rs`); both are `"dev"` when the number cannot be
   determined. Release asset file names (`…-r<N>.dll` etc.) are part of the
   driver download contract in `bridge-core/src/driver_install.rs`.
+- **Linux installer packages are release artifacts**: the version is ALWAYS
+  the release identity `r<N>` — never the Cargo `version`. Their file names
+  carry that version and ALWAYS name the OS:
+  `CardboardPlusPlus-r<N>-linux-x86_64.{tar.gz,deb,rpm}` (see
+  `scripts/package-linux-installer.sh` and `.github/workflows/release.yml`).
+  The deb/rpm `Version` field *inside* them stays the packager-required
+  Cargo `version` (dpkg rejects versions that do not start with a digit).
 
 ### Final review
 
