@@ -26,8 +26,8 @@ try {
 def daysSinceEpoch = (int) (System.currentTimeMillis() / 86400000L)
 def versionCodeValue = Math.max(commitCount, daysSinceEpoch)
 
-// Resolve the debug keystore once, shared by both buildTypes and
-// signingConfigs below. Prefer the GitHub-hosted keystore (CBPP_DEBUG_KEYSTORE,
+// Resolve the debug keystore once for the signing config and build type below.
+// Prefer the GitHub-hosted keystore (CBPP_DEBUG_KEYSTORE,
 // decoded from CBPP_DEBUG_KEYSTORE_B64) and fall back to a local debug.keystore
 // file. When NEITHER exists (fork PRs without access to the encrypted secrets,
 // or secret-less local builds) we deliberately leave the debug signing config
@@ -70,35 +70,9 @@ android {
             arguments "-DANDROID_STL=c++_shared"
         }
     }
-    buildTypes {
-        debug {
-            // Sign with the stable androiddebugkey identity when the keystore
-            // is present. The debug keystore is REQUIRED: a missing keystore
-            // must fail the build (see the debug signing guard below), never
-            // silently fall back to AGP's auto-generated ~/.android/debug.keystore
-            // (a different signature per machine/runner would break reinstalls
-            // with INSTALL_FAILED_UPDATE_INCOMPATIBLE).
-            if (cbppDebugKeystoreExists) {
-                signingConfig signingConfigs.debug
-            }
-        }
-        release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // Release builds must never silently fall back to the debug
-            // identity (the committed public debug.keystore). Signing a
-            // release with debug credentials produces an APK that installs
-            // but cannot receive upgrades and misrepresents the app's
-            // build identity. The release keystore is required via
-            // CBPP_RELEASE_KEYSTORE / CBPP_RELEASE_STORE_PASSWORD /
-            // CBPP_RELEASE_KEY_ALIAS / CBPP_RELEASE_KEY_PASSWORD. The check
-            // runs at execution time (not configuration) so debug builds
-            // configure normally; only a release build without the key fails.
-            if (System.getenv('CBPP_RELEASE_KEYSTORE')) {
-                signingConfig signingConfigs.release
-            }
-        }
-    }
+    // Signing configs are registered before the build types that reference
+    // them: the android block is evaluated top down, and only "debug" is
+    // pre-registered by AGP.
     // Stable debug signature: CI runners generate a FRESH ~/.android/
     // debug.keystore on every job, so each app-debug.apk had a different
     // signature and installing one over another failed with
@@ -127,10 +101,9 @@ android {
             }
         }
         release {
-            // Only configure when the keystore path is provided; the
-            // execution-time guard in the release buildType fails a release
-            // build without it. This keeps configuration clean for debug
-            // builds and unit tests.
+            // storeFile and credentials are supplied by the GitHub-hosted
+            // release keystore; the execution-time guard below fails a release
+            // build without them.
             def ks = System.getenv('CBPP_RELEASE_KEYSTORE')
             if (ks) {
                 storeFile new File(ks)
@@ -138,6 +111,35 @@ android {
                 storePassword System.getenv('CBPP_RELEASE_STORE_PASSWORD')
                 keyAlias System.getenv('CBPP_RELEASE_KEY_ALIAS')
                 keyPassword System.getenv('CBPP_RELEASE_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            // Sign with the stable androiddebugkey identity when the keystore
+            // is present. The debug keystore is REQUIRED: a missing keystore
+            // must fail the build (see the debug signing guard below), never
+            // silently fall back to AGP's auto-generated ~/.android/debug.keystore
+            // (a different signature per machine/runner would break reinstalls
+            // with INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+            if (cbppDebugKeystoreExists) {
+                signingConfig signingConfigs.debug
+            }
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // Release builds must never silently fall back to the debug
+            // identity (the committed public debug.keystore). Signing a
+            // release with debug credentials produces an APK that installs
+            // but cannot receive upgrades and misrepresents the app's
+            // build identity. The release keystore is required via
+            // CBPP_RELEASE_KEYSTORE / CBPP_RELEASE_STORE_PASSWORD /
+            // CBPP_RELEASE_KEY_ALIAS / CBPP_RELEASE_KEY_PASSWORD. The check
+            // runs at execution time (not configuration) so debug builds
+            // configure normally; only a release build without the key fails.
+            if (System.getenv('CBPP_RELEASE_KEYSTORE')) {
+                signingConfig signingConfigs.release
             }
         }
     }
