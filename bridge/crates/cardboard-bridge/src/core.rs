@@ -1998,13 +1998,13 @@ mod tests {
         let vrmonitor = Some("/home/u/.local/share/Steam/steamapps/common/SteamVR/bin/vrmonitor.sh".into());
         let (launcher, args) = linux_steamvr_launch_command(client, vrmonitor).unwrap();
         assert_eq!(launcher, "/usr/bin/steam");
-        assert_eq!(args, vec!["-applaunch", STEAMVR_APP_ID.to_string()]);
+        assert_eq!(args, vec!["-applaunch".to_string(), STEAMVR_APP_ID.to_string()]);
     }
 
     #[cfg(not(windows))]
     #[test]
     fn linux_steamvr_launch_falls_back_to_vrmonitor() {
-        let vrmonitor = "/home/u/.local/share/Steam/steamapps/common/SteamVR/bin/vrmonitor.sh".into();
+        let vrmonitor: String = "/home/u/.local/share/Steam/steamapps/common/SteamVR/bin/vrmonitor.sh".into();
         let (launcher, args) = linux_steamvr_launch_command(None, Some(vrmonitor.clone())).unwrap();
         assert_eq!(launcher, vrmonitor);
         assert!(args.is_empty());
