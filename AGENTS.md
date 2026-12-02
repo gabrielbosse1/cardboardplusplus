@@ -328,11 +328,13 @@ JNI TUs need stub `android/`+`GLES2/` headers plus the JDK `jni.h`.
 ### CI pipeline (matches GitHub Actions)
 ```
 push/PR → [android build (.github/workflows/gradle.yml)]
-push/PR → [driver build (.github/workflows/build-driver.yml)]
+push/PR → [driver build + tests (.github/workflows/build-driver.yml,
+           .github/workflows/linux-driver.yml)]
 push/PR → [bridge tests (.github/workflows/bridge.yml)]
+push master → [release artifacts (.github/workflows/release.yml)]
 ```
-Note: there is currently no installer/release workflow —
-`scripts/install-*.ps1` run locally only.
+`linux-driver.yml` also runs the ControlServer lifetime stress under
+ASan/UBSan; the release workflow ships bridge/driver/APK/Linux installers.
 
 ---
 
@@ -491,14 +493,17 @@ wire constant, update ALL of:
    that already connected). Readiness probes that connect must hand their
    socket to the client or keep it open — dropping it ends the sidecar.
 
-11. **Android debug builds must sign with the committed
-   `cardboardplusplus-android/debug.keystore`** (alias `androiddebugkey`,
-   password `android` — debug credentials, never a release key). CI runners
-   mint a fresh `~/.android/debug.keystore` per job; without the repo
-   keystore every APK has a different signature and reinstalls fail with
-   `INSTALL_FAILED_UPDATE_INCOMPATIBLE` ("application already installed").
-   The `.gitignore` `*.keystore` rule has an explicit negation for this
-   file — keep it.
+11. **Android debug builds must sign with the stable `androiddebugkey`
+   identity** (password `android` — debug credentials, never a release
+   key). CI runners mint a fresh `~/.android/debug.keystore` per job;
+   without a stable keystore every APK has a different signature and
+   reinstalls fail with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` ("application
+   already installed"). The debug keystore lives on GitHub as the encrypted
+   secret `CBPP_DEBUG_KEYSTORE_B64` (base64 of the keystore file);
+   `scripts/setup-release-signing.sh --debug` encodes it and prints the
+   `gh secret set` command. The workflows decode it onto the runner and
+   pass `CBPP_DEBUG_KEYSTORE` to `build.gradle`; the committed file (now
+   ignored) is only a local fallback. Never commit a keystore.
 
 12. **Never spawn the real MediaPipe sidecar during tests; always reap it** —
    `spawn_mediapipe_server` refuses to spawn when `CARDBOARD_TEST_MODE=1` (set by the e2e
@@ -517,8 +522,38 @@ wire constant, update ALL of:
    Program Files / native/Flatpak/Snap Unix layouts. Parsers live in
    `bridge-core/src/steam_discovery.rs` (pure functions + unit tests);
    `scripts/lib/linux-common.sh` has the shell equivalents
-   (`cbpp_find_steam_root`, `cbpp_find_openvr_dir`). Launch uses
-   `steam://rungameid/250820` and `start_steamvr` polls readiness for 60s.
+   (`cbpp_find_steam_root`, `cbpp_find_openvr_dir`). `looks_like_steamvr`
+   must match the current platform's loader (Windows `.dll`, Linux `.so`),
+   never a foreign-platform artifact.
+
+14. **Never kill Steam/SteamVR without an explicit opt-in** — the Linux
+   scripts only stop SteamVR when `CBPP_ALLOW_STOP_STEAMVR=1`; otherwise
+   they warn and fail rather than terminating a user-owned process.
+   Distinguish process presence from runtime readiness: `steamvr_running_now`
+   and the 60s readiness poll detect processes, not a working runtime. Linux
+   launch prefers the Steam client (`-applaunch 250820`, works cold) and
+   falls back to `vrmonitor.sh` only when the client is absent (requires an
+   already-running Steam).
+
+15. **Release builds must never fall back to the debug keystore** — the
+   committed `debug.keystore` is public debug identity only. The release
+   key lives **on GitHub as encrypted Actions secrets**, never in the repo
+   or chat: `CBPP_RELEASE_KEYSTORE_B64` (base64 of the keystore file) plus
+   `CBPP_RELEASE_STORE_PASSWORD` / `CBPP_RELEASE_KEY_ALIAS` /
+   `CBPP_RELEASE_KEY_PASSWORD`. `scripts/setup-release-signing.sh`
+   generates the keystore and prints the `gh secret set` commands;
+   `.github/workflows/release.yml` decodes the base64 onto the runner and
+   passes the path via `CBPP_RELEASE_KEYSTORE`. `release` requires that
+   path and fails the build otherwise. `versionCode` is
+   `max(commitCount, daysSinceEpoch)`, a monotonic floor for install
+   upgrades; it is not a deterministic build identity and is not guaranteed
+   monotonic across clock rollback or shallow/source exports.
+
+16. **Android video textures are GL-context owned** — `OnSurfaceCreated`
+   clears `video_texture_` / `video_texture_pending_delete_` because surface
+   recreation makes the previous context's names invalid; the Java
+   `VideoManager` owns decoder lifecycle and double-start guards, and native
+   `StopVideoReceiver` only stashes the id for the GL thread to delete.
 
 ---
 

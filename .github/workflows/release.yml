@@ -143,6 +143,17 @@ jobs:
   apk:
     needs: version
     runs-on: ubuntu-latest
+    env:
+      # Secrets are encrypted at rest in GitHub; only materialized on the
+      # runner. CBPP_RELEASE_KEYSTORE_B64 is the base64 release keystore;
+      # CBPP_DEBUG_KEYSTORE_B64 is the base64 debug keystore.
+      CBPP_RELEASE_KEYSTORE_B64: ${{ secrets.CBPP_RELEASE_KEYSTORE_B64 }}
+      CBPP_RELEASE_STORE_PASSWORD: ${{ secrets.CBPP_RELEASE_STORE_PASSWORD }}
+      CBPP_RELEASE_KEY_ALIAS: ${{ secrets.CBPP_RELEASE_KEY_ALIAS }}
+      CBPP_RELEASE_KEY_PASSWORD: ${{ secrets.CBPP_RELEASE_KEY_PASSWORD }}
+      CBPP_DEBUG_KEYSTORE_B64: ${{ secrets.CBPP_DEBUG_KEYSTORE_B64 }}
+      CBPP_DEBUG_STORE_PASSWORD: ${{ secrets.CBPP_DEBUG_STORE_PASSWORD }}
+      CBPP_DEBUG_KEY_PASSWORD: ${{ secrets.CBPP_DEBUG_KEY_PASSWORD }}
     steps:
     - uses: actions/checkout@v4
       with:
@@ -154,13 +165,48 @@ jobs:
         distribution: 'temurin'
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v4
-    - name: Build APK
+    # Release signing key lives as GitHub Actions encrypted secrets, never in
+    # the repo. CBPP_RELEASE_KEYSTORE_B64 is the base64 of the keystore file;
+    # the workflow decodes it onto the runner and points build.gradle at it
+    # via CBPP_RELEASE_KEYSTORE. When the secrets are absent only the
+    # debug-signed APK is built, so sideloaded builds stay installable.
+    - name: Decode release keystore from secret
+      id: keystore
+      if: ${{ env.CBPP_RELEASE_KEYSTORE_B64 != '' }}
+      run: |
+        set -euo pipefail
+        echo "${{ env.CBPP_RELEASE_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/cbpp-release.keystore"
+        ls -l "$RUNNER_TEMP/cbpp-release.keystore"
+        echo "path=$RUNNER_TEMP/cbpp-release.keystore" >> "$GITHUB_OUTPUT"
+    - name: Decode debug keystore from secret
+      id: debug-keystore
+      if: ${{ env.CBPP_DEBUG_KEYSTORE_B64 != '' }}
+      run: |
+        set -euo pipefail
+        echo "${{ env.CBPP_DEBUG_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/cbpp-debug.keystore"
+        ls -l "$RUNNER_TEMP/cbpp-debug.keystore"
+        echo "path=$RUNNER_TEMP/cbpp-debug.keystore" >> "$GITHUB_OUTPUT"
+    - name: Build debug APK
+      env:
+        CBPP_DEBUG_KEYSTORE: ${{ steps.debug-keystore.outputs.path }}
+        CBPP_DEBUG_STORE_PASSWORD: ${{ env.CBPP_DEBUG_STORE_PASSWORD }}
+        CBPP_DEBUG_KEY_PASSWORD: ${{ env.CBPP_DEBUG_KEY_PASSWORD }}
       run: ./gradlew assembleDebug
+    - name: Build release APK with GitHub-hosted key
+      if: ${{ env.CBPP_RELEASE_KEYSTORE_B64 != '' }}
+      env:
+        CBPP_RELEASE_KEYSTORE: ${{ steps.keystore.outputs.path }}
+        CBPP_RELEASE_STORE_PASSWORD: ${{ env.CBPP_RELEASE_STORE_PASSWORD }}
+        CBPP_RELEASE_KEY_ALIAS: ${{ env.CBPP_RELEASE_KEY_ALIAS }}
+        CBPP_RELEASE_KEY_PASSWORD: ${{ env.CBPP_RELEASE_KEY_PASSWORD }}
+      run: ./gradlew assembleRelease
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
         name: app-r${{ needs.version.outputs.count }}
-        path: cardboardplusplus-android/build/outputs/apk/debug/app-debug.apk
+        path: |
+          cardboardplusplus-android/build/outputs/apk/debug/app-debug.apk
+          cardboardplusplus-android/build/outputs/apk/release/app-release.apk
 
   linux-installer:
     # Every release ships the Linux installer in all packager formats CI can
@@ -262,7 +308,11 @@ jobs:
         TAG="r$COUNT"
         mv "dist/bridge-r$COUNT/cardboard-bridge-svc.exe" "dist/cardboard-bridge-svc-r$COUNT.exe"
         mv "dist/driver-r$COUNT/driver_cardboardplusplus.dll" "dist/driver_cardboardplusplus-r$COUNT.dll"
-        mv "dist/app-r$COUNT/app-debug.apk" "dist/cardboardplusplus-r$COUNT.apk"
+        if [ -f "dist/app-r$COUNT/app-release.apk" ]; then
+          mv "dist/app-r$COUNT/app-release.apk" "dist/cardboardplusplus-r$COUNT.apk"
+        else
+          mv "dist/app-r$COUNT/app-debug.apk" "dist/cardboardplusplus-r$COUNT.apk"
+        fi
         # Stable names: the web installer fetches these from latest/download.
         mv dist/bridge-files/bridge-files.zip dist/bridge-files.zip
         mv dist/setup/*Setup-*.exe dist/CardboardBridge-Setup.exe

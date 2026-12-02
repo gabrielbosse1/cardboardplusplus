@@ -12,8 +12,12 @@ build="${here}/driver_cardboardplusplus/build"
 so="${CBPP_DRIVER_SO:-${build}/libdriver_cardboardplusplus.so}"
 [ -f "$so" ] || cbpp_fail "driver .so not found; build it with scripts/compile-driver-linux.sh or set CBPP_DRIVER_SO to a downloaded .so"
 
-if [ "${CBPP_SKIP_STOP:-0}" != "1" ]; then
-    cbpp_stop_steamvr
+# Do not stop SteamVR by default: the driver .so can be replaced atomically
+# while SteamVR is running, and Cardboard++ must not terminate a user-owned
+# VR session. Set CBPP_ALLOW_STOP_STEAMVR=1 only when the user explicitly
+# asks Cardboard++ to quit SteamVR for this install.
+if [ "${CBPP_ALLOW_STOP_STEAMVR:-0}" = "1" ]; then
+    cbpp_stop_steamvr || cbpp_fail "could not stop SteamVR with CBPP_ALLOW_STOP_STEAMVR=1"
 fi
 
 registered="$(cbpp_registered_driver_dir || true)"

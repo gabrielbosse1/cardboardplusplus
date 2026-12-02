@@ -35,31 +35,83 @@ pub fn parse_openvrpaths_runtime(json: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Reads one VDF quoted string starting at `pos` (which must point at the
+/// opening quote). Returns the unescaped value and the index just past the
+/// closing quote. Handles the VDF escapes that matter for paths: `\\` -> `\`
+/// and `\"` -> `"`. A missing closing quote returns None.
+fn read_vdf_string(text: &str, pos: usize) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    if pos >= bytes.len() || bytes[pos] != b'"' {
+        return None;
+    }
+    let mut out = String::new();
+    let mut i = pos + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                if i + 1 >= bytes.len() {
+                    return None;
+                }
+                match bytes[i + 1] {
+                    b'\\' => out.push('\\'),
+                    b'"' => out.push('"'),
+                    other => out.push(other as char),
+                }
+                i += 2;
+            }
+            b'"' => return Some((out, i + 1)),
+            c => {
+                // Copy the full UTF-8 scalar, not just one byte, so non-ASCII
+                // paths survive. bytes[i] is a continuation start only for
+                // multi-byte characters; char::from_u32 is safe here because
+                // UTF-8 text is valid.
+                let ch = text[i..].chars().next()?;
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    None
+}
+
 /// Extracts Steam library folder paths from `libraryfolders.vdf` content.
 ///
-/// VDF is Valve's text format; each library entry carries a `"path"` key
-/// (escaped Windows paths use `\\`). Only `"path"` values are returned, so
-/// the `"contentstatsid"` sibling keys can never leak into the list.
+/// VDF is Valve's text format; each library entry carries a `"path"` key.
+/// The scanner is token-based rather than line-based so tabs, CRLF, a UTF-8
+/// BOM, inline keys, nested objects and escaped quotes/backslashes in paths
+/// are all handled. Only `"path"` values are returned, so sibling keys such
+/// as `contentstatsid` can never leak into the list.
 pub fn parse_libraryfolders_paths(vdf: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for line in vdf.lines() {
-        let t = line.trim();
-        // Shapes:  "path"  "D:\SteamLibrary"   (tabs/spaces vary by version)
-        let Some(rest) = t.strip_prefix("\"path\"") else {
+    let text = vdf.strip_prefix('\u{feff}').unwrap_or(vdf);
+    let mut i = 0;
+    while i < text.len() {
+        // Skip whitespace and structural characters between tokens.
+        while i < text.len() && text[i..].starts_with(|c: char| c.is_whitespace() || c == '{' || c == '}') {
+            i += text[i..].chars().next().unwrap().len_utf8();
+        }
+        if i >= text.len() {
+            break;
+        }
+        let Some((key, next)) = read_vdf_string(text, i) else {
+            // Unquoted token (numbers, braces): advance one char and keep
+            // scanning so malformed input cannot loop forever.
+            i += text[i..].chars().next().unwrap().len_utf8();
             continue;
         };
-        // Skip whitespace, then the value's opening quote — otherwise
-        // find('"') lands on that quote at index 0 and every path is dropped.
-        let rest = rest.trim_start();
-        let Some(rest) = rest.strip_prefix('"') else {
-            continue;
-        };
-        let Some(end) = rest.find('"') else { continue };
-        let raw = &rest[..end];
-        // VDF escapes backslashes: "D:\\Steam" means D:\Steam.
-        let unescaped = raw.replace("\\\\", "\\");
-        if !unescaped.is_empty() {
-            out.push(unescaped);
+        i = next;
+        if key == "path" {
+            // Skip whitespace between the key and its value.
+            while i < text.len() && text[i..].starts_with(|c: char| c.is_whitespace()) {
+                i += text[i..].chars().next().unwrap().len_utf8();
+            }
+            if let Some((value, next)) = read_vdf_string(text, i) {
+                i = next;
+                if !value.is_empty() {
+                    out.push(value);
+                }
+                continue;
+            }
         }
     }
     out
@@ -91,13 +143,19 @@ pub fn parse_steam_path_reg_query(reg_output: &str) -> Option<String> {
     None
 }
 
-/// True when a candidate SteamVR root actually looks like one (the loader
-/// library must be present; a leftover empty folder is not a runtime).
+/// True when a candidate SteamVR root actually looks like one for the
+/// current platform. A runtime artifact for a different OS must never make a
+/// directory valid: a Linux bridge must not accept a Windows DLL (or vice
+/// versa), and a leftover empty folder is not a runtime.
+#[cfg(windows)]
+pub fn looks_like_steamvr(root: &std::path::Path) -> bool {
+    root.join("bin/win64/openvr_api.dll").exists()
+        || root.join("bin/win64/vrclient_x64.dll").exists()
+}
+#[cfg(not(windows))]
 pub fn looks_like_steamvr(root: &std::path::Path) -> bool {
     root.join("bin/linux64/openvr_api.so").exists()
         || root.join("bin/linux64/libopenvr_api.so").exists()
-        || root.join("bin/win64/openvr_api.dll").exists()
-        || root.join("bin/win64/vrclient_x64.dll").exists()
         || root.join("bin/vrpathreg.sh").exists()
 }
 
@@ -274,14 +332,52 @@ mod tests {
         assert_eq!(parts, ["x", "Steam", "steamapps", "common", "SteamVR"]);
     }
 
+    #[cfg(windows)]
     #[test]
-    fn looks_like_steamvr_requires_loader_library() {
+    fn looks_like_steamvr_requires_windows_loader() {
         let tmp = std::env::temp_dir().join(format!("cbpp-sv-check-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("bin/win64")).unwrap();
         assert!(!looks_like_steamvr(&tmp));
         std::fs::write(tmp.join("bin/win64/openvr_api.dll"), b"x").unwrap();
         assert!(looks_like_steamvr(&tmp));
+        // A Linux artifact must not validate a Windows runtime.
+        std::fs::create_dir_all(tmp.join("bin/linux64")).unwrap();
+        std::fs::write(tmp.join("bin/linux64/openvr_api.so"), b"x").unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn looks_like_steamvr_requires_linux_loader() {
+        let tmp = std::env::temp_dir().join(format!("cbpp-sv-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("bin/linux64")).unwrap();
+        assert!(!looks_like_steamvr(&tmp));
+        std::fs::write(tmp.join("bin/linux64/openvr_api.so"), b"x").unwrap();
+        assert!(looks_like_steamvr(&tmp));
+        // A Windows artifact must not validate a Linux runtime.
+        std::fs::create_dir_all(tmp.join("bin/win64")).unwrap();
+        std::fs::write(tmp.join("bin/win64/openvr_api.dll"), b"x").unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn libraryfolders_handles_escaped_quotes_and_bom() {
+        // BOM stripped; VDF \\ -> \ and \" -> " in path values.
+        let vdf = "\u{feff}\"path\"\"C:\\\\dir\\\\file\\\"quoted\\\"\"";
+        assert_eq!(
+            parse_libraryfolders_paths(vdf),
+            vec!["C:\\dir\\file\"quoted\""]
+        );
+    }
+
+    #[test]
+    fn libraryfolders_handles_crlf_and_inline_keys() {
+        // VDF escapes: \\ -> \ in path values. The CRLF + inline-key shape
+        // (key immediately followed by value, no whitespace) exercises the
+        // token scanner rather than line parsing.
+        let vdf = "\r\n\"libraryfolders\"\r\n{\r\n\"path\"\"D:\\\\SteamLibrary\"\r\n\"label\"\"games\"\r\n}\r\n";
+        assert_eq!(parse_libraryfolders_paths(vdf), vec!["D:\\SteamLibrary"]);
     }
 }
