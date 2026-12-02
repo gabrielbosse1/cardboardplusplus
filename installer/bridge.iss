@@ -193,12 +193,15 @@ end;
 // authoritative location (the runtime can move without Steam moving).
 function OpenVrRuntime(const SteamRoot: String): String;
 var
+  raw: AnsiString;
   s, value: String;
   p, brack, nextP: Integer;
 begin
   Result := '';
-  if not LoadStringFromFile(SteamRoot + '\config\openvrpaths.vrpath', s) then
+  // LoadStringFromFile's var param is AnsiString (exact type required).
+  if not LoadStringFromFile(SteamRoot + '\config\openvrpaths.vrpath', raw) then
     Exit;
+  s := raw;
   p := Pos('"runtime"', s);
   if p = 0 then Exit;
   brack := Pos('[', Copy(s, p, 999999999));
@@ -213,12 +216,15 @@ end;
 // or '' when the file has no path entries.
 function LibrarySteamVrs(const SteamRoot: String): String;
 var
+  raw: AnsiString;
   vdf, value: String;
   p, nextP: Integer;
 begin
   Result := '';
-  if not LoadStringFromFile(SteamRoot + '\steamapps\libraryfolders.vdf', vdf) then
+  // LoadStringFromFile's var param is AnsiString (exact type required).
+  if not LoadStringFromFile(SteamRoot + '\steamapps\libraryfolders.vdf', raw) then
     Exit;
+  vdf := raw;
   p := 1;
   // Walk every quoted string; a "path" key is followed by its value.
   while QuotedAt(vdf, p, value, nextP) do begin
