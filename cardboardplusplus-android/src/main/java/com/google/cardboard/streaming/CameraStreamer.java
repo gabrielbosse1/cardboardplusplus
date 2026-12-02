@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 // Phone camera uplink: converts Camera2 frames to small JPEGs and sends one
 // UDP datagram each ([u16 seq BE][JPEG]) to the bridge on port 42072 for the
 // MediaPipe sidecar. Implements CameraController.FrameCallback; VrActivity
-// owns start/stop. Drops (never queues) when the sender is busy — latest
+// owns start/stop. Drops (never queues) when the sender is busy: latest
 // frame wins.
 public class CameraStreamer implements CameraController.FrameCallback {
   private static final String TAG = CameraStreamer.class.getSimpleName();
@@ -138,7 +138,7 @@ public class CameraStreamer implements CameraController.FrameCallback {
   }
   // Converts one frame to NV21, JPEGs it at native capture size, and sends
   // [seq][jpeg] as a single datagram. Oversize JPEGs (past the 60KB
-  // datagram cap) are counted and dropped — UDP cannot fragment them.
+  // datagram cap) are counted and dropped: UDP cannot fragment them.
   private void sendFrame(Image image) {
     DatagramSocket sock = socket;
     InetAddress addr = pcAddress;

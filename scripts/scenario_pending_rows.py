@@ -1,5 +1,9 @@
-# Scenario: pending settings rows in every restart flavor (T3 verification).
-# Loaded by scripts/mcp_harness.py --setup=...
+# scenario_pending_rows.py: pending settings rows in every restart flavor.
+#
+# Experimental local UI tooling, not used by CI. Loaded by
+# scripts/mcp_harness.py --setup=<this file>, which exec's it with `win`/`mod`
+# in scope; it cannot run on its own. Inputs: none. Side effects: only on the
+# harness window state. OS/working directory: as mcp_harness.py. Idempotent: yes.
 
 
 def row(**kw):
@@ -11,8 +15,8 @@ def row(**kw):
         options=slint.ListModel([]),
     )
     base.update(kw)
-    # Numeric driver bounds (§6): the Slint model carries both the string
-    # forms (display) and floats (snap/clamp) — derive the floats from the
+    # Numeric driver bounds: the Slint model carries both the string
+    # forms (display) and floats (snap/clamp): derive the floats from the
     # final string fields.
     base["min_value"] = float(base["min"])
     base["max_value"] = float(base["max"])

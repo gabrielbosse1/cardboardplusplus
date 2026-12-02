@@ -1,5 +1,5 @@
 // Driver-owned settings: schema validation, persistence round-trip, corrupt
-// recovery, migrations, presets (atomic + rollback), and profiles. Pure —
+// recovery, migrations, presets (atomic + rollback), and profiles. Pure:
 // uses temp directories, no sockets, no SteamVR.
 // Build: g++ -std=c++17 -O2 -I include -o driver_settings_test
 //            tests/driver_settings_test.cpp src/DriverSettings.cpp src/Json.cpp
@@ -241,8 +241,8 @@ int main() {
               "effective follows loaded values");
     }
 
-    // --- M4 regression: render geometry reflects persisted value after a
-    //     "restart" (fresh store load), and stays distinct from stream size ---
+    // --- render geometry reflects the persisted value after a "restart"
+    //     (fresh store load), and stays distinct from stream size ---
     {
         DriverSettings f("");  // defaults are effective from construction
         const cbpp::RenderGeometry def = cbpp::ResolveRenderGeometry(f);
@@ -275,7 +275,7 @@ int main() {
               "stream resolution unaffected by render width (stream != render)");
     }
 
-    // --- M4 regression: invalid persisted render value falls back to default ---
+    // --- invalid persisted render value falls back to default ---
     {
         std::string dir = TempDir("rtt_bad");
         // 1000 is not a multiple of the 16-px alignment: the load-time

@@ -5,7 +5,7 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 /**
- * Tests that pretend to be the bridge and driver — verifying the phone's
+ * Tests that pretend to be the bridge and driver: verifying the phone's
  * wire protocol constants match the locked contract in CardboardWire.h.
  */
 public class WireContractTest {
@@ -42,7 +42,7 @@ public class WireContractTest {
 
     @Test
     public void discoveryMessageIsExactlyCardboardDiscovery() {
-        // The phone broadcasts DISCOVERY_MESSAGE — not the CAP prefix.
+        // The phone broadcasts DISCOVERY_MESSAGE: not the CAP prefix.
         assertEquals("CARDBOARD_DISCOVERY", AppConstants.DISCOVERY_MESSAGE);
         assertNotEquals(AppConstants.CAP_PREFIX.trim(), AppConstants.DISCOVERY_MESSAGE);
     }

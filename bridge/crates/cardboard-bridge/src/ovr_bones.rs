@@ -60,7 +60,7 @@ const PINKY_TIP: usize = 20;
 
 /// Valve GLB wrist→metacarpal-stub distances (m) for the 2-D overlay path's
 /// `short_meta`: Index 25.8mm, Middle 17.9mm, Ring 17.6mm, Pinky 24.5mm.
-/// Not the stub→MCP lengths — those are 74/71/66/63 mm and come from
+/// Not the stub→MCP lengths: those are 74/71/66/63 mm and come from
 /// `BIND_POS` through `place_metacarpal`.
 const META_LEN: [f32; 4] = [0.0258, 0.0179, 0.0176, 0.0245];
 
@@ -233,7 +233,7 @@ pub const EXTRA_BONE_INDEXES: &[usize] = &[
 ];
 
 /// Connections between extra bones to draw in blue.
-/// Each tuple is (from, to) bone indices — only between extra bones.
+/// Each tuple is (from, to) bone indices: only between extra bones.
 pub const EXTRA_CONNECTIONS: &[[usize; 2]] = &[
     [BONE_WRIST, BONE_INDEX0],
     [BONE_WRIST, BONE_MIDDLE0],
@@ -327,7 +327,7 @@ fn quat_from_to(from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
 /// back of the hand on the other. `palm_sign` cannot fix that: it is derived
 /// from the *bind* tables, and this function is also handed live landmarks that
 /// have already been through a different axis flip. The thumb settles it
-/// without reference to either — the palm always faces away from it.
+/// without reference to either: the palm always faces away from it.
 ///
 /// Returns `None` when the polygon collapses, which happens when a closed hand
 /// turns edge-on to the camera and every MCP lines up.
@@ -437,7 +437,7 @@ fn mat_to_quat(m: [[f32; 3]; 3]) -> [f32; 4] {
 /// full 360°, so a lone sign flip reads as the hand spinning once.
 ///
 /// No stateless rule avoids this. `w >= 0` flips wherever `w` crosses zero, and
-/// "largest component positive" flips wherever the largest component changes —
+/// "largest component positive" flips wherever the largest component changes:
 /// a roll through a true 180° passes `w` straight through zero at 172° and
 /// 352° of a full turn, and both rules flip there. Only continuity with the
 /// previous frame cannot flip mid-motion, because the previous frame is what
@@ -494,7 +494,7 @@ const METACARPAL_BONES: [usize; 4] = [
 ///
 /// MediaPipe's world landmarks are not a metric measurement of the hand. On a
 /// real capture the phalanges come out at roughly 0.55-0.77x Valve's bind
-/// lengths — a pinky MCP-to-PIP of 16 mm against a bind 30 mm. SteamVR skins
+/// lengths: a pinky MCP-to-PIP of 16 mm against a bind 30 mm. SteamVR skins
 /// the glove with Valve's inverse-bind matrices, so a bone arriving at the
 /// wrong length drags the mesh with it, and a short bone also sweeps a shorter
 /// arc for the same joint angle: a 30 deg abduction moves the pinky tip 21 mm
@@ -502,7 +502,7 @@ const METACARPAL_BONES: [usize; 4] = [
 /// fingers spreading as far as a real hand.
 ///
 /// Each segment keeps its direction, so no joint angle changes and the whole
-/// orientation pass downstream is untouched — only the lengths move. Walking
+/// orientation pass downstream is untouched: only the lengths move. Walking
 /// each chain from the wrist outward is what makes that true: the child is
 /// placed relative to the parent that has already been placed, so the angles
 /// between consecutive segments are preserved exactly.
@@ -746,7 +746,7 @@ const BIND_QUAT_RIGHT: [[f32; 4]; NUM_BONES] = [
 /// Bone orientations are bind+delta: Valve's GLB bind quat pre-multiplied by
 /// the shortest rotation taking each bind segment onto the live segment
 /// (same as hand_tracker.py's live_mats). SteamVR skins with those same
-/// inverse-bind matrices — inventing axes here rolls the mesh against the
+/// inverse-bind matrices: inventing axes here rolls the mesh against the
 /// landmarks even when joint positions are correct.
 ///
 /// Wire convention for the 0x13 skeleton packet (matches Valve's
@@ -762,7 +762,7 @@ const BIND_QUAT_RIGHT: [[f32; 4]; NUM_BONES] = [
 /// - bones 2..30 are PARENT-relative (position offset + orientation, both
 ///   in the parent bone's frame) at MediaPipe's metric scale, with
 ///   metacarpal stubs at Valve's lengths. Positions are never mirrored: true side is preserved.
-///   Parent-relative transforms stay in the device frame — SteamVR composes
+///   Parent-relative transforms stay in the device frame: SteamVR composes
 ///   them under the device pose itself.
 #[cfg(test)]
 pub fn compute_world_bones(
@@ -887,14 +887,14 @@ pub fn compute_world_bones_with_palm(
     // table and leaves the metacarpal contributing no spurious flexion.
     // Landing it on the wrist→MCP ray instead (the obvious construction) puts
     // it on a different ray and leaves degrees of standing error that every bone
-    // below inherits — the whole finger chain then renders rotated.
+    // below inherits: the whole finger chain then renders rotated.
     //
     // Valve's axis is in model space, so it is mapped through the same rotation
     // that carries the bind hand onto this one before being applied. A stub
     // pinned to model space cannot follow a wrist turn: the MCP moves with the
     // hand while the offset does not, and the segment shears.
-    // One palm normal for the whole skeleton. Deriving it twice — once for the
-    // stub basis and again for the wrist — leaves two normals to disagree, and
+    // One palm normal for the whole skeleton. Deriving it twice (once for the
+    // stub basis and again for the wrist) leaves two normals to disagree, and
     // the stubs then shear against the wrist instead of moving with it.
     let palm_bind = palm_plane_normal(bind_pos);
     let palm_live = match palm {
@@ -953,7 +953,7 @@ pub fn compute_world_bones_with_palm(
     // from the wrist on a different ray than the live MCP joints at ~90 mm, and
     // mixing the two leaves a few degrees of standing roll offset.
     // `palm_plane_normal` orients itself out of the palm from the thumb, so
-    // no chirality sign is applied here — one did, and it inverted the roll on
+    // no chirality sign is applied here: an extra sign inverts the roll on
     // one hand, which spins the wrist the wrong way as it turns. Both `palm_bind`
     // and `palm_live` are the single pair computed above, shared with the
     // metacarpal stubs so the whole skeleton shares one basis.
@@ -1080,7 +1080,7 @@ pub fn compute_world_bones_with_palm(
 
 /// Puts the root (device pose) into tracking space: rotates the absolute
 /// wrist anchor and sets the root orientation to the composed head quat.
-/// Bones 1..30 are parent-relative in the device frame and are left alone —
+/// Bones 1..30 are parent-relative in the device frame and are left alone:
 /// SteamVR applies the device pose above them, so pre-rotating them here
 /// would apply the head transform twice.
 /// Extra pitch on the hand device pose (degrees, + = up). Compensates for
@@ -1413,7 +1413,7 @@ mod tests {
     /// The metacarpal stub must sit on Valve's metacarpal axis, not on the
     /// wrist→MCP ray. Placing it on the wrist ray leaves a few degrees of
     /// standing error in the stub→MCP segment, and every bone below it inherits
-    /// that rotation — which shows up as a finger chain that twists as the MCP
+    /// that rotation, which shows up as a finger chain that twists as the MCP
     /// moves rather than splaying cleanly.
     #[test]
     fn metacarpal_stub_lies_on_the_bind_axis() {
@@ -1761,7 +1761,7 @@ let (_, wrot) = compose_chain(&bones);
     /// Only `image_landmarks[0].x/.y` reach the skeleton (the wrist anchor);
     /// their z is ignored entirely. `hand_world_landmarks` z is the channel
     /// that carries finger curl, and on the distal phalanges it is an order
-    /// of magnitude stronger than the image z — substituting the latter
+    /// of magnitude stronger than the image z: substituting the latter
     /// rotates a curled fingertip tens of degrees off its true direction.
     #[test]
     fn image_z_cannot_reach_the_bone_chain() {
@@ -2125,7 +2125,7 @@ let (_, wrot) = compose_chain(&bones);
     }
 
     /// Each hand's composed frames must track *that* hand's Valve bind
-    /// (left vs right tables differ — chirality selects the mirror).
+    /// (left vs right tables differ: chirality selects the mirror).
     #[test]
     fn world_palm_normal_flips_with_chirality() {
         let left = world_bones(&image_hand(), &metric_hand());
@@ -2217,7 +2217,7 @@ let (_, wrot) = compose_chain(&bones);
     /// Every phalange must reach the skeleton at Valve's own bone length. On a real
     /// capture MediaPipe's phalanges arrive at 0.55-0.77x that, and SteamVR
     /// skins the glove with Valve's inverse-bind matrices, so a short bone drags
-    /// the mesh and sweeps a shorter arc for the same joint angle — a pinky
+    /// the mesh and sweeps a shorter arc for the same joint angle: a pinky
     /// abduction of 30 deg moves the tip 21 mm at capture scale against 33 mm at
     /// bind scale, which is the fingers refusing to spread like a real hand.
     #[test]
@@ -2250,7 +2250,7 @@ let (_, wrot) = compose_chain(&bones);
     /// normalize_segments rescales every PARENT edge to its Valve bind length
     /// along the live direction, so it must hand the landmark joint angles
     /// back untouched. A finger that curls while the hand is flat therefore
-    /// comes from the landmarks, not from this function — on the captured
+    /// comes from the landmarks, not from this function: on the captured
     /// hand the composed chain matches the landmarks at every joint.
     #[test]
     fn normalize_preserves_every_landmark_joint_angle() {
@@ -2469,7 +2469,7 @@ let (_, wrot) = compose_chain(&bones);
     #[test]
     fn palm_normal_uses_all_mcp_joints() {
         let mut lm = bind_pose_landmarks();
-        // Nudge the pinky MCP 4 mm in depth — a realistic MediaPipe world
+        // Nudge the pinky MCP 4 mm in depth: a realistic MediaPipe world
         // landmark error on the far edge of the knuckle row.
         lm[PINKY_MCP].z -= 0.004;
 
@@ -2548,7 +2548,7 @@ let (_, wrot) = compose_chain(&bones);
     /// Real captured hand, on the real geometry the previous assertions were
     /// measured from. MCP/PIP/DIP/TIP are copied from the landmarks, so they
     /// must land exactly on the bind joints, and each metacarpal stub must sit
-    /// on Valve's axis at Valve's length — which is what keeps the error out of
+    /// on Valve's axis at Valve's length, which is what keeps the error out of
     /// every finger chain below it.
     #[test]
     fn captured_hand_reconstructs_bind_joints_exactly() {
@@ -2595,7 +2595,7 @@ let (_, wrot) = compose_chain(&bones);
     /// Rolling the wrist must carry the whole hand, finger chains included,
     /// by exactly that rotation. The metacarpal stub lives in model space, so
     /// this is what catches it being pinned to the bind tables instead of
-    /// following the hand — which shears the fingers on a wrist turn.
+    /// following the hand, which shears the fingers on a wrist turn.
     #[test]
     fn wrist_roll_carries_the_whole_skeleton() {
         let base = captured_world();
@@ -2645,15 +2645,14 @@ let (_, wrot) = compose_chain(&bones);
     /// Rolling the wrist one degree at a time must produce a quaternion stream
     /// that never flips sign. `q` and `-q` are the same rotation, so the
     /// geometry is unaffected, but SteamVR slerps between the frames it is
-    /// handed and the short way from `q` to `-q` is a full 360° — so a single
+    /// handed and the short way from `q` to `-q` is a full 360°, so a single
     /// sign flip reads as the hand spinning once mid-roll.
     ///
-    /// The old matrix-to-quaternion conversion picked its sign from whichever
-    /// of its four branches ran, and adjacent branches disagree, so the sign
-    /// flipped at fixed points in the roll (measured at 172° and 352° of a full
-    /// turn, dot −0.99985 between neighbours). Canonicalizing the sign removes
-    /// it: the largest component is always positive, with ties going to the
-    /// earliest index so the rule stays total.
+    /// A branchy matrix-to-quaternion conversion picks its sign from whichever
+    /// of its four branches runs, and adjacent branches disagree, so without
+    /// canonicalization the sign flips at fixed points in the roll. The
+    /// canonical form keeps the largest component positive, with ties going
+    /// to the earliest index so the rule stays total.
     #[test]
     fn rolling_the_wrist_never_flips_a_quaternion_sign() {
         let base = captured_world();

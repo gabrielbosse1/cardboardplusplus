@@ -83,7 +83,7 @@ public class DiscoveryManagerTest {
     @Test
     public void decoderCapIsResentPeriodically() {
         // Mirrors DiscoveryManager: CAP goes out on the 1st, 61st, 121st... ACK
-        // (~every 30s) with a set (non-zero) cap — never just once, and never
+        // (~every 30s) with a set (non-zero) cap: never just once, and never
         // with unset 0x0 dims, so a restarted driver always learns the cap.
         assertTrue(shouldSendCap(1, 1920, 1080));
         assertFalse(shouldSendCap(2, 1920, 1080));

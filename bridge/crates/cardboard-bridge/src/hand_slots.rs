@@ -3,10 +3,10 @@ use crate::net::mediapipe::{DetectedHand, Landmark};
 /// Stable 2-slot hand tracking across camera frames.
 ///
 /// MediaPipe's per-frame handedness label flickers (especially on dorsal
-/// views), which used to teleport skeletons between SteamVR devices and
-/// flip the frame chirality mid-track (inside-out fingers, inverted
-/// curls). Slots track each hand by wrist-position continuity, but the label
-/// — not image position — decides which side a hand belongs to: a hand that
+/// views). Following it frame by frame would teleport skeletons between
+/// SteamVR devices and flip the frame chirality mid-track (inside-out
+/// fingers, inverted curls). Slots track each hand by wrist-position continuity, but the label
+/// (not image position) decides which side a hand belongs to: a hand that
 /// has crossed the midline sits in the opposite half of the image, and
 /// reading its position there spawns the wrong device. A sustained
 /// disagreement between a slot's side and the hand's label corrects the
@@ -35,11 +35,11 @@ const SAMPLE_DT: f32 = 1.0 / 30.0;
 /// how far the gain opens per m/s of joint speed, so it must be large: 2 mm
 /// of landmark noise already looks like 0.085 m/s of motion, and a relaxed
 /// finger closes at ~0.02 m/s, so the two only separate if BETA is in the
-/// hundreds. `DERIV_CUTOFF_HZ` is deliberately far below `MIN_CUTOFF_HZ` â€”
+/// hundreds. `DERIV_CUTOFF_HZ` is deliberately far below `MIN_CUTOFF_HZ`:
 /// the speed estimate is averaged hard so noise does not read as motion and
 /// hold the gain open. Fingertips run ~0.01 m/s (relaxed curl) to ~0.25 m/s
 /// (fast gesture); across that whole band these values cost at most 0.3 mm
-/// of extra lag over the old fixed gain while cutting rest jitter ~4x.
+/// of extra lag over a fixed-gain low-pass while cutting rest jitter ~4x.
 const MIN_CUTOFF_HZ: f32 = 0.7;
 const DERIV_CUTOFF_HZ: f32 = 0.15;
 const BETA: f32 = 100.0;
@@ -74,7 +74,7 @@ fn cutoff_alpha(cutoff_hz: f32) -> f32 {
 /// `1 - sqrt(a/(2-a))` of the jitter: the old `a = 0.65` removed 31% while
 /// still lagging half a frame. The distal phalanges are only ~16 mm long, so
 /// a couple of millimetres of per-joint noise swings their direction by tens
-/// of degrees â€” the fingertip visibly flaps. Because most landmark noise is
+/// of degrees, so the fingertip visibly flaps. Because most landmark noise is
 /// common-mode across the hand, no per-joint filter can remove it; only
 /// adaptivity can, by filtering hardest exactly when the hand is at rest.
 ///
@@ -573,8 +573,8 @@ impl HandSlots {
         }
 
         // Pass 5: single-slot mismatch warnings (rate-limited). Fires when
-        // one side persistently disagrees with its labels â€” e.g. globally
-        // inverted sides or a systematically confused model.
+        // one side persistently disagrees with its labels (e.g. globally
+        // inverted sides or a systematically confused model).
         for s in 0..2 {
             let slot = &mut self.slots[s];
             if slot.active
@@ -850,14 +850,14 @@ mod tests {
         (d.iter().map(|v| v * v).sum::<f32>() / d.len() as f32).sqrt()
     }
 
-    /// The old filter was a fixed first-order low-pass. Kept here as the
-    /// baseline the adaptive filter has to beat.
+    /// Fixed first-order low-pass: the baseline the adaptive filter has to
+    /// beat (the test names call it the old fixed gain).
     fn fixed_ema(prev: f32, raw: f32, alpha: f32) -> f32 {
         prev + alpha * (raw - prev)
     }
 
-    /// A motionless hand must come far quieter than the old fixed-alpha
-    /// filter managed, otherwise the short distal segments keep flapping.
+    /// A motionless hand must come out far quieter than with the fixed-alpha
+    /// baseline, otherwise the short distal segments keep flapping.
     #[test]
     fn still_hand_is_filtered_harder_than_the_old_fixed_gain() {
         const SIGMA: f32 = 0.002; // 2 mm per-joint noise
@@ -879,8 +879,8 @@ mod tests {
     }
 
     /// A moving hand must not be materially mis-tracked. The adaptive filter
-    /// is not strictly better here â€” on a slow ramp it gives up ~9% RMS
-    /// position error against the old fixed gain (0.99mm vs 0.91mm) in
+    /// is not strictly better here: on a slow ramp it gives up ~9% RMS
+    /// position error against the fixed-gain baseline (0.99mm vs 0.91mm) in
     /// exchange for the rest-jitter win above. On a 16 mm phalanx that is
     /// under 2 degrees of direction bias, i.e. imperceptible, so the bound
     /// here is "within half a millimetre" rather than strict parity.
@@ -981,7 +981,7 @@ mod tests {
 
     /// Crossing hands: once the left wrist has moved past the right one it sits
     /// nearer to slot 1's anchor than to slot 0's, so plain nearest-first
-    /// matching hands each slot the wrong physical hand — which also flips the
+    /// matching hands each slot the wrong physical hand, which also flips the
     /// wrist roll, since the palm chirality sign follows the slot. Each slot
     /// must keep following the hand its own label names.
     #[test]

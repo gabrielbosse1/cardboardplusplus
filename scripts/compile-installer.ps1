@@ -1,3 +1,18 @@
+# compile-installer.ps1: builds the Inno Setup web installer (Setup.exe).
+#
+# Builds the bridge first unless -SkipBridge, then compiles installer\bridge.iss
+# with ISCC. The Setup.exe is a small web installer; it downloads
+# bridge-files.zip from the GitHub release at install time.
+#
+# Inputs: -Release (release bridge build), -SkipBridge (reuse the existing
+#   build). AppVersion is the Cargo package version from bridge\Cargo.toml (an
+#   Inno-required x.y.z field, not the release identity).
+# Output: installer\dist\CardboardPlusPlus-Setup-<cargo-version>.exe and
+#   installer\dist\iscc.log (release.yml publishes it as CardboardBridge-Setup.exe).
+# Dependencies: Inno Setup 6 (Program Files, LOCALAPPDATA or PATH); Rust
+#   unless -SkipBridge.
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes (overwrites the output).
 param([switch]$Release, [switch]$SkipBridge)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -19,7 +34,7 @@ New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 # Native stderr must not be fatal under Stop; the exit code below is the
 # real failure signal. Capture ISCC output to a file so failures can be
 # re-emitted as a job annotation (blob-hosted job logs are not readable
-# from every client) — file redirection cannot lose native output the way
+# from every client): file redirection cannot lose native output the way
 # pipeline capture can.
 $nativePref = $ErrorActionPreference
 $ErrorActionPreference = "Continue"

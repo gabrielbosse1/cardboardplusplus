@@ -2,7 +2,7 @@ apply plugin: 'com.android.application'
 
 // Version is the git commit count, so every build reports which commit it
 // came from (shown by the bridge on phone hello). Computed once at the top
-// level (project scope) — nested DSL closures resolve `exec` unreliably.
+// level (project scope): nested DSL closures resolve `exec` unreliably.
 // Falls back to 1 when git is unavailable (e.g. source export).
 def commitCount = 1
 try {
@@ -18,7 +18,7 @@ try {
 // versionCode = max(commit count, days since epoch). The raw count is fine
 // in full clones and CI (fetch-depth: 0) but collapses to 1 in shallow
 // clones / source exports, and Android then rejects the install with
-// INSTALL_FAILED_VERSION_DOWNGRADE over any previously installed build —
+// INSTALL_FAILED_VERSION_DOWNGRADE over any previously installed build:
 // one of the "application already installed" failure modes. The date floor
 // is monotonic across every build source (same-day builds share a code,
 // which reinstalling allows) while staying orders of magnitude below the

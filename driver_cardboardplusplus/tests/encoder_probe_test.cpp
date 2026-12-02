@@ -1,6 +1,6 @@
 // Encoder probing: deterministic recommendation ranking (pure, runs
-// everywhere) and — when built with CBPP_PROBE_RUNTIME and linked against
-// EncoderProbe.cpp + avcodec — the real probe loop itself (hardware tests
+// everywhere) and, when built with CBPP_PROBE_RUNTIME and linked against
+// EncoderProbe.cpp + avcodec, the real probe loop itself (hardware tests
 // degrade to honest unsupported reasons on GPU-less runners; software is
 // asserted always-available).
 // Build (pure):    g++ -std=c++17 -O2 -I include -o encoder_probe_test

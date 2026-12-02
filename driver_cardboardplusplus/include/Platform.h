@@ -288,10 +288,6 @@ inline PlatformMapping PlatformCreateMapping(const char* name, size_t size) {
                               (DWORD)(size >> 32), (DWORD)(size & 0xFFFFFFFFu),
                               PlatformWideName(name).c_str());
 }
-inline PlatformMapping PlatformOpenMapping(const char* name, size_t size) {
-    (void)size;
-    return OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, PlatformWideName(name).c_str());
-}
 inline uint8_t* PlatformMapView(PlatformMapping mapping, size_t size) {
     (void)size;
     return static_cast<uint8_t*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0));
@@ -311,19 +307,6 @@ inline PlatformMapping PlatformCreateMapping(const char* name, size_t size) {
     if (ftruncate(fd, (off_t)size) != 0) {
         ::close(fd);
         shm_unlink(name);
-        return kInvalidMapping;
-    }
-    return fd;
-}
-inline PlatformMapping PlatformOpenMapping(const char* name, size_t size) {
-    int fd = shm_open(name, O_RDWR, 0600);
-    if (fd < 0)
-        return kInvalidMapping;
-    struct stat st {};
-    // Mapping past the end of the region raises SIGBUS on first touch, so a short
-    // region from the other side is rejected here instead.
-    if (fstat(fd, &st) != 0 || (size_t)st.st_size < size) {
-        ::close(fd);
         return kInvalidMapping;
     }
     return fd;

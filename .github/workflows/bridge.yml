@@ -42,7 +42,7 @@ jobs:
     - name: Bridge failure annotations
       # Fatal lines live at the END of the log (warnings precede them and
       # their ` --> ` spans would exhaust the 10-annotation cap if matched
-      # first — that is exactly how the real failure went unseen). Prefer
+      # first: that is exactly how the real failure went unseen). Prefer
       # error/panic lines; fall back to spans only when no fatal line exists.
       if: failure()
       shell: pwsh

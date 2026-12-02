@@ -61,6 +61,12 @@ and each stage has its own comment where it runs: the edge-use silhouette and th
 detail-line threshold in build_part, the lean and the per-hand mirror in apply_lean,
 the union of both models' seams in unify_lines, the shared viewBox in view_box_for, and
 the rasteriser in write_png.
+
+Script contract: Inputs: STEAMVR_ROOT (SteamVR install dir; defaults to the
+standard Windows Steam path), --preview. Outputs: the icons above (overwritten)
+and, with --preview, scripts/_preview_knu.png. Dependencies: Python 3, numpy,
+Pillow, a local SteamVR install. OS: any with SteamVR. Working directory: any
+(paths resolve from this file). Idempotent: yes. Manual tool, not run by CI.
 """
 from __future__ import annotations
 

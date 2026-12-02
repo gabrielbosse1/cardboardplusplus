@@ -12,12 +12,12 @@ import {
     TelemetryCell,
 } from "widgets.slint";
 
-// Hand Tracking tab — stacked rows (no L-shape):
-//   * Top ~1/5: status strip — Camera → Hand Tracker endpoints, live
+// Hand Tracking tab, stacked rows (no L-shape):
+//   * Top ~1/5: status strip: Camera → Hand Tracker endpoints, live
 //     telemetry cells, and the no-hands note when it applies.
 //   * Middle ~3/5: camera preview, its frame sized to the camera stream's
 //     aspect (same letterbox treatment as the headset preview).
-//   * Bottom ~1/5: compact settings bar — enable/overlay toggles, the three
+//   * Bottom ~1/5: compact settings bar: enable/overlay toggles, the three
 //     confidence steppers, and Apply in one organized surface.
 export component HandPage inherits VerticalLayout {
     padding: 16px;
@@ -103,16 +103,18 @@ export component HandPage inherits VerticalLayout {
                     StateTag {
                         text: !BridgeState.hand-enabled ? I18n.status-off
                             : BridgeState.hands-detected > 0 ? I18n.tracker-active
+                            : !BridgeState.camera-connected ? I18n.tracker-waiting-camera
                             : I18n.status-idle;
                         tone: !BridgeState.hand-enabled ? "neutral"
                             : BridgeState.hands-detected > 0 ? "ok"
+                            : !BridgeState.camera-connected ? "neutral"
                             : "warn";
                     }
                 }
 
                 Rectangle { horizontal-stretch: 1; }
 
-                // Actionable status note — only when tracking is on but the
+                // Actionable status note: only when tracking is on but the
                 // camera sees nothing.
                 if BridgeState.hand-enabled && BridgeState.camera-connected && BridgeState.hands-detected == 0 : Text {
                     text: I18n.cam-no-hands-note;

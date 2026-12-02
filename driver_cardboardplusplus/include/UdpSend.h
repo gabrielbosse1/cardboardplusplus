@@ -37,7 +37,7 @@ static constexpr int kPaceSleepUs = 250;
 // restarts or the bridge exits, so classifying that as fatal abandoned the
 // frame mid-send for BOTH targets (they share one socket: the phone send runs
 // after the preview send), and the resulting allSent=false streak kept arming
-// forced IDRs into the same dead buffer — the long black/starved window seen
+// forced IDRs into the same dead buffer: the long black/starved window seen
 // on Windows when the preview "gags". Reset-class errors are drops now; the
 // phone send on the same socket still runs its own loop. Linux keeps its
 // baseline: an unconnected socket never reports conn-reset, so every error

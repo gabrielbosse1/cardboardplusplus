@@ -48,69 +48,6 @@ pub fn default_driver_dll() -> String {
         "libdriver_cardboardplusplus.so",
     ])
 }
-/// Debug APK produced by compile-app.ps1. Read by the General tab installer
-/// before pushing to the phone over ADB.
-pub fn default_apk() -> String {
-    exe_relative(&[
-        "cardboardplusplus-android",
-        "build",
-        "outputs",
-        "apk",
-        "debug",
-        "app-debug.apk",
-    ])
-}
-/// Locates adb.exe without a hardcoded user path: ANDROID_HOME /
-/// ANDROID_SDK_ROOT first, then the default LOCALAPPDATA SDK install.
-/// Empty string when no SDK is found (installer then prompts the user).
-pub fn default_adb() -> String {
-    #[cfg(windows)]
-    let adb_name = "adb.exe";
-    #[cfg(not(windows))]
-    let adb_name = "adb";
-    for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
-        if let Ok(v) = std::env::var(var) {
-            let p = PathBuf::from(v).join("platform-tools").join(adb_name);
-            if p.exists() {
-                return p.to_string_lossy().into_owned();
-            }
-        }
-    }
-    #[cfg(windows)]
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let p = PathBuf::from(local)
-            .join("Android")
-            .join("Sdk")
-            .join("platform-tools")
-            .join(adb_name);
-        if p.exists() {
-            return p.to_string_lossy().into_owned();
-        }
-    }
-    #[cfg(not(windows))]
-    if let Some(home) = std::env::var_os("HOME") {
-        for p in [
-            PathBuf::from(&home).join("Android/Sdk/platform-tools").join(adb_name),
-            PathBuf::from(&home).join(".android/sdk/platform-tools").join(adb_name),
-        ] {
-            if p.exists() {
-                return p.to_string_lossy().into_owned();
-            }
-        }
-    }
-    if which_adb() {
-        return adb_name.to_string();
-    }
-    String::new()
-}
-#[cfg(not(windows))]
-fn which_adb() -> bool {
-    std::env::var_os("PATH").map_or(false, |paths| {
-        std::env::split_paths(&paths).any(|p| p.join("adb").is_file())
-    })
-}
-#[cfg(windows)]
-fn which_adb() -> bool { false }
 /// SteamVR root on Windows, most-authoritative source first:
 /// `openvrpaths.vrpath` (SteamVR's own record, reached via the HKCU
 /// `SteamPath` config dir) → `libraryfolders.vdf` libraries → the
@@ -122,7 +59,7 @@ fn windows_steamvr_root() -> PathBuf {
         looks_like_steamvr, query_hkcu_steam_path, read_libraryfolders_paths,
         read_openvrpaths_runtime, steamvr_candidates_from_steam_roots,
     };
-    // HKCU SteamPath (via reg query — no winreg dependency).
+    // HKCU SteamPath (via reg query: no winreg dependency).
     let hkcu = query_hkcu_steam_path();
     let mut steam_roots: Vec<String> = Vec::new();
     if let Some(root) = &hkcu {
@@ -287,40 +224,6 @@ pub fn register_driver(dir: &str) -> bool {
             .unwrap_or(false)
     }
 }
-/// Finds MSBuild via vswhere for the driver build step. None when Visual
-/// Studio is missing (the installer then tells the user what to install).
-pub fn find_msbuild() -> Option<String> {
-    let pf = std::env::var("ProgramFiles(x86)").ok()?;
-    let vswhere = PathBuf::from(pf)
-        .join("Microsoft Visual Studio")
-        .join("Installer")
-        .join("vswhere.exe");
-    if !vswhere.exists() {
-        return None;
-    }
-    let out = std::process::Command::new(&vswhere)
-        .args([
-            "-latest",
-            "-requires",
-            "Microsoft.Component.MSBuild",
-            "-find",
-            r"MSBuild\**\Bin\amd64\MSBuild.exe",
-        ])
-        .output()
-        .ok()?;
-    let first = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if !first.is_empty() && PathBuf::from(&first).exists() {
-        Some(first)
-    } else {
-        None
-    }
-}
-
 /// Persisted application-wide UI preferences (theme and display language).
 /// Stored under `<user_data_dir>/ui_preferences.json` so selection survives
 /// restarts across both the setup wizard and the main hub window.

@@ -27,7 +27,7 @@ struct SlotHeader {
     uint32_t payload_len;
 };
 static_assert(sizeof(SlotHeader) == 16, "SlotHeader must be 16 bytes");
-// Layout constants: magic/version, region geometry, and command-region sizes shared with the bridge.
+// Layout constants: magic/version and region geometry shared with the bridge.
 constexpr uint8_t  MAGIC[4]    = { 'C', 'B', 'P', 'P' };
 constexpr uint32_t VERSION     = 1;
 constexpr uint32_t HEADER_SIZE = 128;
@@ -35,10 +35,7 @@ constexpr uint32_t MIN_SLOT_SIZE = 32;
 constexpr uint32_t SLOT_SIZE   = 256;
 constexpr uint32_t SLOT_COUNT  = 64;
 constexpr uint32_t DEFAULT_REGION_SIZE = HEADER_SIZE + SLOT_SIZE * SLOT_COUNT;
-constexpr uint32_t CMD_SLOT_SIZE  = 256;
-constexpr uint32_t CMD_SLOT_COUNT = 8;
-constexpr uint32_t CMD_REGION_SIZE = HEADER_SIZE + CMD_SLOT_SIZE * CMD_SLOT_COUNT;
-// Message ids carried in SlotHeader.msg_type; telemetry/settings are the paths in active use.
+// Message ids carried in SlotHeader.msg_type; only MT_TELEMETRY is published.
 enum MsgType : uint32_t {
     MT_EMPTY              = 0,
     MT_TEXTURE_SET_CREATED = 1,
@@ -47,9 +44,8 @@ enum MsgType : uint32_t {
     MT_POSE              = 4,
     MT_CONTROLLER_INPUT  = 5,
     MT_TELEMETRY         = 6,
-    MT_SETTINGS          = 7,
 };
-// Payload structs exchanged in slots; telemetry flows driver->bridge, settings flows bridge->driver.
+// Payload structs exchanged in slots (driver -> bridge).
 // Relaxed/acquire-release helpers for the write_seq cursor across the two processes.
 struct PayloadTextureSetCreated {
     uint32_t pid;
@@ -105,16 +101,6 @@ struct PayloadTelemetry {
     uint64_t pad;
 };
 static_assert(sizeof(PayloadTelemetry) == 64, "size");
-struct PayloadSettingsChange {
-    uint32_t width;
-    uint32_t height;
-    uint32_t fps;
-    uint32_t bitrate_kbps;
-    uint32_t encoder;
-    uint32_t stream_enabled;
-    uint64_t seq;
-};
-static_assert(sizeof(PayloadSettingsChange) == 32, "size");
 inline uint64_t LoadRelaxedU64(const volatile uint64_t& p) {
 #ifdef _MSC_VER
     return _ReadWriteBarrier(), p;

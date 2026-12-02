@@ -1,4 +1,4 @@
-// Encoder unit tests: H.264 helper matrix (Phase P, pure — no FFmpeg/Vulkan)
+// Encoder unit tests: H.264 helper matrix (Phase P, pure: no FFmpeg/Vulkan)
 // plus, under CBPP_ENCODER_E2E_TEST, the real VideoEncoder internals running
 // headless like the vulkan_pipeline_smoke phase C (lavapipe compose + libx264).
 //
@@ -41,7 +41,7 @@ struct NalBuilder {
 // Phase P1: FindIdrInsertionPoint matrix --------------------------------------
 // The historical quirk: some encoder builds emit the IDR slice header directly
 // after the PPS NAL with no start code between them. OnEncodedPacket inserts a
-// "00 00 00 01 65" marker there — but ONLY there. Any start code after the PPS
+// "00 00 00 01 65" marker there: but ONLY there. Any start code after the PPS
 // means the access unit is already structured (SEI/AUD/filler/IDR all present)
 // and inserting would split it; a type-5 byte with nal_ref_idc==0 is not an
 // IDR slice header.
@@ -49,7 +49,7 @@ static void TestFindIdrInsertionPoint() {
     printf("--- A1: FindIdrInsertionPoint matrix ---\n");
 
     // 4-byte SC + PPS(0x68, ref 0) + IDR slice header (0x65 = ref 3, type 5)
-    // directly after PPS payload — the quirk shape. Must insert before 0x65.
+    // directly after PPS payload: the quirk shape. Must insert before 0x65.
     {
         NalBuilder b;
         b.sc4(); b.nal(8, 0, {0x2A, 0x99, 0x49});          // PPS
@@ -61,7 +61,7 @@ static void TestFindIdrInsertionPoint() {
     }
     // 3-byte SC PPS: the outer scan matches only 4-byte start codes, so a
     // 3-byte-SC PPS is not found and nothing is inserted (the phone still
-    // detects the keyframe by scanning payload NAL types — pinned as current
+    // detects the keyframe by scanning payload NAL types: pinned as current
     // behavior, not an endorsement).
     {
         NalBuilder b;
@@ -199,7 +199,7 @@ static void TestBuildLengthPrefixedPacket() {
 
 // Phase P3: SanitizeEncoderDims / ValidateEncoderSettings matrix --------------
 // The rules live in EncoderSettings.h (single source of truth with the
-// driver). Dimensions are floored to multiples of 16 — in particular the
+// driver). Dimensions are floored to multiples of 16: in particular the
 // 1920x1080 default becomes 1920x1072, and a request of 1081 floors to 1072
 // (NOT 1080: 1080 is not 16-aligned). The tests pin what actually ships.
 static void TestEncoderSettingsMatrix() {
@@ -276,7 +276,7 @@ static void TestComposeRecoveryPolicy() {
 //
 // Outside SteamVR the OpenVR inline accessors dereference a null driver
 // context; a stub context is installed instead. It serves a FAKE IVRDriverLog
-// so every ENCODER_LOG line lands in a capture sink — the fallback-order and
+// so every ENCODER_LOG line lands in a capture sink: the fallback-order and
 // lifecycle tests assert against the real log lines the driver would emit.
 #ifdef CBPP_ENCODER_E2E_TEST
 
@@ -582,7 +582,7 @@ static void RunEncoderE2EPhase() {
             auto key = sink1.keySnapshot();
             std::lock_guard<std::mutex> l(sink1.m);
             auto& data = sink1.data;
-            // pts: exactly 0..36 in order — heartbeats continue monotonically
+            // pts: exactly 0..36 in order: heartbeats continue monotonically
             // past the last present frame and never collide or regress.
             bool ptsOk = pts.size() == 37;
             for (size_t i = 0; ptsOk && i < pts.size(); i++) ptsOk = pts[i] == (int64_t)i;
@@ -610,7 +610,7 @@ static void RunEncoderE2EPhase() {
                   "A3 KEYFRAME_REQ during idle: forced IDR on the heartbeat");
             Check(!key[36] && !HasNalType(data[36], 5),
                   "A3 RequestKeyframe arms EXACTLY one frame (consumed, second is non-IDR)");
-            // A9: shutdown drain — every pts 0..36 delivered exactly once.
+            // A9: shutdown drain: every pts 0..36 delivered exactly once.
             std::set<int64_t> uniq(pts.begin(), pts.end());
             Check(uniq.size() == pts.size(), "A9 no duplicate pts within the session (no lost/re-sent frames)");
         }
@@ -656,7 +656,7 @@ static void RunEncoderE2EPhase() {
             Check(cpuEnc.ReencodeLastFrame(1), "A5 heartbeat after a CPU-fallback frame succeeds");
             ok = EncodeOneFrame(cpuEnc, gl, gr, 2);
             Check(ok, "A6 CPU-fallback frame 2 encoded");
-            // Interleave GPU and CPU encoders — ConvertFrame must pick the
+            // Interleave GPU and CPU encoders: ConvertFrame must pick the
             // right source for whichever encoder runs.
             PacketSink sinkG, sinkC;
             VideoEncoder gpuEnc;

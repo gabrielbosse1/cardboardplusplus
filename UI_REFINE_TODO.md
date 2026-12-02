@@ -1,5 +1,9 @@
 # Cardboard++ — UI Refinement & Interaction Quality Pass (TODO)
 
+> **Historical record.** This file documents a past work phase and is kept for
+> history only; it does not describe the current code. Current behavior:
+> `ARCHITECTURE.md`, `PROTOCOL.md`, `DESIGN.md`, `docs/LINUX_PORT.md`.
+
 Focused refinement of the existing Slint UI — not a redesign. Foundation is good;
 this pass fixes responsiveness, state clarity, interaction gaps, and consistency.
 

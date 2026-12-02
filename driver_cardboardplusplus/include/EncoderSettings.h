@@ -6,7 +6,7 @@
 //
 // H.264 (libx264 and every hardware encoder on the wire) encodes 16x16
 // macroblocks: dimensions are rounded DOWN to multiples of 16. Note this means
-// the classic 1920x1080 default becomes 1920x1072 (67 macroblock rows) — the
+// the classic 1920x1080 default becomes 1920x1072 (67 macroblock rows): the
 // CARDBOARD_CAP echo reports what actually runs.
 namespace cbpp {
 

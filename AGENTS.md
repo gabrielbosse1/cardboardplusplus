@@ -1,8 +1,9 @@
 **Persona:** Careful Listener - senior dev pair-programmer who asks before assuming
 
-> **START HERE before any task: read `GOAL.md` first if present, else `docs/PROJECT_VISION.md`.** The vision doc defines the
-> whole product (Bridge desktop app + SteamVR driver + Android client), who owns
-> what, and the non-negotiables (video stays on UDP; the Bridge is the product;
+> **START HERE before any task: read `ARCHITECTURE.md` (what is implemented
+> today: components, ports, settings flow, status of each feature), then
+> `docs/PROJECT_VISION.md`.** The vision doc defines the whole product (Bridge
+> desktop app + SteamVR driver + Android client) and the non-negotiables (video stays on UDP; the Bridge is the product;
 > stream + hand tracking ship together; two locked contracts: `CardboardWire.h`
 > for the UDP wire, `protocol.rs` mirrored by `BridgeProtocol.h` for the SHM layout).
 
@@ -51,10 +52,11 @@ exist, work from the user's request directly; do not create one unasked.
 ```
 cardboardplusplus/
 ├── bridge/                              # Rust workspace (Cargo.toml here)
-│   ├── crates/cardboard-bridge/         # Main bridge binary (app, core, net/*, server)
-│   ├── crates/bridge-ui/                # Slint desktop UI
+│   ├── crates/cardboard-bridge/         # Bridge desktop app, binary `cardboard-bridge-svc`
+│   │                                    #   (app, core, net/*, server/*, Slint UI in ui/*.slint)
 │   ├── crates/bridge-shm/               # Shared-memory protocol (protocol.rs = source of truth)
-│   ├── crates/bridge-core/              # Shared core lib
+│   ├── crates/bridge-core/              # Shared lib: paths, SHM service, Steam discovery,
+│   │                                    #   driver install, BRIDGE_BUILD_COUNT (build.rs)
 │   └── Cargo.toml                       # Workspace manifest (`cargo test` runs from here)
 ├── driver_cardboardplusplus/        # C++ — SteamVR driver DLL
 │   ├── src/                         # Discovery, HmdDriver, HandDriver, etc.
@@ -64,13 +66,21 @@ cardboardplusplus/
 ├── cardboardplusplus-android/       # Java/C++ — Android phone app
 │   ├── src/main/java/.../           # Camera, discovery, streaming, settings
 │   └── src/test/java/...            # Phone tests (mock bridge, mock driver)
-├── scripts/                         # Build + install scripts
-│   ├── compile-bridge.ps1
-│   ├── compile-driver.ps1
-│   ├── compile-app.ps1
-│   ├── compile-all.ps1
-│   ├── install-driver.ps1
-│   └── install-app.ps1
+├── scripts/                         # Build, install, release and tooling scripts.
+│   │                                #   Every script's header states purpose, inputs,
+│   │                                #   outputs, side effects, OS and idempotency.
+│   ├── compile-{all,bridge,driver,app,installer,msi}.ps1   # Windows builds
+│   ├── install-{driver,app,bridge}.ps1, e2e.ps1            # Windows install / e2e
+│   ├── stage-bridge-files.ps1, build-spirv.ps1, ffmpeg-deps.ps1,
+│   │   fetch-ffmpeg-deps.ps1, check-driver-{wiring,log}.ps1
+│   ├── install-linux.sh (+ install-{driver,bridge,mediapipe,steamvr}-linux.sh),
+│   │   uninstall-linux.sh, compile-driver-linux.sh, package-linux-installer.sh,
+│   │   lib/linux-common.sh                                 # Linux (per-user installs)
+│   ├── release-id.sh                # authoritative commit number / r<N> d<N> identity
+│   ├── bake-driver-version.{sh,ps1} # writes driver include/DriverVersion.h
+│   ├── setup-signing-keys.sh        # Android signing secrets for GitHub Actions
+│   ├── play-vrchat-vr.sh, steamvr-vrchat-launch.sh         # Linux VRChat helpers
+│   └── *.py                         # icon/grip-limit generators, local Slint UI harness
 └── GOAL.md (optional — only present during maintainer goal-driven work; do not create one unasked)
 ```
 
@@ -93,13 +103,20 @@ Each component is tested against **mocked collaborators**:
 | 42072 | UDP JPEG | Phone → Bridge (camera) |
 | 42073 | TCP binary | Bridge → Python MediaPipe |
 | 42074 | UDP binary | Bridge → Driver (sensor forward) |
-| 8567 | HTTP REST | External → Bridge |
+| 42075 | TCP `[u32 len][JSON]` | Bridge ↔ Driver (settings protocol v2, driver `ControlServer`) |
+| 8567 | HTTP REST | External → Bridge (binds 127.0.0.1) |
+
+42075 is unauthenticated and the driver binds it on all interfaces
+(`ControlServer.cpp`); see `SECURITY.md`. There is no audio port: the
+project does not stream audio in either direction.
 
 ### Key Commands
 - `cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1` — bridge unit + integration tests (single-threaded: the e2e fixtures bind fixed machine-wide ports)
-- `scripts/compile-all.ps1` — build everything
-- `scripts/install-driver.ps1` — install driver to SteamVR
+- `scripts/compile-all.ps1` — build everything (Windows)
+- `scripts/install-driver.ps1` — install driver to SteamVR (Windows)
 - `scripts/install-app.ps1` — install APK to phone
+- `scripts/install-linux.sh` — Linux per-user install of driver + bridge (+ MediaPipe); see `docs/LINUX_SETUP_GUIDE.md`
+- `scripts/release-id.sh` — print the commit number and `r<N>`/`d<N>` identity of a revision
 
 ---
 
@@ -169,9 +186,9 @@ lives in exactly one folder that describes its single concern:
 
 ```
 src/main/java/com/google/cardboard/
-├── core/           # AppConstants (ports, intervals, defaults)
+├── core/           # AppConstants (ports, intervals, defaults), DebugLog
 ├── camera/         # CameraController, CameraUtils (Camera2 lifecycle)
-├── codec/          # VideoCodec, CodecSelector (codec abstraction)
+├── codec/          # reserved (package-info only)
 ├── discovery/      # DiscoveryManager (UDP broadcast)
 ├── network/        # NetworkUtils (address helpers)
 ├── permissions/    # PermissionManager (Android permissions)
@@ -179,10 +196,10 @@ src/main/java/com/google/cardboard/
 ├── settings/       # AppSettings, SettingsMenuController (user prefs)
 ├── streaming/      # CameraStreamer (camera → UDP JPEG)
 ├── telemetry/      # TelemetrySender (gyro/quat/hello → UDP 42071)
-├── tracking/       # reserved for on-phone inference (currently empty)
+├── tracking/       # reserved for on-phone inference (package-info only)
 ├── ui/             # ImmersiveMode (system UI)
 ├── video/          # VideoManager, VideoDecoder, VideoWatchdog, H264NalParser,
-│                   # DecoderCapabilityReporter
+│                   # DecoderCapabilityReporter, NetStatsReporter
 ├── VrActivity.java     # Entry point (NOT in a subfolder)
 └── NativeBridge.java   # JNI interface (NOT in a subfolder)
 ```
@@ -190,7 +207,7 @@ src/main/java/com/google/cardboard/
 **Rules:**
 - Never put two unrelated responsibilities in the same folder
 - `VrActivity.java` and `NativeBridge.java` stay in the root package
-- Each folder has 1-3 files max. If a folder grows, split it
+- Keep folders small (most hold 1-3 files; `video/` is the exception). If a folder grows, split it
 - Package name: `com.google.cardboard.{folder}`
 
 ### Example: adding a new feature
@@ -316,7 +333,7 @@ After any code change, run the relevant test command:
 |-----------|-------------|---------------|
 | Bridge (Rust) | `cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1` | `scripts/compile-bridge.ps1` |
 | Driver (C++) | Standalone `g++ -std=c++17 -O2 -I driver_cardboardplusplus/include` per test (exact lines: `.github/workflows/linux-driver.yml` `run_test` block); no tests/CMakeLists | `scripts/compile-driver.ps1` |
-| Android | `gradlew.bat testDebugUnitTest` (in `cardboardplusplus-android/`) | `scripts/compile-app.ps1` |
+| Android | `gradlew.bat testDebugUnitTest` (`./gradlew` on Linux), run from the repo root | `scripts/compile-app.ps1` |
 | Scripts | `shellcheck -x -P scripts scripts/*.sh` + `bash -n scripts/*.sh` | — |
 | Everything | `scripts/compile-all.ps1` | Builds all three |
 
@@ -360,7 +377,14 @@ ASan/UBSan; the release workflow ships bridge/driver/APK/Linux installers.
 
 ---
 
-## Comment Policy (DO NOT WRITE FIX-CHATTER)
+## Maintenance Policies
+
+These apply to every change, by humans and agents alike. Runtime behavior
+belongs to whoever owns the change; a documentation or comment pass never
+alters runtime logic. Problems found during such a pass are reported (file,
+location, evidence) instead of being redesigned in place.
+
+### Comment policy (DO NOT WRITE FIX-CHATTER)
 
 Comments explain what the code does **right now**, for the next reader.
 They never narrate the request, the fix, or the history.
@@ -368,17 +392,106 @@ They never narrate the request, the fix, or the history.
 **Write:**
 - What the function does in this moment, what each parameter means, and
   where the function is used / who calls it (1–2 lines per function)
+- Invariants, units, ownership and thread/lifetime rules the code relies on
 - Group notes for constant blocks (ports, tags, tiers) — not one line per constant
 - One pattern note per test module (the descriptive test names are the spec)
+- Language conventions: `///`/`//!` rustdoc in Rust, `//` in C++ and Slint,
+  Javadoc for public Java API, docstrings in Python, `#` headers in shell and
+  PowerShell scripts
 
 **Never write:**
 - `fix`, `fixed`, `bug`, `previously`, `workaround`, `requested`, `reverted`,
   ticket/issue refs, or "user asked" phrasing
 - History of any kind ("used to", "now", "added for X", "restored")
+- Task-tracker markers (`T11`, `§3`, audit IDs) in code, comments or test labels
+- Commented-out code or leftover debug notes; delete them (git keeps history)
 - A comment per test function (names already read as sentences)
+- Em dashes in new comments; use a colon, comma or parentheses. User-facing
+  strings follow the UI copy, not this rule.
+
+A workaround for an external constraint (driver quirk, OS limitation) is
+documented as the constraint it handles, not as a fix story:
+"SteamVR ignores X until Y, so Z is sent after Y."
 
 Good: `/// Clears the connected pill when no ack arrived within DRIVER_ACK_TIMEOUT. Logs the transition once.`
 Bad: `// Fixed: driver stayed connected after disconnect (user asked to clear flag)`
+
+**Script headers.** Every script starts with a header comment (after the
+shebang) stating: purpose, dependencies, inputs (args, env vars), outputs,
+side effects, supported OS, working directory and whether it is idempotent.
+If a script parses its own header for `--help`, keep the line range in sync.
+
+### Documentation policy
+
+- One authoritative document per subject; others link to it instead of
+  restating it:
+
+  | Subject | Authoritative doc |
+  |---------|-------------------|
+  | Components, data paths, ports | `ARCHITECTURE.md` |
+  | Wire / SHM / settings protocols | `PROTOCOL.md` |
+  | Bridge UI behavior | `DESIGN.md` |
+  | Linux port status / install | `docs/LINUX_PORT.md` / `docs/LINUX_SETUP_GUIDE.md` |
+  | Logs and debugging | `docs/LLM_DEBUG_GUIDE.md` |
+  | Threat model, exposed ports | `SECURITY.md` |
+  | Contributing, build gate | `CONTRIBUTING.md` + this file |
+
+- `README.md` is pending a complete rewrite; do not add technical content to
+  it. `GOAL.md`, `TODO.md`, `FINAL_REPORT.md`, `UI_*_TODO.md`,
+  `SETTINGS_AUDIT.md` and `audit-reports/` are historical records, not
+  descriptions of the current code.
+- Every claim is checked against the code. Mark status explicitly:
+  implemented, partial, experimental, untested, not implemented, planned.
+  Never describe a planned feature as present.
+- Hard facts: there is no audio streaming (PC to phone or otherwise); video
+  goes driver → phone directly and the bridge only decodes a localhost
+  preview copy; Controls bindings are stored locally in
+  `gesture_bindings.json` and are not sent to the driver.
+- Diagrams state direction, transport and port, and match the code.
+
+### Code-quality policy
+
+- Smallest diff that solves the problem; no drive-by refactors.
+- Do not delete a file until a repo-wide search shows it is unused
+  (code, scripts, workflows, installers, docs). Do not rename a script
+  without updating every reference.
+- Status shown to users must distinguish installed / not installed /
+  starting / running / connected / disconnected / failed / unknown.
+  "Detected" (a process or file exists) is never presented as "ready".
+- Never hardcode Steam/SteamVR paths, user profile paths or machine names.
+- Vendored code (`driver_cardboardplusplus/lib/ffmpeg`, `include/vulkan`,
+  `include/dxil-spirv`, `include/vk_video`, `openvr*`, `third_party/`,
+  `sdk/`, generated `proto/*.pb.*`) is not edited.
+
+### Version naming
+
+- **Commit number** = `git rev-list --count <commit>` over the full history.
+  `scripts/release-id.sh` is the single definition; it exits with an error
+  (never a date) on a shallow clone, a source export without `.git`, or an
+  unknown revision. CI checkouts use `fetch-depth: 0`.
+- **Human identity:** `r<N>` for a release, `d<N>` for a debug/pre-release
+  build. GitHub release title: `r<N> (<short_sha>)` (or `d<N> (…)`); the
+  full SHA and the commit number go in the release notes.
+- **Forbidden:** `v0.1.0`-style identities, `release-…`, `debug-build-…`,
+  date-derived numbers.
+- **Machine fields stay as their tools require**, without `r`/`d` labels:
+  Cargo `version` (0.1.0; also reported as `app_version` by `/health`),
+  Inno `AppVersion`, MSI `ProductVersion`, deb/rpm `Version`, CMake
+  `VERSION`, Android `versionName` (bare commit count) and `versionCode`.
+  Binaries embed the bare number: driver `DRIVER_BUILD_VERSION`
+  (`bake-driver-version.{sh,ps1}`) and bridge `BRIDGE_BUILD_COUNT`
+  (`bridge-core/build.rs`); both are `"dev"` when the number cannot be
+  determined. Release asset file names (`…-r<N>.dll` etc.) are part of the
+  driver download contract in `bridge-core/src/driver_install.rs`.
+
+### Final review
+
+Before reporting work as done:
+- Re-read every changed comment and doc line against the code it describes.
+- Run the checks available for each touched language (table below) and say
+  which ones could not run and why.
+- Report what was not inspected or verified; never claim otherwise.
+- List the changed files and any handoffs (file, location, evidence).
 
 ---
 
@@ -398,8 +511,9 @@ Bad: `// Fixed: driver stayed connected after disconnect (user asked to clear fl
   alongside the ACK; the phone ignores anything that is not `"ACK"`)
 - Bridge → Driver: `"BRIDGE_HELLO v1"` (every 500ms)
 - Driver → Bridge: `"BRIDGE_ACK v1"` + `"BRIDGE_STATS fps=<n> bitrate=<kbps> frames=<n> drops=<n>"`
-- Bridge → Driver: `"BRIDGE_CFG <fps> <bitrate_kbps> <encoder>"`
-- Bridge → Driver: `"BRIDGE_PREVIEW 1"` or `"BRIDGE_PREVIEW 0"`
+- Bridge → Driver: `"CARDBOARD_CAP <W> <H>"` then `"BRIDGE_CFG <fps> <bitrate_kbps> <encoder>"` (Stream settings)
+- `"BRIDGE_PREVIEW 1"` / `"BRIDGE_PREVIEW 0"`: accepted by the driver
+  (`Discovery.cpp`); the current bridge does not send it
 
 ### Port 42071 — Telemetry (UDP, Phone → Bridge)
 Binary packets:
@@ -408,7 +522,7 @@ Binary packets:
 | `0x10` | Gyro | 45B | u64 timestamp LE + 9×f32 LE (ang_vel[3] + accel[3] + mag[3]); mag used for bridge diagnostics only (driver tracks via 0x12) |
 | `0x11` | Hand | 15B | u64 timestamp LE + u8 hands + u8 landmarks + f32 confidence LE |
 | `0x12` | Rotation | 25B | u64 timestamp LE + 4×f32 LE quat [w,x,y,z]; the real head-tracking path (phone fuses game rotation vector; bridge forwards Bridge→driver on UDP 42074 as `0x12`) |
-| `0x13` | NetStats | 21B | u64 timestamp LE + u32 frames_decoded LE + u32 stalls LE + f32 decoded_fps LE (sent ~every 2s, drives adaptive bitrate) |
+| `0x13` | NetStats | 21B | u64 timestamp LE + u32 frames_decoded LE + u32 stalls LE + f32 decoded_fps LE (sent ~every 2s; feeds the status readout and the manual link test's bitrate recommendation; there is no automatic adaptive bitrate) |
 | `0x20` | Ping | 1B | bare tag byte |
 | text | Hello | variable | `"CARDBOARD_PHONE_HELLO vN"` |
 
@@ -423,12 +537,17 @@ Binary packets:
 - Live tuning (no restart): bridge sends `[u32 0xFFFFFFFF][u8 kind=0x01][3×f32 LE detection/presence/tracking]`, server recreates the landmarker and acks `0x00`. Sidecar takes no CLI args; port and defaults are static.
 
 ### Port 8567 — REST API (TCP/HTTP, External → Bridge)
-- `GET /health` → `{"ok":true,"app_version":"..."}`
+Binds `127.0.0.1:8567` (override with `CARDBOARD_BRIDGE_PORT`). Routes in
+`bridge/crates/cardboard-bridge/src/server/handlers.rs`:
+- `/` or `/index` (any method) → plain-text endpoint index
+- `GET /health` → `{"ok":true,"app_version":"..."}` (Cargo package version)
 - `GET /status` → StatusSnapshot JSON
 - `GET /logs?n=50` → `{"logs":[...]}`
-- `GET /preview` → preview state JSON
-- `POST /preview` → toggle preview / open ffplay
-- `POST /settings` → apply settings, echo back
+- `GET /preview` → preview state JSON (read-only)
+- `POST /settings` → apply Stream settings, echo back
+- `GET /settings/state`, `POST /settings/set`, `POST /settings/reset`,
+  `POST /settings/preset`, `GET|POST /settings/profile` → settings protocol v2
+  (the driver owns the settings store; the bridge reaches it over TCP 42075)
 - `GET /debug` → `{"debug":true/false}`, `POST /debug {"enabled":true}` → toggle debug at runtime (see `docs/LLM_DEBUG_GUIDE.md`)
 
 ---
@@ -456,7 +575,8 @@ wire constant, update ALL of:
 ## Common Pitfalls
 
 1. **Don't add new shared-memory channels** — SHM (`bridge-shm` /
-   `BridgeProtocol.h`) carries only driver→Bridge status/telemetry and settings.
+   `BridgeProtocol.h`) carries only driver→Bridge status/telemetry
+   (settings travel over TCP 42075).
    New data paths go over UDP/TCP (see Transport Choices above). Shared memory
    is platform-specific and adds synchronization complexity; the UDP approach
    works across Windows/Android.
@@ -500,10 +620,10 @@ wire constant, update ALL of:
    reinstalls fail with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` ("application
    already installed"). The debug keystore lives on GitHub as the encrypted
    secret `CBPP_DEBUG_KEYSTORE_B64` (base64 of the keystore file);
-   `scripts/setup-release-signing.sh --debug` encodes it and prints the
-   `gh secret set` command. The workflows decode it onto the runner and
-   pass `CBPP_DEBUG_KEYSTORE` to `build.gradle`; the committed file (now
-   ignored) is only a local fallback. Never commit a keystore.
+   `scripts/setup-signing-keys.sh` generates or encodes it and sets the
+   secrets. The workflows decode it onto the runner and pass
+   `CBPP_DEBUG_KEYSTORE` to `build.gradle`; a local keystore file is
+   gitignored and only a local fallback. Never commit a keystore.
 
 12. **Never spawn the real MediaPipe sidecar during tests; always reap it** —
    `spawn_mediapipe_server` refuses to spawn when `CARDBOARD_TEST_MODE=1` (set by the e2e
@@ -536,12 +656,12 @@ wire constant, update ALL of:
    already-running Steam).
 
 15. **Release builds must never fall back to the debug keystore** — the
-   committed `debug.keystore` is public debug identity only. The release
+   debug keystore is a debug identity only. The release
    key lives **on GitHub as encrypted Actions secrets**, never in the repo
    or chat: `CBPP_RELEASE_KEYSTORE_B64` (base64 of the keystore file) plus
    `CBPP_RELEASE_STORE_PASSWORD` / `CBPP_RELEASE_KEY_ALIAS` /
-   `CBPP_RELEASE_KEY_PASSWORD`. `scripts/setup-release-signing.sh`
-   generates the keystore and prints the `gh secret set` commands;
+   `CBPP_RELEASE_KEY_PASSWORD`. `scripts/setup-signing-keys.sh`
+   generates the keystore and sets the secrets;
    `.github/workflows/release.yml` decodes the base64 onto the runner and
    passes the path via `CBPP_RELEASE_KEYSTORE`. `release` requires that
    path and fails the build otherwise. `versionCode` is
@@ -590,6 +710,8 @@ gate in order and stop at the first failure — fix it before moving on.
    - Driver → `scripts\compile-driver.ps1`
    - Phone app → `scripts\compile-app.ps1`
    - Unsure / touched shared contract → `scripts\compile-all.ps1`
+   - Linux: `scripts/compile-driver-linux.sh`, `cargo build --release`
+     in `bridge/`, then `scripts/install-linux.sh` (see `docs/LINUX_SETUP_GUIDE.md`)
 3. **Install** — put the fresh build where it actually runs:
    - Driver → `scripts\install-driver.ps1` (DLL into SteamVR)
    - Phone app → `scripts\install-app.ps1` (APK onto phone via ADB —
@@ -603,9 +725,9 @@ gate in order and stop at the first failure — fix it before moving on.
 | Component | How to verify | What to check |
 |-----------|--------------|---------------|
 | **Bridge** | `cargo test --manifest-path bridge/Cargo.toml` | All tests pass |
-| **Bridge UI** | Run the bridge exe, open the window | Diagnostics tab shows live sensor values, status pills update |
-| **Driver** | Restart SteamVR, launch a VR app | HMD tracks head movement, no sine-wave bob |
-| **Phone app** | Launch the freshly installed app | App starts, sends telemetry, green line is gone |
+| **Bridge UI** | Run the bridge exe, open the window | General tab shows live phone IMU values, status pills update |
+| **Driver** | Restart SteamVR, launch a VR app | HMD pose follows phone rotation |
+| **Phone app** | Launch the freshly installed app | App starts, sends telemetry, no green band at the bottom of the video |
 | **Phone → Bridge** | Check bridge log for "phone connected", check gyro-fps > 0 | Telemetry packets arriving |
 | **Phone → Driver** | Move the phone, check SteamVR display | Head rotation matches phone movement |
 | **Video stream** | Launch VR app, check phone display | SBS video renders, no green line on bottom |

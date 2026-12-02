@@ -52,7 +52,7 @@ impl SettingsConnStatus {
 
 /// One schema-driven settings row: the driver's capability metadata plus the
 /// authoritative requested/effective/pending triple. The bridge keeps no
-/// settings defaults of its own — before the first state load the row list
+/// settings defaults of its own: before the first state load the row list
 /// is empty, never prefilled.
 #[derive(Debug, Clone)]
 pub struct SettingsRow {
@@ -284,7 +284,7 @@ impl AppState {
     }
     /// Folds one phone hand hint in: packet tally only. The phone runs no
     /// inference, so this count is a hint and never drives hand_fps or
-    /// hands_detected — those come from the bridge detect loop via
+    /// hands_detected: those come from the bridge detect loop via
     /// note_hand_tracked. Called from phone.rs for trusted senders only.
     pub fn note_hand(&mut self, _hands: u8) {
         self.packets_total += 1;
@@ -306,7 +306,7 @@ impl AppState {
     /// Adaptive-bitrate ladder (Mbps) the link test walks one step at a time.
     pub const BITRATE_TIERS_MBPS: [i32; 4] = [4, 8, 12, 20];
     /// Records phone decode health for the verdict in link_test_verdict.
-    /// Never pushes bitrate by itself — only the explicit link test does.
+    /// Never pushes bitrate by itself: only the explicit link test does.
     pub fn note_net_stats(&mut self, stats: &crate::net::telemetry::NetStats) {
         self.net_frames_decoded = stats.frames_decoded;
         self.net_stalls = stats.stalls;

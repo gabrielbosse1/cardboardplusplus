@@ -213,7 +213,7 @@ bool HmdDriver::ApplyEncoderSettings(int w, int h, int fps, int bitrateBps, bool
                        m_encoderPreset != oldPreset || m_encoderRateControl != oldRateControl || m_encoderGop != oldGop);
     if (!meaningful) {
         // The requested values are already the running values. "Nothing to do"
-        // is success, not a failed apply — otherwise the store keeps the change
+        // is success, not a failed apply: otherwise the store keeps the change
         // pending forever.
         return true;
     }

@@ -58,7 +58,7 @@ bool HmdDriver::InitializeSettings()
 }
 
 // Applies one settings change to live behavior. Called from the settings
-// store (protocol v2, legacy UDP/SHM paths) on the caller's thread; encoder
+// store (protocol v2, legacy UDP BRIDGE_CFG/CARDBOARD_CAP) on the caller's thread; encoder
 // work goes through ApplyEncoderSettings, which serializes on m_encoderMutex.
 bool HmdDriver::SettingsApplyHook(const std::string& id, const cbpp::Json& value, std::string& err)
 {
@@ -98,7 +98,7 @@ bool HmdDriver::SettingsApplyHook(const std::string& id, const cbpp::Json& value
             return false;
         }
         // The rebuild reads every stream/encoder value from the store, so the
-        // whole group is effective now — not just the id in this request.
+        // whole group is effective now: not just the id in this request.
         MarkStreamSettingsEffective();
         return true;
     }
@@ -146,8 +146,8 @@ bool HmdDriver::ApplyEncoderFromSettings(const char* reason)
     } else {
         useGpu = true;
         // A name outside the platform candidate list (another platform's
-        // encoder, a stale persisted value) resolves to a working candidate —
-        // probe evidence prunes the walk — instead of hard-locking the
+        // encoder, a stale persisted value) resolves to a working candidate
+        // (probe evidence prunes the walk) instead of hard-locking the
         // explicit path onto a codec this machine can never open.
         resolved = cbpp::ResolveExplicitEncoderChoice(encoder,
 #ifdef _WIN32
@@ -419,7 +419,7 @@ void HmdDriver::Deactivate()
         if (c.pRight) { c.pRight->Release(); c.pRight = nullptr; }
         // hLeft/hRight are non-owning KMT handles from GetSharedHandle:
         // they die with the texture Release above and must NOT be passed to
-        // CloseHandle (see DirectMode.cpp makeCopy comment) — doing so can
+        // CloseHandle (see DirectMode.cpp makeCopy comment): doing so can
         // close an unrelated handle value the kernel has since recycled.
         c.hLeft = nullptr;
         c.hRight = nullptr;
@@ -548,7 +548,7 @@ DriverPose_t HmdDriver::GetPose()
     pose.qRotation = quat;
     return pose;
 }
-// Called by DeviceProvider each frame; publishes the pose, drains bridge settings, and emits the 1 Hz status publish.
+// Called by DeviceProvider each frame; publishes the pose and emits the 1 Hz status publish.
 void HmdDriver::RunFrame()
 {
     DriverPose_t pose = GetPose();
@@ -562,10 +562,6 @@ void HmdDriver::RunFrame()
         }
     }
     if (m_bridgeInitialized.load(std::memory_order_relaxed)) {
-        cbpp::PayloadSettingsChange s;
-        if (m_bridgeServer.PollSettings(s)) {
-            ApplyStreamSettings(s);
-        }
         RunBridgeHeartbeat();
     }
     BroadcastStreamStats();
@@ -664,42 +660,6 @@ void HmdDriver::RunBridgeHeartbeat()
         }
     }
 }
-// Applies a legacy bridge settings slot (SHM command ring, bridge-ui client).
-// Values are written through the driver-owned store (validated + persisted),
-// then ONE encoder rebuild applies the whole group.
-void HmdDriver::ApplyStreamSettings(const cbpp::PayloadSettingsChange& settings)
-{
-    if (!m_settings) return;
-    DriverLog("Bridge settings (seq=%llu): %ux%u @%u fps, %u kbps, encoder=%u, stream=%s",
-              (unsigned long long)settings.seq, settings.width, settings.height, settings.fps,
-              settings.bitrate_kbps, settings.encoder,
-              settings.stream_enabled ? "ON" : "OFF");
-    m_settings->RequestChange("stream.enabled",
-                              cbpp::Json::OfBool(settings.stream_enabled != 0));
-    auto deferred = [&](const char* id, double v) {
-        return m_settings->RequestChangeDeferred(id, cbpp::Json::OfInt((int64_t)v)).result ==
-               cbpp::SetValueResult::Ok;
-    };
-    bool allOk = true;
-    if (settings.width > 0) allOk &= deferred("stream.width", settings.width);
-    if (settings.height > 0) allOk &= deferred("stream.height", settings.height);
-    if (settings.fps > 0) allOk &= deferred("stream.fps", settings.fps);
-    if (settings.bitrate_kbps > 0) allOk &= deferred("stream.bitrate_kbps", settings.bitrate_kbps);
-    // Legacy clients speak gpu/cpu, the store speaks auto/libx264.
-    allOk &= m_settings->RequestChangeDeferred(
-                 "encoder.name", cbpp::Json::OfStr(settings.encoder != 0 ? "auto" : "libx264"))
-                 .result == cbpp::SetValueResult::Ok;
-    if (!allOk) {
-        DriverLog("Bridge settings: some values rejected by validation; applied none of the group");
-        return;
-    }
-    if (ApplyEncoderFromSettings("bridge-settings")) {
-        MarkStreamSettingsEffective();
-    } else {
-        DriverLog("Bridge settings: encoder rebuild failed; values stay pending");
-    }
-}
-
 // Reports the stream/encoder settings as effective after a successful rebuild.
 void HmdDriver::MarkStreamSettingsEffective()
 {
@@ -720,13 +680,12 @@ bool HmdDriver::InitializeBridge()
     m_bridgeInitialized.store(false, std::memory_order_relaxed);
     return false;
 }
-// Detaches the command consumer and destroys the telemetry region; called from Deactivate.
+// Destroys the telemetry region; called from Deactivate.
 void HmdDriver::ShutdownBridge()
 {
     m_bridgeInitialized.store(false, std::memory_order_relaxed);
-    m_bridgeServer.ShutdownCmdConsumer();
     m_bridgeServer.Stop();
-    DriverLog("Bridge shared-memory regions released");
+    DriverLog("Bridge shared-memory region released");
 }
 // Binds the sensor UDP socket and starts the sensor thread; called from Activate.
 bool HmdDriver::InitializeSensorSocket()

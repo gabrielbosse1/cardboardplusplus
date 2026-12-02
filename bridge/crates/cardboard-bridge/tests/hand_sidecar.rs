@@ -49,7 +49,7 @@ fn spawn_server() -> Option<Child> {
 /// Waits up to `timeout` for the sidecar to accept TCP and ack a config
 /// probe frame, returning the live socket. The sidecar serves exactly one
 /// bridge connection and exits when it drops, so the caller MUST keep this
-/// socket (wrap it with MediapipeClient::from_stream) — closing the probe
+/// socket (wrap it with MediapipeClient::from_stream): closing the probe
 /// would kill the sidecar before the real client ever connects. None when
 /// the child dies first or the deadline passes.
 fn wait_for_server(child: &mut Child, timeout: Duration) -> Option<TcpStream> {
@@ -128,7 +128,7 @@ fn camera_pipeline_lazy_connects_without_startup_client() {
     let probe = wait_for_server(&mut child, Duration::from_secs(60));
     assert!(probe.is_some(), "sidecar never answered on 127.0.0.1:{PORT}");
     // Drop the probe: its close ends the sidecar's only served connection
-    // and the process exits — which is precisely the state under test (no
+    // and the process exits, which is precisely the state under test (no
     // startup client). The camera loop must then lazy-connect via its own
     // respawn path.
     drop(probe);

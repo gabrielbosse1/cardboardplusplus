@@ -1,6 +1,15 @@
-# Shared reader for driver_cardboardplusplus/lib/ffmpeg/deps.json, the single
-# source of truth for the driver's FFmpeg runtime versions. Dot-source from
-# compile-driver.ps1 / install-driver.ps1: . "$PSScriptRoot\ffmpeg-deps.ps1"
+# ffmpeg-deps.ps1: shared reader for the driver's pinned FFmpeg runtime.
+#
+# Reads driver_cardboardplusplus/lib/ffmpeg/deps.json, the single source of
+# truth for the driver's FFmpeg runtime versions, and defines
+# Ensure-FfmpegDeps (download + extract the pinned DLLs when missing, then
+# assert their majors). Dot-source it: . "$PSScriptRoot\ffmpeg-deps.ps1".
+# Callers: compile-driver.ps1, install-driver.ps1, fetch-ffmpeg-deps.ps1.
+# Side effects (Ensure-FfmpegDeps only): downloads the bin zip named in
+#   deps.json (curl.exe with resume, Invoke-WebRequest fallback) into a temp
+#   dir and copies the DLLs into driver_cardboardplusplus\lib\ffmpeg\bin.
+# Dependencies: PowerShell, network access when DLLs are missing.
+# OS: Windows. Idempotent: yes.
 function Get-FfmpegDepsManifest([string]$FfmpegDir) {
     $manifest = Join-Path $FfmpegDir "deps.json"
     if (-not (Test-Path -LiteralPath $manifest)) {

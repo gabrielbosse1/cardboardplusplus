@@ -220,7 +220,7 @@ def main():
         check('stroke-width="1.75"' in raw, f"{name} missing unified 1.75px stroke-width")
         check('stroke="#FFFFFF"' in raw, f"{name} missing monochrome #FFFFFF stroke")
 
-    # 9. Active stream stats + telemetry FFI surface (T2 contract: the
+    # 9. Active stream stats + telemetry FFI surface (the
     #    effective -> applied -> 0 derivation lives in Rust core tests; here we
     #    verify main.rs's write targets exist and round-trip).
     for prop in (
@@ -244,7 +244,7 @@ def main():
     bs.latency_ms = 0
     bs.net_decoded_fps = 0
 
-    # 10. Restart-modal Slint surface (T4). The rising edge
+    # 10. Restart-modal Slint surface. The rising edge
     #     (restart-level == steamvr && any pending && steamvr_restart) is Rust
     #     `thread_local` logic covered by cargo tests; Slint owns the flag,
     #     the level prop, and the dismiss path.
@@ -278,9 +278,9 @@ def main():
     check(bs.snap_dim("1920", "2", "1", "320", "4096", "16") == "1920", "snap-dim dispatch failed")
     check(snapped == ["1920"], f"snap-dim argument passthrough broken: {snapped}")
 
-    # 11b. Gesture-editing FFI parity (T9: nine main.rs handlers must exist on
-    #      BridgeState; input-event ingestion is intentionally absent — no
-    #      driver gesture protocol, Apply persists bridge-side).
+    # 11b. Gesture-editing FFI parity: nine main.rs handlers must exist on
+    #      BridgeState. Input-event ingestion is absent because there is no
+    #      driver gesture protocol; saving persists bridge-side only.
     for cb in (
         "row_summary", "row_bound", "target_part", "target_name",
         "select_gesture_target", "set_gesture_target",

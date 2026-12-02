@@ -103,7 +103,7 @@ The obsolete **Driver Settings** tab is removed completely. Its 18 schema settin
    - **Right column:**
      - Driver status / pending-restart strip (when applicable).
      - **Presets:** `Potato` / `Balanced` / `Quality` (`settings-preset`).
-     - **Video Stream (Basic):** `stream.enabled`, Resolution (`stream.width` × `stream.height`), Frame rate (`stream.fps`), Bitrate (`stream.bitrate_kbps` / Mbps + `Test Link`), `stream.adaptive_bitrate`, phone decoder cap readout (`decoder.cap_width` × `decoder.cap_height`), and `Apply`.
+     - **Video Stream (Basic):** `stream.enabled`, Resolution (`stream.width` × `stream.height`), Frame rate (`stream.fps`), Bitrate (`stream.bitrate_kbps` / Mbps + `Test Link`), `stream.adaptive_bitrate` (stored but has no effect: no adaptive bitrate is implemented), phone decoder cap readout (`decoder.cap_width` × `decoder.cap_height`), and `Apply`.
      - **Headset & Optics:** Per-eye render resolution (`render.width_per_eye` × `render.height_per_eye`) and IPD (`headset.ipd_meters`), clearly badged `SteamVR restart`.
      - **Advanced (collapsible):** Encoder backend (`encoder.name` with per-GPU support & unavailable reasons), Encoder preset (`encoder.preset`), Rate control (`encoder.rate_control`), Keyframe interval / GOP (`encoder.gop`).
 2. **Hand Tracking (`tab 1`):**
@@ -111,7 +111,8 @@ The obsolete **Driver Settings** tab is removed completely. Its 18 schema settin
    - **Bottom-left (anchor):** Live Phone Camera Preview with inline skeleton overlay toggle (`hand-overlay`) and honest disabled / waiting / active empty states.
    - **Right column:** Unified `Enable hand tracking` (`hands.enabled` + bridge `hand-enabled`), confidence thresholds (`Detection`, `Presence`, `Tracking`), and `Apply`.
 3. **Controls (`tab 2`):**
-   - Input Mode segmented selector (`Controller`, `Hybrid`, `Full Finger Tracking`), Valve Knuckles left/right binding columns + interactive controller highlight diagram (or Skeletal Output matrix in Full Finger mode), Mirror Mode, Reset to defaults, anchored `GestureEditor` popover, and `Apply to Driver`.
+   - Input Mode segmented selector (`Controller`, `Hybrid`, `Full Finger Tracking`), Valve Index (Knuckles) left/right binding columns + interactive controller highlight diagram (or Skeletal Output matrix in Full Finger mode), Mirror Mode, Reset to defaults, anchored `GestureEditor` popover, and `Save controls`.
+   - Scope (implemented): bindings are saved to `gesture_bindings.json` in the Bridge data dir only. No protocol sends them to the driver and the driver exposes no gesture buttons; an info banner (`controls-local-note`) states this in the UI.
 4. **General (`tab 3`):**
    - **Appearance & Language:** Theme (`Black` / `White`) and Language (`English` / `Português (Brasil)`), applied live across all windows/surfaces and persisted in `<user_data_dir>/ui_preferences.json`.
    - **Setup & Maintenance:** SteamVR driver installer, phone app setup shortcut, guided setup wizard launcher, and Driver Profile actions (`Export profile`, `Import profile`, `Reset driver defaults`).

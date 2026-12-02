@@ -1,15 +1,14 @@
 //! Steam / SteamVR location discovery across install layouts.
 //!
-//! The old code only probed `Program Files (x86)\Steam` (Windows) or a fixed
-//! list of Unix paths, so every non-default install — Steam on another drive
-//! via `libraryfolders.vdf`, a user who moved Steam through the registry
-//! `SteamPath`, or a runtime registered in `openvrpaths.vrpath` — came up
-//! empty and the bridge told the user "Steam not found".
+//! Non-default installs are common (Steam on another drive, a Steam folder
+//! moved through the registry `SteamPath`, a runtime registered only in
+//! `openvrpaths.vrpath`), so the conventional install paths are only the
+//! last fallback.
 //!
 //! Discovery order (most authoritative first):
-//!   1. `openvrpaths.vrpath` — SteamVR's own record of its runtime roots
-//!   2. HKCU `Software\Valve\Steam\SteamPath` — where Steam actually lives
-//!   3. `libraryfolders.vdf` — every Steam library folder (other drives)
+//!   1. `openvrpaths.vrpath`: SteamVR's own record of its runtime roots
+//!   2. HKCU `Software\Valve\Steam\SteamPath`: where Steam actually lives
+//!   3. `libraryfolders.vdf`: every Steam library folder (other drives)
 //!   4. Conventional Program Files / Unix paths (last-resort fallbacks)
 //!
 //! All parsers here are pure functions over file/`reg query` text so the
@@ -177,7 +176,7 @@ pub fn steamvr_candidates_from_steam_roots(steam_roots: &[String]) -> Vec<String
         .collect()
 }
 
-/// Windows: reads HKCU `SteamPath` through `reg query` (no winreg crate —
+/// Windows: reads HKCU `SteamPath` through `reg query` (no winreg crate:
 /// the bridge ships dependency-free). Returns None when reg fails or the
 /// value is absent.
 #[cfg(windows)]

@@ -19,11 +19,11 @@ void HmdDriver::EncodingThreadFunc()
 #ifdef _WIN32
         // Windows-only idle heartbeat: when SteamVR stops presenting (no app,
         // dashboard idle), no new frames reach this thread and the UDP stream
-        // freezes on the last picture — a late-joining bridge or phone then
+        // freezes on the last picture: a late-joining bridge or phone then
         // never sees an IDR and shows nothing. Re-encode the last composed
         // NV12 every 100 ms so the stream stays decodable while idle (the
         // encoder's short GOP turns every 10th re-send into an IDR). Linux
-        // keeps the original blocking wait (protected baseline).
+        // uses the plain blocking wait below and has no idle heartbeat.
         bool queued = m_encodeCv.wait_for(lock, std::chrono::milliseconds(100),
                                           [this] { return m_frameQueued || !m_encodingRunning; });
         if (!m_encodingRunning) break;
@@ -52,7 +52,7 @@ void HmdDriver::EncodingThreadFunc()
 // One-shot runtime fallback: routes encoder.name=libx264 through the settings
 // store so the change persists, rebuilds the encoder via the apply hook, and
 // broadcasts `changed` to every control client. Runs on the encoding thread
-// with NO lock held — the store's apply hook re-enters the encoder mutex.
+// with NO lock held: the store's apply hook re-enters the encoder mutex.
 void HmdDriver::ApplyRuntimeEncoderFallback()
 {
     if (!m_encoderFallbackPending.exchange(false)) {
@@ -89,8 +89,8 @@ void HmdDriver::EncodePendingFrame(const PendingFrame& frame)
     // destroyed since the last frame (private-copy recreation, swap-set
     // teardown). The kernel recycles KMT handle values (Windows) and dma-buf
     // fds (Linux), so a stale entry would sample a DIFFERENT texture after an
-    // app switch - black/garbage frames. Runs on both platforms: the POSIX
-    // path used to skip this and hit the same fd-reuse staleness.
+    // app switch (black/garbage frames). Runs on both platforms, since both
+    // reuse the values.
     {
         std::vector<uint64_t> retired;
         {

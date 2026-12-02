@@ -27,6 +27,41 @@ Clear communication within the code helps future maintainers:
 - **Warn the next person:** If you know your code has limitations or specific issues, leave a comment or mention it in the PR. It helps me (and anyone else) to find areas for improvement.
 - **Be honest in your comments:** If a section of code is a "hacky workaround" or "needs a total rewrite," just say so! Honest comments are way better than perfect comments that nobody understands or excessively long.
 
+## Building and Testing
+
+`AGENTS.md` is the full reference (build gate, test commands, pitfalls,
+comment/doc/version policies). Short version:
+
+**Windows** (each script checks `$LASTEXITCODE`):
+
+```powershell
+scripts/compile-all.ps1      # bridge, driver, APK, Inno Setup installer
+scripts/compile-bridge.ps1   # cargo build (bridge)
+scripts/compile-driver.ps1   # MSBuild Release|x64 + driver unit tests
+scripts/compile-app.ps1      # Gradle debug APK
+scripts/install-driver.ps1   # install driver into SteamVR (backs up the existing DLL)
+scripts/install-app.ps1      # adb install -r the APK on the phone
+cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1
+```
+
+Driver requirements: Visual Studio 2022 with the C++ workload and Windows SDK
+(MSBuild is located with vswhere). FFmpeg link-time files are vendored in
+`driver_cardboardplusplus/lib/ffmpeg/`; the runtime DLLs are fetched by
+`scripts/ffmpeg-deps.ps1`. The OpenVR SDK is vendored.
+
+**Linux:** see `docs/LINUX_SETUP_GUIDE.md` (`scripts/compile-driver-linux.sh`,
+`scripts/install-linux.sh`). Linux status: `docs/LINUX_PORT.md`.
+
+**Android:** open the repo root in Android Studio (`settings.gradle` maps the
+`:app` module to `cardboardplusplus-android/`). Copy `local.properties.example`
+to `local.properties` and set `sdk.dir`. Needs JDK 17, Android SDK 35
+(minSdk 26) and the NDK; the Cardboard SDK is vendored. Unit tests: `./gradlew testDebugUnitTest`
+(`gradlew.bat` on Windows) from the repo root.
+
+**Bridge runtime extras:** Python 3 with `mediapipe`, `opencv-python`, `numpy`
+for the hand-tracking sidecar (`bridge/crates/cardboard-bridge/requirements.txt`),
+and `ffmpeg` on PATH for the preview decode.
+
 ## Use of AI Tools
 
 I use AI too, so I'm not going to tell you not to. But let's not do it wrong:

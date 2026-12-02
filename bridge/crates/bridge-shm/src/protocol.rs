@@ -7,12 +7,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 // Fixed-size region header; slot payloads start right after it.
 pub const HEADER_SIZE: usize = 128;
 pub const MIN_SLOT_SIZE: usize = 32;
-// OS object names for the status ring and the bridge -> driver command ring.
+// OS object name of the driver -> bridge status ring.
 pub const NAME_PREFIX: &str = "cardboard_pp_bridge";
-pub const CMD_NAME_PREFIX: &str = "cardboard_pp_bridge_cmd";
-pub const CMD_SLOT_SIZE: usize = 256;
-pub const CMD_SLOT_COUNT: usize = 8;
-pub const CMD_REGION_SIZE: usize = HEADER_SIZE + CMD_SLOT_SIZE * CMD_SLOT_COUNT;
 // Slot discriminant carried in each ring slot header (EMPTY = free slot).
 #[allow(non_snake_case)]
 pub mod MsgType {
@@ -23,7 +19,6 @@ pub mod MsgType {
     pub const POSE: u32 = 4;
     pub const CONTROLLER_INPUT: u32 = 5;
     pub const TELEMETRY: u32 = 6;
-    pub const SETTINGS: u32 = 7;
 }
 pub mod payload {
     /// Posted when the driver creates its shared-texture set; `shared_handle`
@@ -97,19 +92,6 @@ pub mod payload {
         pub summary_frames: u64,
         pub pad: [u64; 1],
     }
-    /// Bridge -> driver settings push over the command ring; `seq` lets the
-    /// driver drop stale writes (latest-wins) and `encoder` selects the codec.
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub struct SettingsChange {
-        pub width: u32,
-        pub height: u32,
-        pub fps: u32,
-        pub bitrate_kbps: u32,
-        pub encoder: u32,
-        pub stream_enabled: u32,
-        pub seq: u64,
-    }
 }
 impl payload::TextureSetCreated {
     pub const SIZE: usize = std::mem::size_of::<payload::TextureSetCreated>();
@@ -129,10 +111,6 @@ impl payload::ControllerInput {
 impl payload::Telemetry {
     pub const SIZE: usize = std::mem::size_of::<payload::Telemetry>();
 }
-impl payload::SettingsChange {
-    pub const SIZE: usize = std::mem::size_of::<payload::SettingsChange>();
-}
-const _: () = assert!(std::mem::size_of::<payload::SettingsChange>() == 32);
 pub const MAX_PAYLOAD: usize = 240;
 pub const DEFAULT_SLOT_SIZE: usize = 256;
 pub const DEFAULT_SLOT_COUNT: usize = 64;

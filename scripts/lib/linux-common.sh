@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
-# Shared helpers for the Cardboard++ Linux installers. Source-only; no side effects.
-# Every path is per-user: installing never needs root except for --deps.
-
+# lib/linux-common.sh: shared helpers for the Cardboard++ Linux scripts.
+#
+# Source-only (`source scripts/lib/linux-common.sh`); sourcing defines
+# functions and CBPP_DRIVER and has no side effects. The functions do:
+# logging (cbpp_log/warn/fail), per-user paths (cbpp_data_dir =
+# ${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus, cbpp_bin_dir = ~/.local/bin),
+# distro + package-manager detection and installs (cbpp_install_packages,
+# the only root-requiring helper), Steam/SteamVR discovery across native,
+# Flatpak and Snap layouts (cbpp_find_steam_root, cbpp_find_openvr_dir,
+# cbpp_find_vrpathreg), driver registration/enabling in SteamVR, SteamVR
+# start/stop (stop only when the caller opted in), desktop entry install.
+# Used by every scripts/*-linux.sh, play-vrchat-vr.sh, steamvr-vrchat-launch.sh.
+# Dependencies: bash 4+, coreutils; individual helpers need curl/wget,
+#   sudo/doas, pgrep, python3 as noted at each function. OS: Linux.
 CBPP_DRIVER="cardboardplusplus"
 
 cbpp_log()  { printf '[cbpp] %s\n' "$*"; }

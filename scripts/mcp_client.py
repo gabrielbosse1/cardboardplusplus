@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Minimal MCP (streamable HTTP) client for the Slint embedded test server.
+"""mcp_client.py: minimal MCP (streamable HTTP) client for the Slint embedded test server.
 
 Usage:
   python scripts/mcp_client.py initialize
   python scripts/mcp_client.py call <tool> '<json-args>'
   python scripts/mcp_client.py screenshot <out.png>   # shorthand for take_snapshot
 
-Requires the app process running with SLINT_MCP_PORT set (see scripts/mcp_harness.py).
+Talks to scripts/mcp_harness.py on 127.0.0.1:65441 (fixed PORT below).
+Output: JSON-RPC replies on stdout; screenshot writes the PNG path given.
+Side effects: none besides the output file. Dependencies: Python 3 standard
+library and a running harness. OS: any. Working directory: any. Idempotent:
+read-only calls are; `call` runs whatever UI action the tool performs.
+
+Experimental local UI tooling, not used by CI. Needs the session toolchain
+described in UI_REFINE_TODO.md: /tmp/slintenv (Python slint + slint-dev with
+the system-testing/headless backend) and stub X libraries in /tmp/slintstubs.
 """
 import json
 import sys

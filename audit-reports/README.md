@@ -1,15 +1,26 @@
-# Audit Reports — 2026-09-19
+# Audit Reports
 
-Report-only audits. No code changed.
+> **Historical record.** Point-in-time audits and test reports; many findings
+> have since been fixed. They do not describe the current code. Current
+> behavior: `ARCHITECTURE.md`, `PROTOCOL.md`, `docs/LINUX_PORT.md`.
+
+Report-only audits from 2026-09-19 (no code changed):
 
 - `driver-audit.md` — SteamVR driver (`driver_cardboardplusplus/`)
 - `bridge-audit.md` — Bridge (`bridge/`)
 - `android-audit.md` — Android app (`cardboardplusplus-android/`)
 - `cross-component-audit.md` — cross-component + data flow (ports 42069-42074, 8567, SHM)
 
+Later reports:
+
+- `fix-risks.md` — risk notes for the audit fixes
+- `video-portability-audit.md` — video path portability (Windows/Linux)
+- `linux-installer-report.md` — Linux installer work and verification
+- `linux-port-test-report.md` — Linux driver test, fix and verification run (2026-11-25)
+
 Each file lists: file:line, category, severity (high/med/low), evidence, why it matters, fix suggestion.
 
-Top cross-cutting themes from all 4 agents:
+Top cross-cutting themes from the four 2026-09-19 audits (as found then):
 1. Driver `GetPose` writes phone quat to legacy field only, live field stays identity + sine-bob on top of real tracking.
 2. Driver telemetry callback never invoked + re-init drops it → SHM telemetry dead; `m_streamEnabled` never read → Bridge on/off is no-op.
 3. UDP video 60KB datagrams → guaranteed fragmentation; smaller chunks (~1400B) needed.

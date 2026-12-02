@@ -18,5 +18,13 @@ channels:
 - The bridge REST API (`127.0.0.1:8567`) binds localhost only — do not expose
   it to the network.
 - UDP ports 42069–42074 carry unauthenticated video, telemetry, and control
-  traffic. Only run on a trusted local network.
-- The MediaPipe sidecar (TCP 42073) accepts connections from localhost only.
+  traffic. The driver binds 42070 (discovery/control) and 42074 (sensor
+  intake) on all interfaces, so any host on the LAN can send to them. Only run
+  on a trusted local network.
+- The driver's settings control server (TCP 42075, protocol v2) is
+  unauthenticated and binds all interfaces (`ControlServer.cpp`). Any LAN host
+  that reaches it can read and change driver settings. Block it at the
+  firewall if the PC is on an untrusted network.
+- The MediaPipe sidecar (TCP 42073) binds `127.0.0.1` only.
+
+Nothing in the project carries audio.

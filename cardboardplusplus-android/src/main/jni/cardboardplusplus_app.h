@@ -246,7 +246,7 @@ class CardboardPlusPlusApp {
 
   // Decode thread (frame forwarding only; decode happens in Java MediaCodec).
   // atomic: written by the GL/control thread, read every loop iteration by
-  // the decode thread — a plain bool is a data race and lets the compiler
+  // the decode thread: a plain bool is a data race and lets the compiler
   // hoist the read, so the loop may never observe the stop request.
   std::thread decode_thread_;
   std::atomic<bool> decode_thread_running_{false};

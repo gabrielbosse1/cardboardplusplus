@@ -23,7 +23,7 @@ static inline uint8_t* BuildLengthPrefixedPacket(const uint8_t* data, int size, 
 // Scans a keyframe for the PPS end so OnEncodedPacket can insert a missing IDR marker; returns the offset or -1 when no insert applies.
 // Only the true quirk qualifies: a type-5 slice header byte with no start code after the PPS NAL. When a start code follows PPS the
 // packet has proper NAL boundaries (SEI, AUD, filler, IDR all included), so inserting a bare "00 00 00 01 65" there would add an
-// empty IDR NAL mid-access-unit and corrupt every keyframe — decoder error concealment then shows misplaced blocks.
+// empty IDR NAL mid-access-unit and corrupt every keyframe: decoder error concealment then shows misplaced blocks.
 static inline int FindIdrInsertionPoint(const uint8_t* data, int size, bool keyframe)
 {
     if (!keyframe || size <= 10) return -1;
@@ -31,7 +31,7 @@ static inline int FindIdrInsertionPoint(const uint8_t* data, int size, bool keyf
         if (!(data[i] == 0x00 && data[i+1] == 0x00 && data[i+2] == 0x00 &&
               data[i+3] == 0x01 && (data[i+4] & 0x1F) == 8)) continue;
         // PPS NAL found at i. If any start code follows it, the access unit is
-        // already structured — never insert (a non-IDR NAL like SEI sitting
+        // already structured: never insert (a non-IDR NAL like SEI sitting
         // between PPS and the slice must not be split by a fake IDR header).
         for (int j = i + 5; j + 3 < size; j++) {
             if (data[j] == 0x00 && data[j+1] == 0x00 &&
