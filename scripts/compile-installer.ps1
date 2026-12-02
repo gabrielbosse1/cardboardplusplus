@@ -17,11 +17,17 @@ if (-not (Test-Path -LiteralPath $iscc)) {
 if (-not $iscc) { throw "Inno Setup 6 not found -- winget install --id JRSoftware.InnoSetup -e" }
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 # Native stderr must not be fatal under Stop; the exit code below is the
-# real failure signal.
+# real failure signal. Capture ISCC output so failures surface as a job
+# annotation (blob-hosted job logs are not readable from every client).
 $nativePref = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-& $iscc (Join-Path $root "installer\bridge.iss") "/DAppVersion=$ver" "/DOutputDir=$outDir"
+$isccOutput = @(& $iscc (Join-Path $root "installer\bridge.iss") "/DAppVersion=$ver" "/DOutputDir=$outDir" 2>&1 | ForEach-Object { "$_" })
 $nativeExit = $LASTEXITCODE
 $ErrorActionPreference = $nativePref
-if ($nativeExit -ne 0) { throw "ISCC failed" }
+$isccOutput | ForEach-Object { Write-Host $_ }
+if ($nativeExit -ne 0) {
+  $msg = ($isccOutput -join "`n")
+  Write-Host "::error::ISCC failed (exit ${nativeExit}):`n$msg"
+  throw "ISCC failed"
+}
 Write-Host "Setup built: $outDir\CardboardPlusPlus-Setup-$ver.exe" -ForegroundColor Green
