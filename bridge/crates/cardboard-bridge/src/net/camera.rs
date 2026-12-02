@@ -279,7 +279,9 @@ fn detect_loop(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
-            if now_ms - LAST_DUMP_MS.load(Ordering::Relaxed) > 5000 {
+            // saturating_sub: a backwards clock step (NTP/suspend) would make
+            // the plain subtraction underflow and panic in debug builds.
+            if now_ms.saturating_sub(LAST_DUMP_MS.load(Ordering::Relaxed)) > 5000 {
                 LAST_DUMP_MS.store(now_ms, Ordering::Relaxed);
                 let dir = std::env::temp_dir().join("cbpp");
                 let _ = std::fs::create_dir_all(&dir);

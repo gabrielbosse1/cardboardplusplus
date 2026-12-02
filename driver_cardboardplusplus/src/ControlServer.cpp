@@ -16,10 +16,17 @@ bool SendAll(PlatformSocket sock, const char* data, size_t len, uint32_t timeout
     // the socket is never poisoned mid-life.
     size_t sent = 0;
     while (sent < len) {
+        // A closed-out socket must fail fast (see RecvAll): poll(-1, timeout)
+        // treats a negative fd as "ignore" and just sleeps out the budget.
+        if (sock == kInvalidSocket) return false;
         cbpp::PlatformPollFd pfd{sock, POLLRDNORM, 0};
         int sr = cbpp::PlatformPollWrite(&pfd, (int)timeout_ms);
         if (sr <= 0) return false; // slow client: budget elapsed
-        int n = send(sock, data + sent, (int)(len - sent), 0);
+        // MSG_NOSIGNAL: a peer that disconnects mid-send must fail the send
+        // (EPIPE), not raise SIGPIPE and kill the whole driver/test process.
+        // Platform.h defines MSG_NOSIGNAL as 0 on Windows, so this is a no-op
+        // there (WSA never raises SIGPIPE).
+        int n = send(sock, data + sent, (int)(len - sent), MSG_NOSIGNAL);
         if (n <= 0) {
             int err = PlatformSocketError();
             if (PlatformInterrupted(err)) continue;
@@ -36,6 +43,9 @@ bool RecvAll(PlatformSocket sock, char* data, size_t len, uint32_t timeout_ms) {
     // fails the read after the idle budget (idle reaping is unchanged).
     size_t got = 0;
     while (got < len) {
+        // A closed-out socket must fail fast: poll(-1, timeout) treats a
+        // negative fd as "ignore" and just sleeps out the whole budget.
+        if (sock == kInvalidSocket) return false;
         cbpp::PlatformPollFd pfd{sock, POLLRDNORM, 0};
         int sr = cbpp::PlatformPollRead(&pfd, (int)timeout_ms);
         if (sr <= 0) return false; // idle budget elapsed or socket error
@@ -118,16 +128,28 @@ void ControlServer::Stop() {
         clients_.clear();
     }
     for (Client* c : snapshot) {
-        // shutdown() wakes a recv() blocked on another thread; close() alone
-        // leaves the blocked read stuck on POSIX.
-        if (c->sock != kInvalidSocket) PlatformShutdownSocket(c->sock);
-        PlatformCloseSocket(c->sock);
-        c->sock = kInvalidSocket;
+        // Single-close protocol (see Client::sock): take ownership of the fd
+        // under write_mutex — the same mutex broadcast sends hold — so no
+        // send can be in flight on the fd we are about to close, and no
+        // broadcast can load it after the exchange. shutdown() wakes a
+        // recv() blocked on it; close() alone leaves the blocked read stuck
+        // on POSIX; closing from both Stop() and ClientLoop raced an
+        // fd-reuse window.
+        PlatformSocket s = kInvalidSocket;
+        {
+            std::lock_guard<std::mutex> wl(c->write_mutex);
+            s = c->sock.exchange(kInvalidSocket, std::memory_order_acq_rel);
+            if (s != kInvalidSocket) PlatformShutdownSocket(s);
+        }
+        c->taken_sock = s;
     }
     // Accept thread is already joined, so no ReapDeadClients can race these
     // joins; dead clients exited their loop already.
     for (Client* c : snapshot) {
         if (c->thread.joinable()) c->thread.join();
+        // ClientLoop may have won the exchange instead (peer disconnect);
+        // only the owner of the original fd closes it.
+        if (c->taken_sock != kInvalidSocket) PlatformCloseSocket(c->taken_sock);
         delete c;
     }
 }
@@ -210,14 +232,23 @@ bool ControlServer::SendJsonLocked(Client* client, const Json& doc) {
 
 void ControlServer::ClientLoop(Client* client) {
     while (running_.load(std::memory_order_acquire)) {
+        if (client->close_requested.load(std::memory_order_acquire)) break;
         std::string payload, err;
         if (!ReadFrame(client, payload, err)) {
             break;
         }
         Dispatch(client, payload);
     }
-    PlatformCloseSocket(client->sock);
-    client->sock = kInvalidSocket;
+    // Single-close protocol: whoever exchanges the fd out owns closing it.
+    // Stop() may have taken it already to wake this thread — then this is a
+    // no-op and Stop() closes after join; otherwise we close here. The
+    // exchange+close runs under write_mutex so broadcast sends (which hold
+    // the same mutex) can never operate on a closed-and-reused fd.
+    {
+        std::lock_guard<std::mutex> wl(client->write_mutex);
+        PlatformSocket s = client->sock.exchange(kInvalidSocket, std::memory_order_acq_rel);
+        if (s != kInvalidSocket) PlatformCloseSocket(s);
+    }
     // Flag dead and exit; the accept thread owns joining and deletion (see
     // ReapDeadClients), so a self-deleting thread object can never race Stop().
     client->dead.store(true, std::memory_order_release);
@@ -303,11 +334,12 @@ void ControlServer::HandleHello(Client* client, const Json& doc, const Json* req
         e.Set("detail", std::move(detail));
         std::lock_guard<std::mutex> lock(client->write_mutex);
         SendJsonLocked(client, e);
-        // Wake the client loop out of its blocked recv so it can flag itself
-        // dead and be reaped.
-        if (client->sock != kInvalidSocket) PlatformShutdownSocket(client->sock);
-        PlatformCloseSocket(client->sock);
-        client->sock = kInvalidSocket;
+        // This handler runs on the client-loop thread itself: it must not
+        // close the fd here (the loop would then poll an invalid fd for the
+        // whole 60 s idle budget before reaping). Flag the loop instead — it
+        // breaks out after Dispatch returns and closes the socket exactly
+        // once through the single-close protocol in ClientLoop.
+        client->close_requested.store(true, std::memory_order_release);
         return;
     }
     client->handshaken = true;
@@ -568,14 +600,18 @@ void ControlServer::BroadcastJson(const Json& doc) {
         if (c->dead.load(std::memory_order_acquire)) continue;
         {
             std::lock_guard<std::mutex> wl(c->write_mutex);
-            if (c->sock == kInvalidSocket) continue;
+            // Load under write_mutex, which ClientLoop also takes when it
+            // exchanges+closes the fd: the shutdown below can then never hit
+            // an fd that was already closed and reused by another thread.
+            PlatformSocket s = c->sock.load(std::memory_order_acquire);
+            if (s == kInvalidSocket) continue;
             if (!c->handshaken) continue;  // never broadcast before hello
             if (SendJsonLocked(c, doc)) continue;
+            // The send failed (slow client hit its budget): wake the client's
+            // blocked read so its thread exits and reaps promptly instead of
+            // taxing every later broadcast for the full idle timeout.
+            PlatformShutdownSocket(s);
         }
-        // The send failed (slow client hit its budget): wake the client's
-        // blocked read so its thread exits and reaps promptly instead of
-        // taxing every later broadcast for the full idle timeout.
-        PlatformShutdownSocket(c->sock);
     }
 }
 

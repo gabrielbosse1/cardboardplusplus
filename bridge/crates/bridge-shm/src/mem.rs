@@ -137,6 +137,25 @@ impl SharedMemory {
                 std::io::Error::last_os_error()
             )));
         }
+        // Validate the object's actual size before mapping `size` bytes: if
+        // the producer created a smaller region (version skew, crashed
+        // mid-resize), mmap succeeds but the first touch past the real end
+        // raises SIGBUS and kills the whole bridge. Fail with a clear error
+        // instead.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+            let e = MemError::Platform(format!("fstat: {}", std::io::Error::last_os_error()));
+            unsafe { libc::close(fd) };
+            return Err(e);
+        }
+        if (st.st_size as usize) < size {
+            let e = MemError::Platform(format!(
+                "shm region too small: file has {} bytes, need {size}",
+                st.st_size
+            ));
+            unsafe { libc::close(fd) };
+            return Err(e);
+        }
         Self::map(ShmHandle { shm_fd: fd, owner: false, name: name.to_string() }, size)
     }
     /// Mmaps the POSIX fd shared into this process. Called by `create`/`open` above.

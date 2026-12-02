@@ -608,24 +608,8 @@ void HmdDriver::WaitEncoderIdle()
     std::unique_lock<std::mutex> lock(m_encodeDoneMutex);
     m_encodeDoneCv.wait_for(lock, std::chrono::milliseconds(250), [this] { return m_encodeDone; });
 }
-// Records KMT shared-handle values whose backing resources we destroyed. The
-// encode thread drains the queue before each compose (EncodePendingFrame) and
-// evicts matching VulkanCompose eye-cache entries, so a recycled handle value
-// can never be sampled through a stale import.
-void HmdDriver::RetireEyeHandles(const uint64_t* handles, size_t count)
-{
-    if (!handles || count == 0) return;
-    std::lock_guard<std::mutex> lock(m_retiredMutex);
-    for (size_t i = 0; i < count; i++) {
-        if (handles[i] == 0) continue;
-        m_retiredHandles.push_back(handles[i]);
-    }
-    // Bounded: if the encoder thread is not draining (no frames queued -
-    // e.g. stream paused), keep the newest retirements only.
-    if (m_retiredHandles.size() > 256) {
-        m_retiredHandles.erase(m_retiredHandles.begin(), m_retiredHandles.end() - 256);
-    }
-}
+// RetireEyeHandles lives in HmdDriver.cpp so both the Windows and POSIX
+// DirectMode builds link the same implementation.
 // Frame-timing hook (timing output intentionally left empty); the compositor calls it per frame.
 void HmdDriver::GetFrameTiming(DriverDirectMode_FrameTiming* pFrameTiming)
 {

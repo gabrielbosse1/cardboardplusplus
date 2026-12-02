@@ -47,8 +47,12 @@ fn spawn_server() -> Option<Child> {
         .ok()
 }
 /// Waits up to `timeout` for the sidecar to accept TCP and ack a config
-/// probe frame. False when the child dies first or the deadline passes.
-fn wait_for_server(child: &mut Child, timeout: Duration) -> bool {
+/// probe frame, returning the live socket. The sidecar serves exactly one
+/// bridge connection and exits when it drops, so the caller MUST keep this
+/// socket (wrap it with MediapipeClient::from_stream) — closing the probe
+/// would kill the sidecar before the real client ever connects. None when
+/// the child dies first or the deadline passes.
+fn wait_for_server(child: &mut Child, timeout: Duration) -> Option<TcpStream> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(mut s) = TcpStream::connect(format!("127.0.0.1:{PORT}")) {
@@ -59,20 +63,20 @@ fn wait_for_server(child: &mut Child, timeout: Duration) -> bool {
                 buf.extend_from_slice(&v.to_le_bytes());
             }
             if s.write_all(&buf).is_err() {
-                return false;
+                return None;
             }
             let mut ack = [0u8; 1];
             if s.read_exact(&mut ack).is_ok() {
-                return true;
+                return Some(s);
             }
-            return false;
+            return None;
         }
         if child.try_wait().ok().flatten().is_some() {
-            return false;
+            return None;
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    false
+    None
 }
 #[test]
 #[ignore]
@@ -82,10 +86,14 @@ fn real_sidecar_detect_and_config_roundtrip() {
         eprintln!("SKIP: mediapipe_server.py, model file, or python missing");
         return;
     };
-    let alive = wait_for_server(&mut child, Duration::from_secs(60));
-    assert!(alive, "sidecar never answered on 127.0.0.1:{PORT} (see server stderr)");
-    let client = cardboard_bridge::net::mediapipe::MediapipeClient::connect(PORT)
-        .expect("rust client connects to real sidecar");
+    let probe = wait_for_server(&mut child, Duration::from_secs(60));
+    assert!(probe.is_some(), "sidecar never answered on 127.0.0.1:{PORT} (see server stderr)");
+    // The probe socket IS the session: the sidecar exits when it drops, so
+    // hand it to the client instead of opening a second connection.
+    let client = cardboard_bridge::net::mediapipe::MediapipeClient::from_stream(
+        probe.unwrap(),
+        PORT,
+    );
     let hands = client.detect(&undecodable_jpeg());
     assert!(hands.is_empty(), "garbage frame must yield zero hands");
     assert!(
@@ -117,10 +125,13 @@ fn camera_pipeline_lazy_connects_without_startup_client() {
         eprintln!("SKIP: mediapipe_server.py, model file, or python missing");
         return;
     };
-    assert!(
-        wait_for_server(&mut child, Duration::from_secs(60)),
-        "sidecar never answered on 127.0.0.1:{PORT}"
-    );
+    let probe = wait_for_server(&mut child, Duration::from_secs(60));
+    assert!(probe.is_some(), "sidecar never answered on 127.0.0.1:{PORT}");
+    // Drop the probe: its close ends the sidecar's only served connection
+    // and the process exits — which is precisely the state under test (no
+    // startup client). The camera loop must then lazy-connect via its own
+    // respawn path.
+    drop(probe);
     let state: cardboard_bridge::app::SharedState =
         Arc::new(Mutex::new(cardboard_bridge::app::AppState::default()));
     {

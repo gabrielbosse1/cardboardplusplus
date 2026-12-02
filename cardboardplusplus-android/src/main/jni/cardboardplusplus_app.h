@@ -20,6 +20,7 @@
 #include <android/asset_manager.h>
 #include <jni.h>
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -244,8 +245,11 @@ class CardboardPlusPlusApp {
   int video_height_;
 
   // Decode thread (frame forwarding only; decode happens in Java MediaCodec).
+  // atomic: written by the GL/control thread, read every loop iteration by
+  // the decode thread — a plain bool is a data race and lets the compiler
+  // hoist the read, so the loop may never observe the stop request.
   std::thread decode_thread_;
-  bool decode_thread_running_ = false;
+  std::atomic<bool> decode_thread_running_{false};
   // Reused direct-buffer handoff: one malloc'd region wrapped per frame in a
   // short-lived DirectByteBuffer (no per-frame JNI array alloc/copy).
   uint8_t* direct_buf_ = nullptr;

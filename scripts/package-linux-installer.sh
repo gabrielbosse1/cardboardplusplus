@@ -53,10 +53,23 @@ mkdir -p "$stage/scripts" \
          "$stage/bridge/target/release" \
          "$stage/bridge/crates/cardboard-bridge/models"
 
+# Desktop entry + icons: install-linux.sh → cbpp_install_desktop_entry
+# hard-fails (cbpp_fail → exit 1) when app/cardboardplusplus.desktop is
+# missing from the bundle, which aborted packaged installs right before
+# the launcher step.
+[ -f driver_cardboardplusplus/app/cardboardplusplus.desktop ] \
+    || fail "missing driver_cardboardplusplus/app/cardboardplusplus.desktop"
+
 # --- bundle contents (repo layout the install scripts resolve against) -----
 cp LICENSE "$stage/LICENSE"
 cp "$so" "$stage/driver_cardboardplusplus/build/"
 cp -r "$res_dir/." "$stage/driver_cardboardplusplus/resources/"
+mkdir -p "$stage/driver_cardboardplusplus/app"
+cp driver_cardboardplusplus/app/cardboardplusplus.desktop \
+   "$stage/driver_cardboardplusplus/app/"
+if [ -d driver_cardboardplusplus/app/icons ]; then
+    cp -r driver_cardboardplusplus/app/icons "$stage/driver_cardboardplusplus/app/"
+fi
 cp "$bridge_bin" "$stage/bridge/target/release/"
 cp "$crate/mediapipe_server.py" "$stage/bridge/crates/cardboard-bridge/"
 cp "$crate/models/hand_landmarker.task" "$stage/bridge/crates/cardboard-bridge/models/"

@@ -45,7 +45,20 @@ public:
 
 private:
     struct Client {
-        PlatformSocket sock = kInvalidSocket;
+        // Single-close protocol: whoever atomically exchanges `sock` to
+        // kInvalidSocket owns closing that fd (ClientLoop on normal exit,
+        // Stop() when waking a blocked read). Eliminates the double-close /
+        // fd-reuse race between those two paths.
+        std::atomic<PlatformSocket> sock{kInvalidSocket};
+        // Set by HandleHello on a protocol-version mismatch: asks ClientLoop
+        // to stop reading and close the socket on its way out (the handler
+        // runs on the loop thread, so it must not close the fd itself — that
+        // left the next ReadFrame polling an invalid fd for the full idle
+        // budget before the client was reaped).
+        std::atomic<bool> close_requested{false};
+        // Set by Stop() after it takes the fd via exchange(): the joiner
+        // closes it once the client thread is done with it.
+        PlatformSocket taken_sock = kInvalidSocket;
         std::thread thread;
         bool handshaken = false;
         std::atomic<bool> dead{false};  // set by ClientLoop right before it returns

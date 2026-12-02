@@ -318,7 +318,11 @@ EVRInitError HmdDriver::Activate(uint32_t unObjectId)
     // SteamVR defaults this to true for direct-mode drivers, which makes it
     // pass small client-owned indices instead of our shared texture handles.
     VRProperties()->SetBoolProperty(props, (ETrackedDeviceProperty)2116, false);
-    VRProperties()->SetFloatProperty(props, Prop_DisplayFrequency_Float, 60.0f);
+    // Track the configured stream fps (settings-loaded by InitializeVideoEncoder
+    // above), not a hardcoded 60: SteamVR derives frame pacing/reprojection
+    // from this, so a 72/90/120 fps stream reported as 60 judders in-game.
+    VRProperties()->SetFloatProperty(props, Prop_DisplayFrequency_Float,
+                                     m_encoderFps > 0 ? (float)m_encoderFps : 60.0f);
     VRProperties()->SetFloatProperty(props, Prop_SecondsFromVsyncToPhotons_Float, 0.011f);
     VRProperties()->SetBoolProperty(props, Prop_ReportsTimeSinceVSync_Bool, true);
     VRProperties()->SetUint64Property(props, Prop_CurrentUniverseId_Uint64, 2);
@@ -386,6 +390,17 @@ void HmdDriver::Deactivate()
     ReleaseSyncTexture();
     m_cachedSyncHandle = 0;
     m_syncAcquired = false;
+#ifndef _WIN32
+    // The imported compositor-sync semaphore is owned by this driver and
+    // only ever destroyed when the handle changes in AcquireSyncTexture;
+    // without this teardown it leaked one VkSemaphore per session (driver
+    // reload / SteamVR restart). Must run before the device is destroyed.
+    if (m_syncSemaphore) {
+        auto destroySem = (PFN_vkDestroySemaphore)m_vulkan.GetDeviceProc("vkDestroySemaphore");
+        if (destroySem && m_vulkan.IsReady()) destroySem(m_vulkan.Device(), m_syncSemaphore, nullptr);
+        m_syncSemaphore = VK_NULL_HANDLE;
+    }
+#endif
 #ifdef _WIN32
     if (m_pSyncMutex) {
         m_pSyncMutex->Release();
@@ -402,8 +417,12 @@ void HmdDriver::Deactivate()
         if (c.syncRight) { c.syncRight->Release(); c.syncRight = nullptr; }
         if (c.pLeft) { c.pLeft->Release(); c.pLeft = nullptr; }
         if (c.pRight) { c.pRight->Release(); c.pRight = nullptr; }
-        if (c.hLeft) { CloseHandle(c.hLeft); c.hLeft = nullptr; }
-        if (c.hRight) { CloseHandle(c.hRight); c.hRight = nullptr; }
+        // hLeft/hRight are non-owning KMT handles from GetSharedHandle:
+        // they die with the texture Release above and must NOT be passed to
+        // CloseHandle (see DirectMode.cpp makeCopy comment) — doing so can
+        // close an unrelated handle value the kernel has since recycled.
+        c.hLeft = nullptr;
+        c.hRight = nullptr;
         c.leftSyncHeld = c.rightSyncHeld = false;
     }
     m_layerCopies.clear();
@@ -878,4 +897,25 @@ void HmdDriver::SensorThreadFunc()
         }
     }
     DriverLog("Sensor thread exiting (received %d packets total)", recvCount);
+}
+
+// Records shared-handle values whose backing resources we destroyed (KMT
+// handles on Windows, dma-buf fds on Linux). The encode thread drains the
+// queue before each compose (EncodePendingFrame) and evicts matching
+// VulkanCompose eye-cache entries, so a recycled handle value can never be
+// sampled through a stale import. Defined here (not DirectMode.cpp) so the
+// POSIX build links it too.
+void HmdDriver::RetireEyeHandles(const uint64_t* handles, size_t count)
+{
+    if (!handles || count == 0) return;
+    std::lock_guard<std::mutex> lock(m_retiredMutex);
+    for (size_t i = 0; i < count; i++) {
+        if (handles[i] == 0) continue;
+        m_retiredHandles.push_back(handles[i]);
+    }
+    // Bounded: if the encoder thread is not draining (no frames queued -
+    // e.g. stream paused), keep the newest retirements only.
+    if (m_retiredHandles.size() > 256) {
+        m_retiredHandles.erase(m_retiredHandles.begin(), m_retiredHandles.end() - 256);
+    }
 }

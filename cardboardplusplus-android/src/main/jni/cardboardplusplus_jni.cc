@@ -35,6 +35,22 @@ inline ndk_cardboardplusplus::CardboardPlusPlusApp* native(jlong ptr) {
   return reinterpret_cast<ndk_cardboardplusplus::CardboardPlusPlusApp*>(ptr);
 }
 
+// VrActivity nulls its nativeApp field after nativeOnDestroy; any callback
+// racing that teardown (or arriving with a 0 handle from a failed create)
+// must no-op instead of dereferencing null. Every entry point routes here.
+#define JNI_APP_OR_RETURN(expr)                             \
+  do {                                                      \
+    auto* app_ = native(native_app);                        \
+    if (app_ == nullptr) return;                            \
+    expr;                                                   \
+  } while (0)
+#define JNI_APP_OR_RETURN_VALUE(val, expr)                  \
+  do {                                                      \
+    auto* app_ = native(native_app);                        \
+    if (app_ == nullptr) return (val);                      \
+    expr;                                                   \
+  } while (0)
+
 JavaVM* javaVm;
 
 }  // anonymous namespace
@@ -53,87 +69,91 @@ JNI_METHOD(jlong, nativeOnCreate)
 
 JNI_METHOD(void, nativeOnDestroy)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  delete native(native_app);
+  // Double-destroy (activity recreated, old callback) would delete a freed
+  // pointer; delete nullptr is a defined no-op, so guard explicitly.
+  auto* app_ = native(native_app);
+  if (app_ == nullptr) return;
+  delete app_;
 }
 
 JNI_METHOD(void, nativeOnSurfaceCreated)
 (JNIEnv* env, jobject /*obj*/, jlong native_app) {
-  native(native_app)->OnSurfaceCreated(env);
+  JNI_APP_OR_RETURN(app_->OnSurfaceCreated(env));
 }
 
 JNI_METHOD(void, nativeOnDrawFrame)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  native(native_app)->OnDrawFrame();
+  JNI_APP_OR_RETURN(app_->OnDrawFrame());
 }
 
 JNI_METHOD(void, nativeOnTriggerEvent)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  native(native_app)->OnTriggerEvent();
+  JNI_APP_OR_RETURN(app_->OnTriggerEvent());
 }
 
 JNI_METHOD(void, nativeOnPause)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  native(native_app)->OnPause();
+  JNI_APP_OR_RETURN(app_->OnPause());
 }
 
 JNI_METHOD(void, nativeOnResume)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  native(native_app)->OnResume();
+  JNI_APP_OR_RETURN(app_->OnResume());
 }
 
 JNI_METHOD(void, nativeSetScreenParams)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app, jint width, jint height) {
-  native(native_app)->SetScreenParams(width, height);
+  JNI_APP_OR_RETURN(app_->SetScreenParams(width, height));
 }
 
 JNI_METHOD(void, nativeSwitchViewer)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  native(native_app)->SwitchViewer();
+  JNI_APP_OR_RETURN(app_->SwitchViewer());
 }
 
 JNI_METHOD(void, nativeOnCameraTextureInitialized)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app, jint textureId, jint width, jint height) {
-  native(native_app)->OnCameraTextureInitialized(textureId, width, height);
+  JNI_APP_OR_RETURN(app_->OnCameraTextureInitialized(textureId, width, height));
 }
 
 JNI_METHOD(jint, nativeCreateCameraTexture)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  return native(native_app)->CreateCameraTexture();
+  JNI_APP_OR_RETURN_VALUE(0, return app_->CreateCameraTexture());
 }
 
 JNI_METHOD(jint, nativeCreateVideoTexture)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  return native(native_app)->CreateVideoTexture();
+  JNI_APP_OR_RETURN_VALUE(0, return app_->CreateVideoTexture());
 }
 
 JNI_METHOD(void, nativeSetVideoDecoder)
 (JNIEnv* env, jobject /*obj*/, jlong native_app, jobject decoder) {
-  native(native_app)->SetVideoDecoder(env, decoder);
+  JNI_APP_OR_RETURN(app_->SetVideoDecoder(env, decoder));
 }
 
 JNI_METHOD(void, nativeOnVideoActive)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  native(native_app)->OnVideoActive();
+  JNI_APP_OR_RETURN(app_->OnVideoActive());
 }
 
 JNI_METHOD(void, nativeSetVideoVMax)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app, jfloat v_max) {
-  native(native_app)->SetVideoVMax(v_max);
+  JNI_APP_OR_RETURN(app_->SetVideoVMax(v_max));
 }
 
 JNI_METHOD(void, nativeResetCameraTexture)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  native(native_app)->ResetCameraTexture();
+  JNI_APP_OR_RETURN(app_->ResetCameraTexture());
 }
 
 JNI_METHOD(void, nativeStartVideoReceiver)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app, jint port) {
-  native(native_app)->StartVideoReceiver(port);
+  JNI_APP_OR_RETURN(app_->StartVideoReceiver(port));
 }
 
 JNI_METHOD(void, nativeStopVideoReceiver)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  native(native_app)->StopVideoReceiver();
+  JNI_APP_OR_RETURN(app_->StopVideoReceiver());
 }
 
 }  // extern "C"

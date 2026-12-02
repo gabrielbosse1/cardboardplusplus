@@ -15,6 +15,16 @@ try {
     }
     commitCount = out.toString().trim().toInteger()
 } catch (Exception ignored) {}
+// versionCode = max(commit count, days since epoch). The raw count is fine
+// in full clones and CI (fetch-depth: 0) but collapses to 1 in shallow
+// clones / source exports, and Android then rejects the install with
+// INSTALL_FAILED_VERSION_DOWNGRADE over any previously installed build —
+// one of the "application already installed" failure modes. The date floor
+// is monotonic across every build source (same-day builds share a code,
+// which reinstalling allows) while staying orders of magnitude below the
+// 2.1e9 cap. versionName keeps the pure commit count for provenance.
+def daysSinceEpoch = (int) (System.currentTimeMillis() / 86400000L)
+def versionCodeValue = Math.max(commitCount, daysSinceEpoch)
 
 android {
     compileSdk = 35
@@ -39,7 +49,7 @@ android {
         // See the release notes for details.
         minSdkVersion = 26
         targetSdkVersion = 35
-        versionCode commitCount
+        versionCode versionCodeValue
         versionName "$commitCount"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk {
@@ -50,9 +60,34 @@ android {
         }
     }
     buildTypes {
+        debug {
+            // Only override when our repo keystore exists; otherwise AGP's
+            // default ~/.android/debug.keystore applies.
+            if (file('debug.keystore').exists()) {
+                signingConfig signingConfigs.debug
+            }
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    // Stable debug signature: CI runners generate a FRESH ~/.android/
+    // debug.keystore on every job, so each app-debug.apk had a different
+    // signature and installing one over another failed with
+    // INSTALL_FAILED_UPDATE_INCOMPATIBLE ("app not installed" / "application
+    // already installed"). The committed debug.keystore (standard Android
+    // debug credentials, alias androiddebugkey) makes CI and local builds
+    // sign identically; falls back to the default keystore when absent.
+    signingConfigs {
+        debug {
+            def repoKs = file('debug.keystore')
+            if (repoKs.exists()) {
+                storeFile repoKs
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
         }
     }
     externalNativeBuild.cmake {
