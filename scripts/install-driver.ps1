@@ -1,7 +1,19 @@
-# Installs the compiled driver into SteamVR: checks the DLL, SteamVR dir,
-# FFmpeg runtime, and VC++ redist; backs up the existing DLL; copies DLL +
-# FFmpeg + manifest/resources with locked-file retries (quit SteamVR first);
-# -RefreshDeps purges stale FFmpeg majors. Restart SteamVR to load it.
+# install-driver.ps1: installs the compiled driver into SteamVR.
+#
+# Checks the DLL, SteamVR dir, FFmpeg runtime and VC++ redist; backs up the
+# existing DLL; copies DLL + FFmpeg + manifest/resources with locked-file
+# retries (quit SteamVR first); -RefreshDeps purges stale FFmpeg majors.
+# Restart SteamVR to load it.
+#
+# Inputs: -SteamVR <dir> (default: the standard Steam path; pass it for other
+#   libraries), -RefreshDeps, -NoStopSteamVR.
+# Output: <SteamVR>\drivers\cardboardplusplus\ (bin\win64 DLLs, manifest, resources).
+# Side effects: force-stops running SteamVR processes unless -NoStopSteamVR
+#   (unlike the Linux installer, which only stops SteamVR on opt-in); DLL
+#   backup next to the installed one.
+# Dependencies: a built driver (compile-driver.ps1), SteamVR.
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes, apart from the backup copy.
 param([string]$SteamVR = "C:\Program Files (x86)\Steam\steamapps\common\SteamVR",
       [switch]$RefreshDeps,
       [switch]$NoStopSteamVR)
@@ -102,7 +114,7 @@ New-Item -ItemType Directory -Path $dstRoot -Force | Out-Null
 Copy-WithRetry $manifestSrc $dstRoot
 $dstRes = Join-Path $dstRoot "resources"
 New-Item -ItemType Directory -Path $dstRes -Force | Out-Null
-# Copy every file under resources/ (including input/, icons/, ...) — a flat
+# Copy every file under resources/ (including input/, icons/, ...): a flat
 # Copy-Item of top-level entries only creates empty subdirectories.
 $resFiles = Get-ChildItem $srcResources -Recurse -File
 foreach ($f in $resFiles) {

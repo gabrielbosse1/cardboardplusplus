@@ -134,7 +134,7 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
                 s.phone_connected = true;
                 s.note_rotation(sample.quat);
                 // Rotation arrives at ~50-100Hz. Logging every sample evicts
-                // the whole ring log within seconds, so sample it — the live
+                // the whole ring log within seconds, so sample it: the live
                 // values are already on /status and in the phone telemetry.
                 if s.log_rotation_tick() {
                     debug_msg = Some(format!(

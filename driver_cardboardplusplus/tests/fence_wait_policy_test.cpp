@@ -1,6 +1,6 @@
 // Pure tests for the compose fence-wait policy. A single VK_TIMEOUT during an
-// app transition used to call Fail() and leave the Vulkan pipeline disabled for
-// the rest of the session (black/frozen phone view + reprojection), so these
+// app transition must drop one frame, not Fail() and leave the Vulkan pipeline
+// disabled for the rest of the session (black/frozen phone view), so these
 // assertions pin the boundary between a dropped frame and a dead pipeline.
 // Build: g++ -std=c++17 -I driver_cardboardplusplus/include -o fence_wait_policy_tests
 //        driver_cardboardplusplus/tests/fence_wait_policy_test.cpp

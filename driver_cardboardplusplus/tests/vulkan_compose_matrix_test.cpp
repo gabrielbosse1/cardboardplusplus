@@ -4,8 +4,8 @@
 // contracts the encoder and the phone stream depend on:
 //   C16 resolution matrix vs the BT.601 oracle
 //   C17 multi-layer compose (alpha overlay, 4 accepted, 5 rejected WITHOUT
-//       disabling the composer — a bad layer count used to Fail() the whole
-//       pipeline, a black-screen candidate at app transitions)
+//       disabling the composer: a bad layer count must not Fail() the whole
+//       pipeline, which would black the screen at app transitions)
 //   C18 per-eye degenerate policy (one broken eye must not smear its half)
 //   C19 subrect bounds (0.25..0.75 windows, SBS seam, clamped edges)
 //   C24 inverted bounds (Media Player's (0,1)-(1,0) full frame must compose)
@@ -442,7 +442,7 @@ int main() {
             Check(four, "C17 4 layers (kMaxLayers) accepted");
             // 5 layers: rejected WITHOUT disabling the composer (the old
             // Fail() path killed the whole pipeline for the rest of the
-            // session — a black-screen candidate when an app over-submits).
+            // session: a black-screen candidate when an app over-submits).
             bool five = cc.compose.Compose(
                 { gRed, gRed, gRed, gRed, gRed },
                 { gGreen, gGreen, gGreen, gGreen, gGreen },
@@ -468,7 +468,7 @@ int main() {
         if (cc.ready) {
             // LEFT degenerate (zero-width window), RIGHT valid: the layer's
             // valid half must still compose and the degenerate half must
-            // neither smear (the startup bug) nor black out — lower layers
+            // neither smear nor black out: lower layers
             // (here: the render clear) show through it.
             bool composed = cc.compose.Compose(
                 { gRed }, { gGreen },
@@ -496,7 +496,7 @@ int main() {
                 { LayerRect{ 0, 0, 0, 0 } }, { LayerRect{ 0, 0, 0, 0 } });
             Check(bd, "C18 both-degenerate layer set still composes (skipped)");
             // Zero-size eye images: rejected WITHOUT disabling the composer
-            // (vkCreateImage(0x0) used to Fail() the whole pipeline).
+            // (vkCreateImage(0x0) must not Fail() the whole pipeline).
             GpuImage bad = gRed; bad.width = 0; bad.height = 0;
             auto [lb, rb] = fullRects();
             bool zeroSize = cc.compose.Compose({ bad }, { gGreen }, lb, rb);
@@ -542,7 +542,7 @@ int main() {
                 // clamp to the window's edge texel (no wrap, no garbage).
                 Check(yStart > 20.0f && yStart < 130.0f, "C19 left edge lands inside the gradient's low end");
                 // SBS seam: x=255 belongs to the left rect's last texel, x=256
-                // to the right rect's first — both are valid ramp values, and
+                // to the right rect's first: both are valid ramp values, and
                 // neither side may bleed black across the seam.
                 float seamL = (float)nv12[(size_t)64 * 512 + 255];
                 float seamR = (float)nv12[(size_t)64 * 512 + 256];
@@ -555,7 +555,7 @@ int main() {
     // ---- C24: inverted full-frame bounds ----
     // SteamVR Media Player submits (0,1)-(1,0) for a full frame. Without
     // normalization both eyes look zero-height, the layer is skipped and the
-    // NV12 frame is the black render clear — the phone showed one good frame
+    // NV12 frame is the black render clear: the phone showed one good frame
     // then black. Pin the composed result, not just the helper.
     {
         ComposeCase cc = MakeComposer(512, 256);
@@ -580,7 +580,7 @@ int main() {
         }
     }
 
-    // ---- C37: determinism — two composes -> bit-identical NV12 ----
+    // ---- C37: determinism: two composes -> bit-identical NV12 ----
     {
         ComposeCase cc = MakeComposer(512, 256);
         Check(cc.ready, "C37 composer setup");
@@ -748,7 +748,7 @@ int main() {
                     if (ret == 256) {
                         // Compare: mean absolute luma difference must be tiny
                         // (both are BT.601; the GPU path is fixed-point, sws
-                        // rounds differently — bit-exactness is NOT the
+                        // rounds differently: bit-exactness is NOT the
                         // contract, visible content equality is).
                         long diff = 0;
                         const uint8_t* yG = nv12G;

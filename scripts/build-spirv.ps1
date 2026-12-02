@@ -1,14 +1,23 @@
-# Generates the Vulkan SPIR-V headers for the compose/nv12 shaders with dxc,
-# mirroring the Linux shader pipeline in driver_cardboardplusplus/CMakeLists.txt
+# build-spirv.ps1: generates the Vulkan SPIR-V headers for the driver shaders with dxc.
+#
+# Mirrors the Linux shader pipeline in driver_cardboardplusplus/CMakeLists.txt
 # (same dxc version, flags and header layout). The Windows .sln has no offline
-# shader step, so run this before msbuild — CI does it as a pre-build step and
-# scripts/compile-driver.ps1 calls it for local builds. Output: the three
-# CBPPSpirv_* headers under driver_cardboardplusplus/include/shaders/spirv.
+# shader step, so run this before msbuild; CI does it as a pre-build step and
+# scripts/compile-driver.ps1 calls it for local builds.
 #
 # Never translate DXBC at runtime through dxil-spirv: its BasicResourceMapping
 # assigns one descriptor set per resource with binding 0, which never matches
-# the single-set pipeline layouts in VulkanCompose, and translating the NV12
-# compute shader crashed the process.
+# the single-set pipeline layouts in VulkanCompose.
+#
+# Inputs: -DxcDir (directory already containing dxc.exe; otherwise dxc is
+#   downloaded from the DirectXShaderCompiler GitHub release into %TEMP%),
+#   -OutDir (default driver_cardboardplusplus/include/shaders/spirv).
+# Output: the three CBPPSpirv_* headers (compose_vs, compose_ps, nv12_cs).
+# Side effects: dxc download/extract under %TEMP% when needed. Failures are
+#   printed as ::error:: annotations for GitHub Actions.
+# Dependencies: PowerShell, network access (unless -DxcDir).
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes (regenerates the headers).
 param(
     [string]$DxcDir = "",   # Optional: directory that already contains dxc.exe
     [string]$OutDir = ""    # Optional: where the .spv.h headers are written

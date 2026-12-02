@@ -15,7 +15,7 @@ on. This persists across restarts via SharedPreferences.
 **Bridge:** Start with the `--debug` flag or set the env var:
 ```
 set CARDBOARD_DEBUG=1
-cardboard-bridge.exe --headless
+cardboard-bridge-svc --headless   # cardboard-bridge-svc.exe on Windows
 ```
 Or toggle at runtime via REST:
 ```
@@ -26,7 +26,10 @@ curl -X POST http://127.0.0.1:8567/debug -d "{\"enabled\":true}"
 ```
 set CARDBOARD_DEBUG=1
 ```
-Then restart SteamVR. The driver checks the env var once at DLL load.
+Then restart SteamVR. The driver checks the env var once at DLL load. The
+driver-owned setting `debug.log_level` (`verbose`) switches verbose logging at
+runtime without a restart (`POST /settings/set {"id":"debug.log_level","value":"verbose"}`).
+Driver log on Linux: `~/.local/share/Steam/logs/vrserver.txt` (native Steam).
 
 ### 2. Collect logs
 

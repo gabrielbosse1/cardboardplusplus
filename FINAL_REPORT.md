@@ -1,5 +1,9 @@
 # Cardboard++ — UI Refinement Pass: Final Report
 
+> **Historical record.** This file documents a past work phase and is kept for
+> history only; it does not describe the current code. Current behavior:
+> `ARCHITECTURE.md`, `PROTOCOL.md`, `DESIGN.md`, `docs/LINUX_PORT.md`.
+
 Branch: `arena/f51061c8-cardboardplusplus` (PR #16) · Base: `0c6fccd` · 9 commits, 37 files, +4031/−738.
 
 ## 1. Completed tasks

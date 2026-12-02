@@ -1,3 +1,19 @@
+# stage-bridge-files.ps1: stages the bridge payload the Windows installers ship.
+#
+# Builds the bridge, then stages the exe, mediapipe_server.py, the hand model
+# and an embedded Python with the sidecar requirements preinstalled, and
+# zips the result. The Inno web installer downloads this zip at install time
+# (stable release asset name bridge-files.zip); compile-msi.ps1 embeds the
+# staged directory.
+#
+# Inputs: -Release (release bridge build), -SkipPython (stage without the
+#   embedded Python; the stage dir is wiped first, so nothing is reused).
+# Output: installer\stage\ (recreated each run) and installer\dist\bridge-files.zip.
+# Side effects: downloads the embedded CPython zip from python.org,
+#   get-pip.py from bootstrap.pypa.io and the requirements from PyPI.
+# Dependencies: Rust stable, curl.exe, network access.
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes.
 param([switch]$Release, [switch]$SkipPython)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot

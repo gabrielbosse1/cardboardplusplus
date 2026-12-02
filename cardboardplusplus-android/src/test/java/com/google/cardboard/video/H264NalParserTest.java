@@ -4,12 +4,12 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 /**
- * Tests for {@link H264NalParser} — the raw bitstream parser that extracts SPS/PPS NAL units
+ * Tests for {@link H264NalParser}: the raw bitstream parser that extracts SPS/PPS NAL units
  * and parses SPS dimensions. These tests use synthetic H.264 access units and verify the
  * parser correctly handles start code scanning, NAL type detection, and SPS decoding.
  *
  * <p>If the driver fails to send PPS or SPS, extractNal returns null and the decoder
- * stays unconfigured — this is the lazy-configuration safety net.
+ * stays unconfigured: this is the lazy-configuration safety net.
  */
 public class H264NalParserTest {
 
@@ -21,7 +21,7 @@ public class H264NalParserTest {
         (byte) 0xF8, 0x28, 0x32, 0x00 // RBSP
     };
 
-    // Synthetic PPS (4-byte start code — avoids false SC when concatenated after SPS)
+    // Synthetic PPS (4-byte start code: avoids false SC when concatenated after SPS)
     private static final byte[] PPS_NAL = {
         0x00, 0x00, 0x00, 0x01, // 4-byte start code
         0x68,                   // NAL header: type 8 (PPS)

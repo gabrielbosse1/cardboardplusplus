@@ -8,6 +8,10 @@ driver + bridge end to end.
 Follow the steps in order. Each section is self-contained so you can jump to
 what you need.
 
+> **Status:** Linux support is experimental and only partly verified (one AMD
+> host, no phone or HMD end to end). What is and is not verified is tracked in
+> `docs/LINUX_PORT.md`.
+
 > **Fast path:** `bash scripts/install-linux.sh` installs the matching packages
 > for your distro and then the driver, bridge, MediaPipe venv, desktop entry and
 > SteamVR registration in one pass. Use `--no-deps` if packages are already
@@ -114,6 +118,8 @@ dxc --version
 ## 1. Clean the Current Setup
 
 Remove any previous Cardboard++ installation so you start from a known state.
+`bash scripts/uninstall-linux.sh --purge-data` does the per-user part (see 3d);
+the manual steps below also cover caches and older layouts.
 
 ### Remove the driver from SteamVR
 
@@ -124,17 +130,17 @@ pkill -x vrmonitor 2>/dev/null || true
 pkill -x vrwatchdog 2>/dev/null || true
 sleep 2
 
+# Unregister the driver from vrpathreg (SteamVR's external-driver registry)
+# BEFORE deleting the directory. openvr.vrpaths is JSON: use vrpathreg
+# instead of editing it by hand.
+VRPATHREG="$HOME/.local/share/Steam/steamapps/common/SteamVR/bin/vrpathreg.sh"   # or $OPENVR_DIR/bin/vrpathreg.sh
+if [ -x "$VRPATHREG" ]; then
+    "$VRPATHREG" removedriver "$HOME/.local/share/SteamVR/drivers/cardboardplusplus"
+    "$VRPATHREG" show | grep -i cardboard || echo "  (no cardboardplusplus entry)"
+fi
+
 # Remove the driver directory
 rm -rf "$HOME/.local/share/SteamVR/drivers/cardboardplusplus"
-
-# Remove the driver from vrpathreg (SteamVR's external-driver registry)
-if [ -f "$HOME/.config/openvr/openvr.vrpaths" ]; then
-    echo "Check openvr.vrpaths for cardboardplusplus entries:"
-    grep -i cardboard "$HOME/.config/openvr/openvr.vrpaths" || echo "  (none found)"
-    # Remove any line referencing cardboardplusplus, then save
-    sed -i '/cardboardplusplus/d' "$HOME/.config/openvr/openvr.vrpaths"
-    echo "Removed cardboardplusplus from openvr.vrpaths"
-fi
 ```
 
 ### Remove the bridge app
@@ -285,64 +291,78 @@ cargo test -- --test-threads=1
 
 ## 3. Test the Installer
 
-The installer (`scripts/install-driver-linux.sh`) installs **both** the driver
-and the bridge app (with a desktop entry and icon). It adapts to the system:
+`scripts/install-linux.sh` is the entry point. With no options it installs the
+distro packages (sudo/doas), then runs the per-component installers: MediaPipe
+venv, driver, bridge, SteamVR registration. Every install is per-user.
 
-- **Desktop environment present** → installs `.desktop` entry and icons
-- **No desktop (headless)** → skips `.desktop` and icons (driver still installs)
-- **Rust installed + bridge built** → installs the bridge binary + desktop entry
-- **No Rust / no bridge binary** → installs the driver, skips the bridge app,
-  and tells you how to build it
+| Option | Effect |
+|--------|--------|
+| `--no-deps` | skip the distro packages |
+| `--driver` | `scripts/install-driver-linux.sh` only (driver slot, vrpathreg, launcher entry) |
+| `--bridge`, `--desktop` | `scripts/install-bridge-linux.sh` (builds with cargo unless `--no-build`) |
+| `--mediapipe` | `scripts/install-mediapipe-linux.sh` (per-user venv) |
+| `--steamvr` | `scripts/install-steamvr-linux.sh` (register + enable, clear safe mode) |
+| `--all` | driver + bridge + mediapipe + steamvr |
+| `--start` | launch SteamVR afterwards (never by default) |
+| `--no-build` | use prebuilt binaries |
+| `--uninstall` | run `scripts/uninstall-linux.sh` instead |
+
+Each script's header documents its inputs, outputs and side effects. The
+installers never stop a running SteamVR unless `CBPP_ALLOW_STOP_STEAMVR=1`.
 
 ### 3a. Install
 
 ```bash
 cd /path/to/cardboardplusplus
-bash scripts/install-driver-linux.sh
+scripts/compile-driver-linux.sh        # builds driver_cardboardplusplus/build/libdriver_cardboardplusplus.so
+bash scripts/install-linux.sh          # or --no-deps if the packages are installed
 ```
 
-**What the installer does:**
+**What gets installed:**
 
 | Path | Contents |
 |------|----------|
-| `~/.local/share/SteamVR/drivers/cardboardplusplus/` | SteamVR driver |
-| `~/.local/share/SteamVR/drivers/cardboardplusplus/bin/linux64/driver_cardboardplusplus.so` | Driver shared object |
-| `~/.local/share/SteamVR/drivers/cardboardplusplus/driver.vrdrivermanifest` | Driver manifest |
-| `~/.local/share/SteamVR/drivers/cardboardplusplus/resources/` | Controller profile, bindings |
-| `~/.local/bin/cardboard-bridge-svc` | Bridge binary (if built) |
-| `~/.local/share/applications/cardboardplusplus.desktop` | App launcher entry (if DE present) |
+| driver slot (see below) | `bin/linux64/driver_cardboardplusplus.so` (+ bundled non-system libs), `driver.vrdrivermanifest`, `resources/` |
+| `~/.local/bin/cardboard-bridge-svc` | Bridge binary |
+| `${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus/` | `mediapipe_server.py`, `models/hand_landmarker.task`, `mediapipe-venv/`, `driver/` (bundle for the in-app Install button), `setup.done` (written by the bridge after its first-run wizard) |
+| `~/.local/share/applications/cardboardplusplus.desktop` | Launcher entry ("Cardboard++ Bridge") |
 | `~/.local/share/icons/hicolor/<size>/apps/cardboardplusplus.png` | App icon (all available sizes) |
+
+**Driver slot.** `install-driver-linux.sh` installs into the directory already
+registered with SteamVR's `vrpathreg` for `cardboardplusplus` when one exists
+(on the test host this was `~/.local/share/CardboardPlusPlus/drivers/cardboardplusplus`),
+otherwise into `~/.local/share/SteamVR/drivers/cardboardplusplus`. The previous
+`.so` is kept as `driver_cardboardplusplus.so.bak.<time>`. Find the active slot
+with:
+
+```bash
+"$OPENVR_DIR/bin/vrpathreg.sh" show | grep -i cardboard
+```
+
+To replay the first-run wizard, delete `setup.done` from the data directory.
 
 ### 3b. No Rust installed
 
-If Rust is not installed, the installer will:
-1. Install the driver (`.so`, manifest, resources) — **fully functional**
-2. Skip the bridge binary and print instructions:
-   ```
-   Bridge binary NOT found in bridge/target/ — the desktop entry will not
-   launch until you build it:
-     1. Install Rust:  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-     2. Build the bridge:  cd bridge && cargo build --release
-     3. Re-run this installer
-   ```
-
-**To complete the setup later**, install Rust, build the bridge, and re-run
-the installer. The driver does not need to be rebuilt — only the bridge needs
-to be built and the installer re-run to pick it up.
+The driver does not need Rust. `install-bridge-linux.sh` warns when `cargo` is
+missing and then fails if no built bridge binary exists
+(`bridge/target/{release,debug}/cardboard-bridge-svc`, or `CBPP_BRIDGE_BIN`).
+Install the driver alone with `bash scripts/install-linux.sh --driver`, then
+later install Rust (https://rustup.rs) and run
+`bash scripts/install-linux.sh --bridge --no-deps`.
 
 ### 3c. Verify the installation
 
-**Verify the driver layout:**
+**Verify the driver layout** (set `ROOT` to the active driver slot from 3a):
 
 ```bash
-ROOT="$HOME/.local/share/SteamVR/drivers/cardboardplusplus"
+ROOT="$HOME/.local/share/SteamVR/drivers/cardboardplusplus"   # or the registered slot
 
 [ -f "$ROOT/bin/linux64/driver_cardboardplusplus.so" ] || echo "FAIL: driver .so missing"
 [ -f "$ROOT/driver.vrdrivermanifest" ] || echo "FAIL: manifest missing"
 [ -f "$ROOT/resources/controller_profile.json" ] || echo "FAIL: controller profile missing"
 ```
 
-**Verify the bridge app (if Rust was installed):**
+**Verify the bridge app:**
 
 ```bash
 [ -x "$HOME/.local/bin/cardboard-bridge-svc" ] || echo "FAIL: bridge binary missing"
@@ -385,6 +405,16 @@ repo (separate from `resources/`, which holds SteamVR driver files only).
    ```
 3. Log out and back in (or restart the desktop session) so the launcher
    rescans `~/.local/share/applications`.
+
+### 3d. Uninstall
+
+```bash
+bash scripts/uninstall-linux.sh             # driver slots, bridge, launcher entry, icons
+bash scripts/uninstall-linux.sh --purge-data  # also the MediaPipe venv and setup.done
+```
+
+It deregisters and removes the two known driver slots listed above, never
+stops SteamVR, and leaves distro packages installed.
 
 ---
 
@@ -503,17 +533,16 @@ pkill -x vrmonitor 2>/dev/null || true
 pkill -x vrwatchdog 2>/dev/null || true
 sleep 3
 
-# Remove the driver's vrsettings entry (forces SteamVR to re-read the manifest)
+# Inspect the driver's vrsettings entry (read-only)
 VRSETTINGS="$HOME/.local/share/Steam/steamapps/common/SteamVR/config/steamvr.vrsettings"
 if [ -f "$VRSETTINGS" ]; then
     echo "Checking steamvr.vrsettings for cardboardplusplus:"
     grep -A3 "driver_cardboardplusplus" "$VRSETTINGS" || echo "  (no entry — will be created on launch)"
 fi
 
-# Remove the driver from vrpathreg
-if [ -f "$HOME/.config/openvr/openvr.vrpaths" ]; then
-    sed -i '/cardboardplusplus/d' "$HOME/.config/openvr/openvr.vrpaths"
-fi
+# Unregister the driver from vrpathreg (do not edit openvr.vrpaths by hand)
+VRPATHREG="$HOME/.local/share/Steam/steamapps/common/SteamVR/bin/vrpathreg.sh"   # or $OPENVR_DIR/bin/vrpathreg.sh
+[ -x "$VRPATHREG" ] && "$VRPATHREG" removedriver "$HOME/.local/share/SteamVR/drivers/cardboardplusplus"
 
 # Remove the driver directory (keep the installer to re-install)
 rm -rf "$HOME/.local/share/SteamVR/drivers/cardboardplusplus"
@@ -529,10 +558,14 @@ cd /path/to/cardboardplusplus
 bash scripts/install-driver-linux.sh
 ```
 
+The installer already registers the slot with `vrpathreg` and enables it in
+`steamvr.vrsettings`; the two manual steps below are only for checking or
+repairing a slot by hand (use the active slot from 3a if it is not the default).
+
 **Register the driver with SteamVR** (if not auto-discovered):
 
 ```bash
-VRPATHREG="$HOME/.local/share/Steam/steamapps/common/SteamVR/bin/linux64/vrpathreg"
+VRPATHREG="$HOME/.local/share/Steam/steamapps/common/SteamVR/bin/vrpathreg.sh"   # or $OPENVR_DIR/bin/vrpathreg.sh
 if [ -x "$VRPATHREG" ]; then
     "$VRPATHREG" adddriver "$HOME/.local/share/SteamVR/drivers/cardboardplusplus"
     "$VRPATHREG" show
@@ -578,7 +611,8 @@ fi
 - The driver should register a virtual HMD and controller devices
 - No `Failed to open` or `Hmd Not Found` errors related to cardboardplusplus
 
-**If the driver fails to load:**
+**If the driver fails to load** (paths below use the default slot; substitute
+the active slot from 3a if the driver is registered elsewhere):
 
 1. Check that `driver.vrdrivermanifest` exists at the driver root:
    ```bash
@@ -768,20 +802,16 @@ With SteamVR + driver + phone all running:
 ## Quick Reference
 
 ```bash
-# Clean everything
-pkill -x vrserver; pkill -x vrmonitor; pkill -f cardboard-bridge-svc
-rm -rf ~/.local/share/SteamVR/drivers/cardboardplusplus
-rm -f ~/.local/bin/cardboard-bridge-svc ~/.local/share/applications/cardboardplusplus.desktop
-find ~/.local/share/icons/hicolor -name 'cardboardplusplus.png' -delete 2>/dev/null
-sed -i '/cardboardplusplus/d' ~/.config/openvr/openvr.vrpaths 2>/dev/null
+# Clean everything (quit SteamVR and the bridge first)
+bash scripts/uninstall-linux.sh --purge-data
 
 # Build
 export OPENVR_DIR="$HOME/.local/share/Steam/steamapps/common/SteamVR"
 bash scripts/compile-driver-linux.sh
 cd bridge && cargo build --release && cd ..
 
-# Install
-bash scripts/install-driver-linux.sh
+# Install (driver + bridge + MediaPipe + SteamVR registration, no distro packages)
+bash scripts/install-linux.sh --no-deps --no-build
 
 # Test bridge (headless)
 cardboard-bridge-svc --headless &

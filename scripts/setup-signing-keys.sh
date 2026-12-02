@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
+# setup-signing-keys.sh: creates the Android signing keys and stores them as GitHub secrets.
+#
 # Generates the two Android signing keys (debug + release) with fully random
 # passwords and stores them on GitHub as encrypted Actions secrets. The
-# keystore files never enter the repo or chat — only their base64 form and
+# keystore files never enter the repo or chat; only their base64 form and
 # passwords are uploaded, encrypted at rest, and materialized only on CI
-# runners.
+# runners (.github/workflows/{gradle,release}.yml).
 #
 # Toolchain: uses `keytool` (JDK) when present; otherwise falls back to
 # `openssl` to build PKCS12 keystores. Both produce a standard PKCS12 file
@@ -22,6 +24,13 @@
 #   bash scripts/setup-signing-keys.sh                 # auto-detect repo
 #   bash scripts/setup-signing-keys.sh --repo owner/name
 #   bash scripts/setup-signing-keys.sh --dry-run       # print, do not upload
+#
+# Dependencies: bash, openssl, base64, gh (authenticated; not needed for
+#   --dry-run), keytool (optional). OS: Linux or Git Bash (GNU base64 -w).
+# Side effects: overwrites the seven repository secrets (rotates both keys:
+#   APKs signed with the old release key can no longer be upgraded in place).
+#   Keystores live only in a temp dir that is removed on exit.
+# Working directory: any. Idempotent: NO (every run mints new keys).
 set -euo pipefail
 
 REPO=""

@@ -1,7 +1,24 @@
 #!/usr/bin/env bash
-# Build the Linux SteamVR driver. Produces build/libdriver_cardboardplusplus.so.
-# Locates SteamVR's openvr_api.so across native/Flatpak/Snap layouts and
-# bootstraps dxc into the per-user data dir when it is not on PATH.
+# compile-driver-linux.sh: builds the Linux SteamVR driver (.so) with CMake.
+#
+# Locates SteamVR's openvr_api.so (native, Flatpak, Snap), uses dxc from PATH
+# or downloads DirectXShaderCompiler into the per-user data dir, then
+# configures and builds driver_cardboardplusplus/ (Release), passing the CMake
+# variables CBPP_OPENVR_DIR and CBPP_DXC_EXE.
+# It does not bake DriverVersion.h; run scripts/bake-driver-version.sh first
+# for a numbered build (otherwise the committed "dev" is reported).
+#
+# Inputs: OPENVR_DIR (optional, SteamVR root); extra arguments are passed to
+#   the CMake configure step.
+# Output: driver_cardboardplusplus/build/libdriver_cardboardplusplus.so.
+# Side effects: CMake build tree in driver_cardboardplusplus/build/; dxc
+#   download into ${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus/dxc/ when missing.
+# Dependencies: bash, cmake, a C++17 compiler, pkg-config, FFmpeg + Vulkan +
+#   X11 dev packages (scripts/install-linux.sh --deps installs them), curl
+#   or wget for the dxc download.
+# Idempotent: yes (incremental CMake build).
+# OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
+# All installs are per-user (no root) unless noted.
 set -euo pipefail
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 here="$(cd "${scripts_dir}/.." && pwd)"

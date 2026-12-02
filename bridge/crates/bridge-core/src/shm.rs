@@ -1,6 +1,4 @@
-use bridge_shm::{
-    BridgeConsumer, BridgeMessage, CMD_REGION_SIZE, MemError, CmdProducer, payload,
-};
+use bridge_shm::{BridgeConsumer, BridgeMessage, MemError};
 /// Read side of the driver status ring with cumulative counters for the
 /// diagnostics tab. Opened once at bridge startup; drain() is polled.
 pub struct ShmService {
@@ -45,56 +43,5 @@ impl ShmService {
         self.dropped_total += cur.saturating_sub(self.dropped_seen);
         self.dropped_seen = cur;
         out
-    }
-}
-/// Write side of the command ring: pushes Stream-tab settings to the driver.
-/// Latest-wins — the driver only honors the highest `seq` it has seen.
-pub struct SettingsChannel {
-    producer: CmdProducer,
-}
-impl SettingsChannel {
-    /// Creates (or attaches to) the command region. Called once at startup
-    /// alongside ShmService::open.
-    pub fn open() -> Result<Self, MemError> {
-        Ok(Self {
-            producer: CmdProducer::open(CMD_REGION_SIZE)?,
-        })
-    }
-    /// Publishes one settings snapshot; `encoder` is the numeric EncoderChoice
-    /// id, `stream_enabled` gates the driver emit loop. Returns the sequence
-    /// number so callers can confirm the driver consumed it.
-    pub fn push(
-        &mut self,
-        width: u32,
-        height: u32,
-        fps: u32,
-        bitrate_kbps: u32,
-        encoder: u32,
-        stream_enabled: u32,
-    ) -> u64 {
-        let mut s = payload::SettingsChange {
-            width,
-            height,
-            fps,
-            bitrate_kbps,
-            encoder,
-            stream_enabled,
-            seq: 0,
-        };
-        s.seq = self.producer.write_seq() + 1;
-        self.producer.publish_settings(&s)
-    }
-}
-/// Short log/DB tag for a message variant. Used when draining batches into
-/// the ring log and diagnostics counters.
-pub fn msg_tag(msg: &BridgeMessage) -> &'static str {
-    match msg {
-        BridgeMessage::TextureSetCreated(_) => "texture_set_created",
-        BridgeMessage::FrameSubmitted(_) => "frame_submitted",
-        BridgeMessage::CapReported(_) => "cap_reported",
-        BridgeMessage::Pose(_) => "pose",
-        BridgeMessage::ControllerInput(_) => "controller_input",
-        BridgeMessage::Telemetry(_) => "telemetry",
-        BridgeMessage::Unknown { .. } => "unknown",
     }
 }

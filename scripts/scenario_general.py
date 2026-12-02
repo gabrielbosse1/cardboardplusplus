@@ -1,8 +1,13 @@
-# Scenario: General page under the harness (T11 verification).
+# scenario_general.py: General page under the UI harness.
 # Mirrors main.rs on_set_theme / on_set_language in Python (no Rust in this
 # process): normalize + set the driving props so theme/language switches
 # render live. Also seeds settings-rows (like settings_service does in the
 # real app) so schema-backed rows render and preset staging is observable.
+#
+# Experimental local UI tooling, not used by CI. Loaded by
+# scripts/mcp_harness.py --setup=<this file>, which exec's it with `win`/`mod`
+# in scope; it cannot run on its own. Inputs: none. Side effects: only on the
+# harness window state. OS/working directory: as mcp_harness.py. Idempotent: yes.
 
 bs = win.BridgeState
 

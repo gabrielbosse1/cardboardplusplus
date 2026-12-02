@@ -1,10 +1,19 @@
-# Full Windows e2e automation, one command:
-#   1. live pass  - starts SteamVR + the bridge if needed, drives the real
-#                   driver over REST, then tears the stack back down so the
-#                   fixed UDP ports are free.
-#   2. fake pass  - real bridge binary + fake driver/phone/sidecar, serial.
-# -FakeOnly skips the live pass. Requires the driver installed
-#   (scripts/install-driver.ps1) for the live pass.
+# e2e.ps1: full Windows end-to-end test run.
+#
+#   1. live pass  starts SteamVR + the bridge if needed, drives the real
+#                 driver over REST, then tears the stack back down so the
+#                 fixed UDP ports are free (CBPP_E2E_LIVE=1 for the tests).
+#   2. fake pass  real bridge binary + fake driver/phone/sidecar, serial.
+#
+# Inputs: -FakeOnly (skip the live pass). CARDBOARD_BRIDGE_PORT is honored.
+#   The live pass needs the driver installed (scripts/install-driver.ps1)
+#   and SteamVR at the default Steam path (hardcoded; see AGENTS.md pitfall 13).
+# Output: cargo test results; exit code = test result.
+# Side effects: starts SteamVR and the bridge, then force-stops the bridge
+#   and SteamVR processes (vrserver --quit, then Stop-Process) to free ports.
+# Dependencies: Rust stable, SteamVR (live pass).
+# OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
+# Idempotent: yes.
 param(
     [switch]$FakeOnly
 )

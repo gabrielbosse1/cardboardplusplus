@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
-# SteamVR integration for Linux: locate SteamVR, register our driver, clear the
-# safe-mode block, and optionally start SteamVR.
+# install-steamvr-linux.sh: SteamVR integration for an installed driver.
+#
+# Locates SteamVR (native, Flatpak, Snap), registers the installed driver
+# slot with vrpathreg, enables it and clears SteamVR's safe-mode block in
+# steamvr.vrsettings, and with --start launches SteamVR.
+#
+# Options: --start (launch SteamVR via the Steam client, falling back to
+#   vrmonitor.sh). Inputs: OPENVR_DIR overrides discovery.
+# Output: none besides SteamVR config changes. Warns (exit 0) when SteamVR or
+#   the driver slot is missing.
+# Side effects: vrpathreg registration; steamvr.vrsettings edit; starts
+#   SteamVR only with --start. Never stops SteamVR.
+# Dependencies: bash, coreutils, SteamVR installed.
+# Idempotent: yes.
+# OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
+# All installs are per-user (no root) unless noted.
 set -euo pipefail
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/linux-common.sh

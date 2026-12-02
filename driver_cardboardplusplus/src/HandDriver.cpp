@@ -16,8 +16,8 @@ static constexpr int kBoneCount = 31;
 // compositor all bind /skeleton/hand/* for it). Bindings always reference the leaf paths of a
 // component (/input/a/click, /input/trigger/value, /input/grip/force), never the bare profile
 // parent, so every component this device publishes is created at its leaf path.
-// oculus_touch was tried and reverted: it wins nothing visually, and without a render model
-// SteamVR falls back to its root vr_controller_vive_1_5 and draws a Vive wand where the hand is.
+// oculus_touch is not used: it wins nothing visually, and without a render model SteamVR
+// falls back to its root vr_controller_vive_1_5 and draws a Vive wand where the hand is.
 // SteamVR's own UI cannot draw a hand either way - its compositor action manifest declares no
 // skeleton action at all - so the type is chosen purely to keep bindings resolving.
 static const char* kControllerType = "knuckles";

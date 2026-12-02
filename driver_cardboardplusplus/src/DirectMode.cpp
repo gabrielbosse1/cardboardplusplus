@@ -389,11 +389,10 @@ void HmdDriver::Present(vr::SharedTextureHandle_t syncTexture)
         }
         // Acquire + copy PER LAYER with a 40 ms mutex bound. WAIT_TIMEOUT and
         // WAIT_ABANDONED are positive HRESULTs, but do not grant the mutex.
-        // The old all-or-nothing path with 200 ms waits stalled Present for
-        // up to 200 ms x 2 x layers when an app tore down while holding its
-        // mutexes - SteamVR reprojected (purple) and the picture froze for
-        // seconds. One stuck layer now costs at most 80 ms and loses only its
-        // own half of one frame; the other layers still compose.
+        // An app tearing down while holding its mutexes must not stall
+        // Present long enough for SteamVR to reproject: one stuck layer costs
+        // at most 80 ms (two eyes) and loses only its own half of one frame;
+        // the other layers still compose.
         copied.reserve(resolved.size());
         for (size_t i = 0; i < resolved.size(); i++) {
             LayerCopy& c = m_layerCopies[i];

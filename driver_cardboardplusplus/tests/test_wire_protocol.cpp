@@ -506,8 +506,8 @@ static void test_idr_insertion_idr_already_present() {
 }
 static void test_idr_insertion_sei_before_idr() {
     // Hardware-encoder layout: SPS PPS SEI IDR. A start code follows PPS, so the
-    // repair must not fire; the old logic inserted an empty IDR NAL between PPS
-    // and SEI, corrupting the keyframe access unit.
+    // repair must not fire: inserting an empty IDR NAL between PPS and SEI
+    // would corrupt the keyframe access unit.
     uint8_t data[] = {
         0x00, 0x00, 0x00, 0x01, 0x67,
         0x42, 0x00, 0x1E,

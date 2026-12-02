@@ -179,9 +179,9 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
     super.onResume();
     resumeSessionFlow();
   }
-  // Shared by onResume and the storage-grant callback. The old callback
-  // called onResume() directly, re-running super.onResume() outside the
-  // lifecycle and double-initializing GL view state.
+  // Shared by onResume and the storage-grant callback. The callback must not
+  // call onResume() itself: that re-runs super.onResume() outside the
+  // lifecycle and double-initializes GL view state.
   private void resumeSessionFlow() {
     DebugLog.setGlobalEnabled(appSettings.isDebugLogging());
     DBG.i("resumeSessionFlow, debug=%b", appSettings.isDebugLogging());
@@ -271,8 +271,8 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
   // Requests storage (pre-Q) then camera permission in order. True means
   // "hold the session": onResume returns and the grant callback starts it.
   // Camera is OPTIONAL: once the user has denied it we never re-prompt and
-  // the session starts without passthrough (the old code held the session
-  // forever after a denial, leaving a black screen with no way forward).
+  // the session starts without passthrough, so a denial never leaves the
+  // user on a black screen.
   private boolean delayResumeUntilPermissionsGranted() {
     if (VERSION.SDK_INT < VERSION_CODES.Q && !permissionManager.isReadExternalStorageGranted()) {
       permissionManager.requestReadExternalStorage();

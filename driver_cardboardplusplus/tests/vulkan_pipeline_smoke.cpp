@@ -1,8 +1,9 @@
-// TEMP DIAGNOSTIC — runs VulkanCompose's exact pipeline construction headlessly
-// on a software Vulkan implementation (lavapipe) and verifies the compose+NV12
+// Headless smoke test: runs VulkanCompose's exact pipeline construction on a
+// software Vulkan implementation (lavapipe) and verifies the compose+NV12
 // shaders end to end. No OpenVR/D3D dependency: everything VulkanCompose builds
 // at Setup/SetupNv12 time is recreated here from the same generated SPIR-V
-// headers. Remove before final merge together with the CI step that runs it.
+// headers, so it must be kept in sync with VulkanCompose by hand. Run by
+// .github/workflows/linux-driver.yml.
 //
 // Build (Linux CI): g++ -std=c++17 -I driver_cardboardplusplus/build/spirv \
 //   -o vk_smoke tests/vulkan_pipeline_smoke.cpp -lvulkan
@@ -124,7 +125,7 @@ static BufRes MakeHostBuffer(VkDevice dev, VkPhysicalDevice phys, VkDeviceSize s
 //
 // Outside SteamVR the OpenVR driver context is a null static pointer, and the
 // inline vr::VRDriverLog()/VRSettings()/... accessors dereference it before
-// their own null checks can help — the first log call would segfault. Install
+// their own null checks can help: the first log call would segfault. Install
 // a stub context whose GetGenericInterface always returns null: every accessor
 // then resolves to null and the code paths fall back to stderr logging, which
 // is exactly the "log host unavailable" state drivers run in at startup.
@@ -306,9 +307,9 @@ static void RunRealComponentPhase() {
               "phase B host copy corners: left red / right green");
     }
 
-    // Degenerate-bounds regression: the startup smear. A layer with zero-area
-    // rects must be skipped, leaving the cleared target (Y ~ 16 for BT.601
-    // black) instead of a stretched texel row.
+    // Degenerate bounds: a layer with zero-area rects must be skipped,
+    // leaving the cleared target (Y ~ 16 for BT.601 black) instead of a
+    // stretched texel row.
     printf("[B] degenerate compose\n");
     bool composedDeg = compose.Compose({ gl }, { gr },
                                        { LayerRect{ 0, 0, 0, 0 } }, { LayerRect{ 0, 0, 0, 0 } });
@@ -455,7 +456,7 @@ int main() {
     VkQueue queue = VK_NULL_HANDLE;
     vkGetDeviceQueue(dev, qfam, 0, &queue);
 
-    // Descriptor set layouts — mirror VulkanCompose::Setup / SetupNv12 exactly.
+    // Descriptor set layouts: mirror VulkanCompose::Setup / SetupNv12 exactly.
     VkDescriptorSetLayoutBinding gb[4] = {};
     gb[0] = { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
     gb[1] = { 1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
@@ -492,7 +493,7 @@ int main() {
     VkPipelineLayout csPipeLayout = VK_NULL_HANDLE;
     CheckResult(vkCreatePipelineLayout(dev, &cplci, nullptr, &csPipeLayout), "vkCreatePipelineLayout(cs)");
 
-    // Render pass — mirror VulkanCompose::Setup exactly.
+    // Render pass: mirror VulkanCompose::Setup exactly.
     VkAttachmentDescription ad = {};
     ad.format = VK_FORMAT_B8G8R8A8_UNORM;
     ad.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -541,7 +542,7 @@ int main() {
         CheckResult(vkCreateShaderModule(dev, &smci, nullptr, &sm[i]), label);
     }
 
-    // Graphics pipelines (opaque + alpha) — mirror Setup exactly.
+    // Graphics pipelines (opaque + alpha): mirror Setup exactly.
     VkPipeline gfxPipes[2] = {};
     for (int i = 0; i < 2; i++) {
         VkPipelineShaderStageCreateInfo stages[2] = {};
@@ -607,7 +608,7 @@ int main() {
         CheckResult(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, nullptr, &gfxPipes[i]), label);
     }
 
-    // Compute pipeline — mirror SetupNv12 exactly.
+    // Compute pipeline: mirror SetupNv12 exactly.
     VkComputePipelineCreateInfo cpci = {};
     cpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     cpci.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };

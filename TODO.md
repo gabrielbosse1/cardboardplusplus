@@ -1,5 +1,10 @@
 # CardboardPlusPlus — Implementation Task Ledger (this phase)
 
+> **Historical record.** This file documents a past work phase and is kept for
+> history only; it does not describe the current code. Current behavior:
+> `ARCHITECTURE.md`, `PROTOCOL.md`, `DESIGN.md`, `docs/LINUX_PORT.md`.
+> Milestone 7 (audio) was never started: no audio code exists in any component.
+
 > This file is the working TODO ledger for the current implementation phase.
 > Statuses: ☐ todo · ◐ in progress · ☑ done · ⛔ blocked · ⊘ skipped (justified)
 > One milestone block is worked at a time; every task gets tests before ☑.

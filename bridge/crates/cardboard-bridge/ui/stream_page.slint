@@ -19,24 +19,24 @@ import {
 } from "widgets.slint";
 import { ResolutionControl } from "resolution.slint";
 
-// Stream tab — preserves and refines the L-shaped composition:
+// Stream tab: preserves and refines the L-shaped composition:
 //   * Top-left: compact Link Pipeline & Telemetry strip (no nested metric cards).
 //   * Bottom-left: live 16:9 Headset Preview with inline local-preview switch and
 //     honest empty/offline/waiting states.
 //   * Right column: Quality Presets, Video Stream, Headset & Optics, and
 //     collapsible Advanced Encoder settings migrated from the former Driver Settings tab.
 //
-// §2 responsive behavior (StreamPage):
+// Responsive behavior (StreamPage):
 //   * Wide (content ≥ 780px ≈ window ≥ 900px): the L shape side-by-side. The
 //     status card can grow with the window (stretch 0.2 vs preview 1.0) instead
 //     of staying a rigid strip; the preview is aspect-fit (16:9 box letterboxed
 //     in the leftover area); the settings column is wider (300–460px).
-//   * Narrow (< 780px): a single scrolling column — status, full-width preview
+//   * Narrow (< 780px): a single scrolling column: status, full-width preview
 //     scaled proportionally (height = width × 9/16), then the settings panel
 //     (full width, no inner scroll; the outer ScrollView carries it).
 
 // Compact endpoint flow + tabular telemetry (left arm of the L). Can stretch
-// vertically in wide mode; content stays vertically centered (§2 growth).
+// vertically in wide mode; content stays vertically centered.
 component StreamStatusCard inherits Rectangle {
     min-height: top-inner.preferred-height;
     border-radius: Theme.radius-lg;
@@ -51,10 +51,10 @@ component StreamStatusCard inherits Rectangle {
         padding: 14px;
         spacing: 10px;
 
-        // §7 one integrated line: ● SteamVR Driver <state> — encoder/idle —
+        // One integrated line: ● SteamVR Driver <state> ─ encoder/idle ─
         // Phone <state/ip> ●. The connecting rule is accent while both ends
         // are live and dim otherwise; state is always carried by text (never
-        // color alone) — no badges, boxes, or arrow image.
+        // color alone). Offline is a neutral state, not an error colour.
         HorizontalLayout {
             spacing: 8px;
 
@@ -64,7 +64,7 @@ component StreamStatusCard inherits Rectangle {
                     width: 8px;
                     height: 8px;
                     border-radius: 4px;
-                    background: BridgeState.driver-connected ? Theme.ok : Theme.err;
+                    background: BridgeState.driver-connected ? Theme.ok : Theme.text-disabled;
                 }
             }
             Text {
@@ -76,7 +76,7 @@ component StreamStatusCard inherits Rectangle {
             }
             Text {
                 text: BridgeState.driver-connected ? I18n.status-online : I18n.status-offline;
-                color: BridgeState.driver-connected ? Theme.ok : Theme.err;
+                color: BridgeState.driver-connected ? Theme.ok : Theme.text-secondary;
                 font-size: 12px;
                 vertical-alignment: center;
             }
@@ -137,7 +137,8 @@ component StreamStatusCard inherits Rectangle {
         Divider {}
 
         // Single flat row of key live stream metrics. Values prefer runtime
-        // (active-*) readings; "—" means offline / no sample (§1, T2).
+        // (active-*) readings; "—" means offline / no sample. latency-ms is
+        // not measured by any component yet (always 0), so it shows "—".
         HorizontalLayout {
             spacing: 10px;
             TelemetryCell {
@@ -162,7 +163,7 @@ component StreamStatusCard inherits Rectangle {
             Rectangle { width: 1px; height: 32px; background: Theme.border; }
             TelemetryCell {
                 label: I18n.metric-latency;
-                value: BridgeState.latency-ms + " ms";
+                value: BridgeState.latency-ms > 0 ? BridgeState.latency-ms + " ms" : "—";
                 tone: BridgeState.latency-ms == 0 ? "normal"
                     : BridgeState.latency-ms < 35 ? "ok"
                     : BridgeState.latency-ms < 65 ? "warn"
@@ -171,8 +172,10 @@ component StreamStatusCard inherits Rectangle {
             Rectangle { width: 1px; height: 32px; background: Theme.border; }
             TelemetryCell {
                 label: I18n.metric-decode;
-                value: Math.round(BridgeState.net-decoded-fps) + " fps";
-                tone: BridgeState.net-stalls > 0 ? "warn" : "normal";
+                value: BridgeState.phone-connected
+                    ? Math.round(BridgeState.net-decoded-fps) + " fps"
+                    : "—";
+                tone: BridgeState.phone-connected && BridgeState.net-stalls > 0 ? "warn" : "normal";
             }
         }
     }
@@ -356,7 +359,7 @@ component StreamSettingsColumn inherits VerticalLayout {
         SectionHeader {
             title: I18n.section-presets;
             if BridgeState.settings-status != "ready" : StateTag {
-                text: I18n.driver-offline-tag;
+                text: I18n.settings-status-tag;
                 tone: "neutral";
             }
         }
@@ -384,9 +387,8 @@ component StreamSettingsColumn inherits VerticalLayout {
 
     Divider {}
 
-    // 2. Video Stream (Basic settings) — §3 groups: enable → resolution
-    // (T7's stepper slots in here) → fps/bitrate → adaptive + decoder caps →
-    // actions. Gaps 16px between groups; dividers between groups only.
+    // 2. Video Stream (Basic settings) groups: enable → resolution →
+    // fps/bitrate → adaptive + decoder caps → actions. Gaps 16px between groups; dividers between groups only.
     VerticalLayout {
         spacing: 16px;
         SectionHeader { title: I18n.section-video; }
@@ -398,7 +400,7 @@ component StreamSettingsColumn inherits VerticalLayout {
         if root.schema-loaded : VerticalLayout {
             spacing: 16px;
 
-            // Group A: enable toggle (label self-explanatory — desc hidden)
+            // Group A: enable toggle (label self-explanatory: desc hidden)
             VerticalLayout {
                 spacing: 0px;
                 for r in BridgeState.settings-rows : VerticalLayout {
@@ -412,8 +414,8 @@ component StreamSettingsColumn inherits VerticalLayout {
 
             Divider {}
 
-            // Group B: unified resolution control (§6 — preset dropdown,
-            // custom W×H entry, aspect link; replaces the two width/height rows)
+            // Group B: unified resolution control (preset dropdown, custom
+            // W×H entry, aspect link) for the stream width/height pair.
             ResolutionControl {
                 rows: BridgeState.settings-rows;
                 id-w: "stream.width";
@@ -428,7 +430,7 @@ component StreamSettingsColumn inherits VerticalLayout {
 
             Divider {}
 
-            // Group C: fps + bitrate (trivial rows — desc hidden)
+            // Group C: fps + bitrate (trivial rows: desc hidden)
             VerticalLayout {
                 spacing: 0px;
                 for r in BridgeState.settings-rows : VerticalLayout {
@@ -498,7 +500,7 @@ component StreamSettingsColumn inherits VerticalLayout {
         }
 
         // Divider between the last settings group and the actions row
-        // (schema mode — staged controls never had one here).
+        // (schema mode: staged controls never had one here).
         if root.schema-loaded : Divider {}
 
         // Link Test & Apply actions
@@ -545,8 +547,8 @@ component StreamSettingsColumn inherits VerticalLayout {
         if root.schema-loaded : VerticalLayout {
             spacing: 16px;
 
-            // Unified render resolution control (§6): preset dropdown,
-            // custom per-eye entry, aspect link — replaces the two rows.
+            // Unified render resolution control: preset dropdown, custom
+            // per-eye entry, aspect link.
             ResolutionControl {
                 rows: BridgeState.settings-rows;
                 id-w: "render.width_per_eye";
@@ -645,7 +647,7 @@ component StreamSettingsColumn inherits VerticalLayout {
 }
 
 // Surface container for the settings column. The ScrollView is unconditional
-// (a Rectangle's preferred-height ignores `if`-conditional children — that
+// (a Rectangle's preferred-height ignores `if`-conditional children: that
 // collapsed the stacked panel to 0) and preferred-height is bound straight to
 // the column: stacked mode then grows the panel to its content (the outer
 // page ScrollView carries it), while wide mode fills the column height and
@@ -675,7 +677,7 @@ component StreamSettingsPanel inherits Rectangle {
     }
 }
 
-// §2 responsive Stream tab: side-by-side L when there is room, single
+// Responsive Stream tab: side-by-side L when there is room, single
 // scrolling column below the breakpoint (never a horizontally clipped page).
 export component StreamPage inherits Rectangle {
     property <bool> schema-loaded: BridgeState.settings-rows.length > 0;

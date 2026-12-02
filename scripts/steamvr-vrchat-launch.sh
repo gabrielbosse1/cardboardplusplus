@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
-# Steam launch-option wrapper: makes sure SteamVR is Ready before VRChat starts.
-# Used as: /path/to/steamvr-vrchat-launch.sh %command%
+# steamvr-vrchat-launch.sh: Steam launch-option wrapper that waits for SteamVR.
+#
+# Used as the VRChat launch option `/path/to/steamvr-vrchat-launch.sh %command%`:
+# enables the driver, starts SteamVR when needed, waits for
+# SteamVRSystemState_Ready, then execs the game command it was given.
+# Not used by the installers or CI.
+#
+# Inputs: the game command line ("$@", supplied by Steam's %command%).
+# Side effects: steamvr.vrsettings edit, may start SteamVR, then replaces
+#   itself with the game process. Never stops SteamVR.
+# Dependencies: bash, pgrep, Steam + SteamVR.
+# Idempotent: yes.
+# OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
+# All installs are per-user (no root) unless noted.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/linux-common.sh

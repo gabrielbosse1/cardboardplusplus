@@ -41,7 +41,7 @@ installer/dist/
 # Debug + release signing keys live as GitHub Actions encrypted secrets
 # (CBPP_DEBUG_KEYSTORE_B64 / CBPP_RELEASE_KEYSTORE_B64), never in the repo.
 # The debug keystore file remains an optional local fallback; ignore it here.
-# See scripts/setup-release-signing.sh to store the keys on GitHub.
+# See scripts/setup-signing-keys.sh to store the keys on GitHub.
 *.pdb
 *.user
 .env

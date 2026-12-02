@@ -7,7 +7,7 @@
 //! earlier targets in the same `cargo test` invocation left on the port.
 mod support;
 use std::net::TcpStream;
-/// MediaPipe sidecar port — locked wire contract (AGENTS.md).
+/// MediaPipe sidecar port: locked wire contract (AGENTS.md).
 const PORT: u16 = 42073;
 
 #[test]

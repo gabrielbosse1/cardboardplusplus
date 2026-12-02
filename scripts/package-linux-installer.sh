@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Package the Linux installer in every format CI can produce:
-#   .tar.gz  — portable bundle (extract, then sudo ./install.sh)
-#   .deb     — Debian/Ubuntu payload + `cardboard-plusplus` entry point
-#   .rpm     — Fedora/RHEL payload + `cardboard-plusplus` entry point
+# package-linux-installer.sh: packages the Linux installer as .tar.gz, .deb and .rpm.
 #
-# Preconditions (prebuilt artifacts — this script never compiles):
+#   .tar.gz  portable bundle (extract, then ./install.sh as your user; it
+#            calls sudo/doas itself only for distro packages)
+#   .deb     Debian/Ubuntu payload + `cardboard-plusplus` entry point
+#   .rpm     Fedora/RHEL payload + `cardboard-plusplus` entry point
+#
+# Preconditions (prebuilt artifacts; this script never compiles):
 #   driver_cardboardplusplus/build/libdriver_cardboardplusplus.so
 #   driver_cardboardplusplus/resources/   (manifest + driver resources)
 #   bridge/target/release/cardboard-bridge-svc
@@ -12,11 +14,16 @@
 #
 # The bundle keeps the repo layout the install scripts expect (`here` is
 # derived from BASH_SOURCE), with install.sh exporting CBPP_NO_BUILD=1 so the
-# prebuilt bridge/driver are used as-is.
+# prebuilt bridge/driver are used as-is. Package version fields use the Cargo
+# package version from bridge/Cargo.toml (a packager-required x.y.z field, not
+# the release identity; release.yml publishes the files under stable names).
 #
-# REQUIRE_ALL=1 (CI) fails when a packager tool is missing; without it the
-# missing format is skipped with a warning so local runs still produce the
-# rest.
+# Inputs: REQUIRE_ALL=1 (CI) fails when a packager tool is missing; without
+#   it the missing format is skipped with a warning.
+# Output: installer/dist/CardboardPlusPlus-<cargo-version>-linux-x86_64.{tar.gz,deb,rpm}.
+# Side effects: temporary staging under installer/dist/.
+# Dependencies: bash, tar, gzip; dpkg-deb (for .deb); rpmbuild (for .rpm).
+# OS: Linux. Working directory: any (cds to the repo root). Idempotent: yes.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

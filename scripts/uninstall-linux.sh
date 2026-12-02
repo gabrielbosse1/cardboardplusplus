@@ -1,6 +1,21 @@
 #!/usr/bin/env bash
-# Removes the per-user Cardboard++ Linux install. System packages installed via
-# --deps are intentionally left alone (other software may use them).
+# uninstall-linux.sh: removes the per-user Cardboard++ Linux install.
+#
+# Deregisters and deletes both known driver slots (the default
+# ~/.local/share/SteamVR/drivers/cardboardplusplus and
+# ~/.local/share/CardboardPlusPlus/drivers/cardboardplusplus; a slot registered
+# anywhere else is left in place), removes the bridge
+# binary, desktop entry and icons. System packages installed via --deps are
+# left alone (other software may use them).
+#
+# Options: --purge-data (also delete the MediaPipe venv and the wizard marker
+#   setup.done in ${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus/).
+# Side effects: file deletion as above; vrpathreg removedriver. Never
+#   terminates SteamVR; SteamVR drops the driver on its next start.
+# Dependencies: bash, coreutils; vrpathreg (optional).
+# Idempotent: yes (missing files are skipped).
+# OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
+# All installs are per-user (no root) unless noted.
 set -euo pipefail
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/linux-common.sh

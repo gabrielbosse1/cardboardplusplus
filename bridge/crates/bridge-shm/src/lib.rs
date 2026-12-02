@@ -4,5 +4,5 @@ pub mod mem;
 pub mod protocol;
 pub mod ring;
 pub use mem::MemError;
-pub use protocol::{BridgeMessage, CMD_REGION_SIZE, MsgType, payload};
-pub use ring::{BridgeConsumer, CmdProducer};
+pub use protocol::{BridgeMessage, MsgType, payload};
+pub use ring::BridgeConsumer;
