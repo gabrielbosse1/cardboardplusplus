@@ -54,9 +54,10 @@ jobs:
     - name: Test failure annotations
       if: failure()
       run: |
-        # Dump the full tail of the test log as annotations so the actual
-        # Gradle error (compile error, assertion failure, etc.) surfaces.
-        tail -100 test.log 2>/dev/null | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+        # Capture the full "What went wrong" error block with context.
+        awk '/What went wrong/{p=1} p{print} /Try:/{if(p)exit}' test.log 2>/dev/null | head -30 | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+        echo "::error::--- full tail ---"
+        tail -40 test.log 2>/dev/null | while IFS= read -r line; do echo "::error::${line:0:220}"; done
 
     - name: Build APK
       env:
