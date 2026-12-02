@@ -4,3 +4,4 @@ pub mod driver_deps;
 pub mod driver_install;
 pub mod paths;
 pub mod shm;
+pub mod steam_discovery;

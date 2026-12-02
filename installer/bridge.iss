@@ -125,25 +125,169 @@ begin
   Result := ResultCode = 0;
 end;
 
+// Returns the first double-quoted string at/after `fromPos` in `s`.
+// `endPos` receives the offset just past the closing quote (for scanning on).
+function QuotedAt(const s: String; fromPos: Integer; var value: String;
+  var endPos: Integer): Boolean;
+var
+  p1, p2: Integer;
+begin
+  Result := False;
+  p1 := Pos('"', Copy(s, fromPos, 999999999));
+  if p1 = 0 then Exit;
+  p1 := fromPos + p1 - 1;          // position of opening quote
+  p2 := Pos('"', Copy(s, p1 + 1, 999999999));
+  if p2 = 0 then Exit;
+  p2 := p1 + p2;                   // position of closing quote
+  value := Copy(s, p1 + 1, p2 - p1 - 1);
+  endPos := p2 + 1;
+  Result := True;
+end;
+
+// JSON string bodies escape backslashes ("C:\\Program Files") -- unescape.
+function UnescapePath(const s: String): String;
+begin
+  Result := s;
+  while Pos('\\', Result) > 0 do
+    StringChangeEx(Result, '\\', '\', True);
+end;
+
+// True when Root already appears as a line of List (newline-separated).
+function RootListContains(const List, Root: String): Boolean;
+var
+  Remaining, Line: String;
+begin
+  Result := False;
+  if (List = '') or (Root = '') then Exit;
+  Remaining := List + #13#10;
+  while Remaining <> '' do begin
+    Line := Remaining;
+    if Pos(#13#10, Line) > 0 then
+      Line := Copy(Line, 1, Pos(#13#10, Line) - 1);
+    if Line = Root then begin
+      Result := True;
+      Exit;
+    end;
+    if Pos(#13#10, Remaining) = 0 then
+      Remaining := ''
+    else
+      Remaining := Copy(Remaining, Pos(#13#10, Remaining) + 2, 999999999);
+  end;
+end;
+
+// Appends Root as a new line of List when non-empty and not already present.
+procedure RootListAdd(var List: String; const Root: String);
+begin
+  if (Root = '') or RootListContains(List, Root) then Exit;
+  if List = '' then
+    List := Root
+  else
+    List := List + #13#10 + Root;
+end;
+
+// First SteamVR runtime root recorded in <Steam>\config\openvrpaths.vrpath,
+// or '' when the file/key is missing. SteamVR's own record is the most
+// authoritative location (the runtime can move without Steam moving).
+function OpenVrRuntime(const SteamRoot: String): String;
+var
+  s, value: String;
+  p, brack: Integer;
+begin
+  Result := '';
+  if not LoadStringFromFile(SteamRoot + '\config\openvrpaths.vrpath', s) then
+    Exit;
+  p := Pos('"runtime"', s);
+  if p = 0 then Exit;
+  brack := Pos('[', Copy(s, p, 999999999));
+  if brack = 0 then Exit;
+  p := p + brack;
+  if QuotedAt(s, p, value, p) then
+    Result := UnescapePath(value);
+end;
+
+// #13#10-joined list of <lib>\steamapps\common\SteamVR candidates from
+// <Steam>\steamapps\libraryfolders.vdf (Steam libraries on other drives),
+// or '' when the file has no path entries.
+function LibrarySteamVrs(const SteamRoot: String): String;
+var
+  vdf, value: String;
+  p: Integer;
+begin
+  Result := '';
+  if not LoadStringFromFile(SteamRoot + '\steamapps\libraryfolders.vdf', vdf) then
+    Exit;
+  p := 1;
+  // Walk every quoted string; a "path" key is followed by its value.
+  while QuotedAt(vdf, p, value, p) do begin
+    if value = 'path' then begin
+      if QuotedAt(vdf, p, value, p) then begin
+        if Result <> '' then Result := Result + #13#10;
+        // VDF escapes backslashes the same way JSON does.
+        Result := Result + UnescapePath(value) + '\steamapps\common\SteamVR';
+      end;
+    end;
+  end;
+end;
+
 procedure RemoveSteamVRDriver;
 var
-  Roots: array of String;
-  SteamPath, DriverDir: String;
-  I: Integer;
+  Roots, Remaining, Line, SteamPath, DriverDir: String;
+  Libs, LibLine: String;
 begin
-  SetArrayLength(Roots, 3);
-  Roots[0] := ExpandConstant('{pf32}\Steam');
-  Roots[1] := '';
-  Roots[2] := '';
+  // Uninstall must find the driver wherever Steam/SteamVR actually lives:
+  // per-user HKCU SteamPath (the common modern install), SteamVR's own
+  // openvrpaths.vrpath record, extra libraryfolders.vdf drives, then the
+  // historical HKLM/PF32 fallbacks. Roots is a newline-separated list --
+  // RootListAdd dedups and bounds growth by construction.
+  Roots := '';
+  if RegQueryStringValue(HKCU, 'Software\Valve\Steam', 'SteamPath', SteamPath) then
+    RootListAdd(Roots, SteamPath);
   if RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Valve\Steam', 'InstallPath', SteamPath) then
-    Roots[1] := SteamPath;
+    RootListAdd(Roots, SteamPath);
   if RegQueryStringValue(HKLM, 'SOFTWARE\Valve\Steam', 'InstallPath', SteamPath) then
-    Roots[2] := SteamPath;
-  for I := 0 to GetArrayLength(Roots) - 1 do begin
-    if Roots[I] = '' then Continue;
-    DriverDir := Roots[I] + '\steamapps\common\SteamVR\drivers\cardboardplusplus';
+    RootListAdd(Roots, SteamPath);
+  RootListAdd(Roots, ExpandConstant('{pf32}\Steam'));
+  // First pass: expand each Steam root into its runtime/library candidates.
+  Remaining := Roots;
+  while Remaining <> '' do begin
+    Line := Remaining;
+    if Pos(#13#10, Line) > 0 then
+      Line := Copy(Line, 1, Pos(#13#10, Line) - 1);
+    RootListAdd(Roots, OpenVrRuntime(Line));
+    // LibrarySteamVrs returns several lines; append them one by one.
+    Libs := LibrarySteamVrs(Line);
+    while Libs <> '' do begin
+      LibLine := Libs;
+      if Pos(#13#10, LibLine) > 0 then
+        LibLine := Copy(LibLine, 1, Pos(#13#10, LibLine) - 1);
+      RootListAdd(Roots, LibLine);
+      if Pos(#13#10, Libs) = 0 then
+        Libs := ''
+      else
+        Libs := Copy(Libs, Pos(#13#10, Libs) + 2, 999999999);
+    end;
+    if Pos(#13#10, Remaining) = 0 then
+      Remaining := ''
+    else
+      Remaining := Copy(Remaining, Pos(#13#10, Remaining) + 2, 999999999);
+  end;
+  // Second pass: delete the driver slot under every candidate root.
+  Remaining := Roots;
+  while Remaining <> '' do begin
+    Line := Remaining;
+    if Pos(#13#10, Line) > 0 then
+      Line := Copy(Line, 1, Pos(#13#10, Line) - 1);
+    DriverDir := Line + '\steamapps\common\SteamVR\drivers\cardboardplusplus';
     if DirExists(DriverDir) then
       DelTree(DriverDir, True, True, True);
+    // openvrpaths candidates point at SteamVR itself, not a Steam root.
+    DriverDir := Line + '\drivers\cardboardplusplus';
+    if DirExists(DriverDir) then
+      DelTree(DriverDir, True, True, True);
+    if Pos(#13#10, Remaining) = 0 then
+      Remaining := ''
+    else
+      Remaining := Copy(Remaining, Pos(#13#10, Remaining) + 2, 999999999);
   end;
 end;
 

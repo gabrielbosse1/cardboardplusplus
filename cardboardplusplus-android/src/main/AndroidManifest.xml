@@ -5,12 +5,24 @@
     <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="true"/>
     <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="true"/>
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Wi-Fi multicast/lock and DHCP probing: getDhcpInfo() (NetworkUtils)
+         throws SecurityException without ACCESS_WIFI_STATE, and the discovery
+         socket needs MULTICAST for the PC's UDP announcements. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- Storage perms are pre-Q only (device-params migration in VrActivity gates on
          SDK < 29); capped so Play doesn't warn on target 35. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Camera is optional: the app is fully usable as a display-only
+         viewer (no hand tracking) on devices without a camera or when the
+         user denies the CAMERA permission. required="true" made Play hide
+         the app from those devices entirely. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     
     <application

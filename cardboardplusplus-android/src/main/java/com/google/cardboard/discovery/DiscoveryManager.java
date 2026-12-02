@@ -31,6 +31,12 @@ public class DiscoveryManager {
   private volatile int capHeight;
   private String cachedIp;
   private InetAddress cachedAddr;
+  // Session-scoped fallback: after FALLBACK_AFTER_FAILURES misses from a
+  // configured unicast IP, target broadcasts WITHOUT erasing the saved
+  // setting (the old code called setPcIp(""), which permanently lost the
+  // user's PC address after five transient misses — e.g. while the PC is
+  // rebooting — and forced them to re-type it). Cleared on any ACK.
+  private volatile boolean forceBroadcast = false;
   // Stores settings for PC-IP resolution; called from VrActivity.onCreate on the UI thread.
   public DiscoveryManager(AppSettings appSettings) {
     this.appSettings = appSettings;
@@ -147,6 +153,7 @@ public class DiscoveryManager {
           if (ACK_RESPONSE.equals(response)) {
             Log.i(TAG, "Discovery successful, driver connected");
             consecutiveFailures = 0;
+            forceBroadcast = false;
             lastAckMs = System.currentTimeMillis();
             lastDriverAddr = recvPacket.getAddress();
             ackCount++;
@@ -160,11 +167,13 @@ public class DiscoveryManager {
         } catch (Exception e) {
           if (configuredIp != null && !configuredIp.isEmpty()) {
             consecutiveFailures++;
-            if (consecutiveFailures >= FALLBACK_AFTER_FAILURES) {
+            if (consecutiveFailures >= FALLBACK_AFTER_FAILURES && !forceBroadcast) {
               Log.w(TAG, "No ACK from " + configuredIp + " after " + consecutiveFailures
-                  + " attempts, falling back to broadcast discovery");
-              appSettings.setPcIp("");
+                  + " attempts, falling back to broadcast discovery"
+                  + " (saved PC IP kept; any ACK restores unicast)");
+              forceBroadcast = true;
               consecutiveFailures = 0;
+              cachedAddr = null; // re-resolve next iteration
             }
           }
         }
@@ -184,9 +193,12 @@ public class DiscoveryManager {
   }
   // Resolves and caches the unicast-or-broadcast target; called from the discovery thread and pokeNow.
   private synchronized InetAddress resolveTarget(String configuredIp) throws Exception {
-    String key = (configuredIp != null) ? configuredIp.trim() : "";
+    // Session fallback: broadcast while the configured IP is unresponsive;
+    // the saved setting itself is untouched and any ACK clears this flag.
+    String key = (forceBroadcast || configuredIp == null || configuredIp.trim().isEmpty())
+        ? "" : configuredIp.trim();
     if (cachedAddr == null || !key.equals(cachedIp)) {
-      cachedAddr = NetworkUtils.getPcOrBroadcastAddress(configuredIp);
+      cachedAddr = NetworkUtils.getPcOrBroadcastAddress(key);
       cachedIp = key;
     }
     return cachedAddr;

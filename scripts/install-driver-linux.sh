@@ -52,6 +52,7 @@ stage_closure() {
         staged[$libname]=1
         cp -L "$libpath" "${dest_bin}/${libname}" || continue
         if [ -n "$patcher" ]; then
+            # shellcheck disable=SC2016  # $ORIGIN must stay literal for patchelf
             "$patcher" --set-rpath '$ORIGIN:/run/host/usr/lib:/usr/lib:/usr/lib64' \
                 "${dest_bin}/${libname}" 2>/dev/null || true
         fi
@@ -69,7 +70,7 @@ cp "$manifest_src" "${dest_root}/driver.vrdrivermanifest"
 
 res_count=0
 while IFS= read -r -d '' f; do
-    rel="${f#${here}/driver_cardboardplusplus/resources/}"
+    rel="${f#"${here}/driver_cardboardplusplus/resources/"}"
     target="${dest_res}/${rel}"
     mkdir -p "$(dirname "$target")"
     cp "$f" "$target"

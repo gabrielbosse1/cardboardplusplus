@@ -48,12 +48,26 @@ impl Default for BridgeConfig {
         }
     }
 }
-/// %LOCALAPPDATA%/CardboardPlusPlus/bridge.json (temp dir fallback).
+/// Windows: %LOCALAPPDATA%/CardboardPlusPlus/bridge.json.
+/// Linux:   $XDG_CONFIG_HOME/cardboardplusplus (default ~/.config) — the old
+///          temp-dir fallback put bridge.json in /tmp, which is wiped on
+///          reboot and shared between users, so every setting reset itself.
+/// Temp dir remains the last resort only when no home/config path exists.
 fn config_path() -> std::path::PathBuf {
+    #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join(APP_DIR).join(CONFIG_FILE)
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".config"))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    let dir_name = if cfg!(windows) { APP_DIR } else { "cardboardplusplus" };
+    base.join(dir_name).join(CONFIG_FILE)
 }
 /// Loads persisted config, falling back to defaults on missing/corrupt
 /// files (warns instead of failing so the UI always opens).

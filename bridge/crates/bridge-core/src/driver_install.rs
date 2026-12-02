@@ -16,6 +16,11 @@ const CONTROLLER_PROFILE: &str =
     include_str!("../../../../driver_cardboardplusplus/resources/controller_profile.json");
 const LEGACY_BINDINGS: &str =
     include_str!("../../../../driver_cardboardplusplus/resources/legacy_bindings_example.json");
+// HmdDriver::Activate reads <driver>/resources/chaperone_info.vrchap to
+// publish Prop_DriverProvidedChaperonePath_String (bundled seated play area).
+// Without it the install completes but SteamVR stays in Room Setup.
+const CHAPERONE: &str =
+    include_str!("../../../../driver_cardboardplusplus/resources/chaperone_info.vrchap");
 const GAME_CONTROLLER_SVG: &[u8] =
     include_bytes!("../../../../driver_cardboardplusplus/resources/game_controller.svg");
 /// GitHub release URL for this build's driver DLL. None for "dev" builds,
@@ -189,6 +194,7 @@ pub fn install_resources(drivers_dir: &Path) -> Result<(), String> {
         ("driver.vrdrivermanifest", MANIFEST),
         ("controller_profile.json", CONTROLLER_PROFILE),
         ("legacy_bindings_example.json", LEGACY_BINDINGS),
+        ("chaperone_info.vrchap", CHAPERONE),
     ] {
         let dst = res.join(name);
         if !dst.exists() {

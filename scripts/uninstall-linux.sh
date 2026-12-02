@@ -3,7 +3,6 @@
 # --deps are intentionally left alone (other software may use them).
 set -euo pipefail
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-here="$(cd "${scripts_dir}/.." && pwd)"
 # shellcheck source=lib/linux-common.sh
 source "${scripts_dir}/lib/linux-common.sh"
 
@@ -18,8 +17,16 @@ done
 
 cbpp_stop_steamvr
 
+# Deregister from SteamVR BEFORE deleting the directory: removing the slot
+# first leaves a dangling vrpathreg entry pointing at a nonexistent path
+# (SteamVR logs a warning on every start until it is cleaned up).
 for dir in "$(cbpp_default_driver_dir)" "${HOME}/.local/share/CardboardPlusPlus/drivers/cardboardplusplus"; do
     [ -d "$dir" ] || continue
+    reg="$(cbpp_find_vrpathreg || true)"
+    if [ -n "$reg" ]; then
+        "$reg" removedriver "$dir" >/dev/null 2>&1 || true
+        cbpp_log "deregistered driver: $dir"
+    fi
     rm -rf "$dir"
     cbpp_log "removed driver: $dir"
 done

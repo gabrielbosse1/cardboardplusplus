@@ -219,9 +219,27 @@ CardboardPlusPlusApp::~CardboardPlusPlusApp() {
   free(direct_buf_);
   direct_buf_ = nullptr;
   direct_buf_cap_ = 0;
-  if (video_texture_ != 0) {
-    glDeleteTextures(1, &video_texture_);
-    video_texture_ = 0;
+  // NO glDeleteTextures here: this destructor runs on the UI thread (from
+  // nativeOnDestroy) where no GL context is current — the call would be a
+  // driver-dependent no-op or fault. The EGL context teardown reclaims all
+  // texture names with the context; the GL-thread retirement path
+  // (video_texture_pending_delete_) covers the live-session case.
+  video_texture_ = 0;
+  // Release the JNI global refs taken in the constructor / SetVideoDecoder;
+  // without this each activity recreation leaks them for the process lifetime.
+  if (java_vm_ != nullptr) {
+    JNIEnv* env = nullptr;
+    if (java_vm_->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK
+        && env != nullptr) {
+      if (java_asset_mgr_ != nullptr) {
+        env->DeleteGlobalRef(java_asset_mgr_);
+        java_asset_mgr_ = nullptr;
+      }
+      if (video_decoder_obj_ != nullptr) {
+        env->DeleteGlobalRef(video_decoder_obj_);
+        video_decoder_obj_ = nullptr;
+      }
+    }
   }
   if (head_tracker_ != nullptr) {
     CardboardHeadTracker_destroy(head_tracker_);
