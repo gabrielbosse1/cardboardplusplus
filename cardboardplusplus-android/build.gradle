@@ -184,7 +184,7 @@ tasks.matching { it.name.toLowerCase().contains('release') && it.name.toLowerCas
 // fails.
 def cbppDebugKeystoreResolved = System.getenv('CBPP_DEBUG_KEYSTORE') ? new File(System.getenv('CBPP_DEBUG_KEYSTORE')) : file('debug.keystore')
 tasks.matching { name ->
-    def n = name.toLowerCase()
+    def n = name.name.toLowerCase()
     n.contains('debug') && (n.contains('assemble') || n.contains('package'))
 }.configureEach {
     doFirst {

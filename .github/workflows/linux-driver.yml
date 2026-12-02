@@ -158,7 +158,7 @@ jobs:
         fi
         ICD=$(find /usr/share/vulkan /etc/vulkan -name 'lvp_icd*.json' -o -name 'swiftshader*.json' 2>/dev/null | head -1)
         echo "SMOKE icd=$ICD"
-        VK_ICD_FILENAMES="$ICD" VK_DRIVER_FILES="$ICD" \
+        MESA_SHADER_CACHE_DISABLE=true VK_ICD_FILENAMES="$ICD" VK_DRIVER_FILES="$ICD" \
         /tmp/vk_smoke > /tmp/smoke.log 2>&1
         SMOKERC=$?
         echo "SMOKE run rc=$SMOKERC checks=$(grep -c '^== ' /tmp/smoke.log)"
@@ -189,7 +189,7 @@ jobs:
           grep -m4 -E "error" /tmp/enc_e2e_build.log | while IFS= read -r line; do echo "::error::enc-e2e-build: ${line:0:220}"; done
           exit 1
         fi
-        VK_ICD_FILENAMES="$ICD" VK_DRIVER_FILES="$ICD" \
+        MESA_SHADER_CACHE_DISABLE=true VK_ICD_FILENAMES="$ICD" VK_DRIVER_FILES="$ICD" \
         /tmp/enc_e2e > /tmp/enc_e2e.log 2>&1
         E2ERC=$?
         echo "ENC-E2E run rc=$E2ERC checks=$(grep -c '^== ' /tmp/enc_e2e.log)"
@@ -209,8 +209,22 @@ jobs:
           driver_cardboardplusplus/src/EncoderProbe.cpp \
           driver_cardboardplusplus/src/DriverSettings.cpp \
           driver_cardboardplusplus/src/Json.cpp \
-          -lavcodec -lavutil
-        run_test encoder_probe_tests ./driver_cardboardplusplus/build/encoder_probe_tests
+          -lavcodec -lavutil \
+          > /tmp/probe_build.log 2>&1
+        PROBEBUILDRC=$?
+        echo "PROBE compile rc=$PROBEBUILDRC"
+        if [ $PROBEBUILDRC -ne 0 ]; then
+          grep -m4 -E "error" /tmp/probe_build.log | while IFS= read -r line; do echo "::error::probe-build: ${line:0:220}"; done
+          exit 1
+        fi
+        ./driver_cardboardplusplus/build/encoder_probe_tests > /tmp/probe.log 2>&1
+        PROBERC=$?
+        echo "PROBE run rc=$PROBERC checks=$(grep -c '^== ' /tmp/probe.log)"
+        if [ $PROBERC -ne 0 ]; then
+          grep '^== FAIL' /tmp/probe.log | head -4 | while IFS= read -r line; do echo "::error::probe: ${line:0:200}"; done
+          tail -6 /tmp/probe.log | while IFS= read -r line; do echo "::error::tail: ${line:0:200}"; done
+          exit $PROBERC
+        fi
 
         # Vulkan compose matrix: resolution/layer/degenerate/subrect policy on
         # the real VulkanCompose, determinism, fd-leak soak, and (when the
@@ -230,7 +244,7 @@ jobs:
           grep -m4 -E "error" /tmp/vk_matrix_build.log | while IFS= read -r line; do echo "::error::vk-matrix-build: ${line:0:220}"; done
           exit 1
         fi
-        VK_ICD_FILENAMES="$ICD" VK_DRIVER_FILES="$ICD" \
+        MESA_SHADER_CACHE_DISABLE=true VK_ICD_FILENAMES="$ICD" VK_DRIVER_FILES="$ICD" \
         /tmp/vk_matrix > /tmp/vk_matrix.log 2>&1
         MATRC=$?
         echo "VK-MATRIX run rc=$MATRC checks=$(grep -c '^== ' /tmp/vk_matrix.log)"
