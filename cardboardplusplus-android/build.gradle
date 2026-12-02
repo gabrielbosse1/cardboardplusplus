@@ -61,32 +61,69 @@ android {
     }
     buildTypes {
         debug {
-            // Only override when our repo keystore exists; otherwise AGP's
-            // default ~/.android/debug.keystore applies.
-            if (file('debug.keystore').exists()) {
+            // Prefer the GitHub-hosted debug keystore (decoded from the
+            // CBPP_DEBUG_KEYSTORE_B64 secret); fall back to the local
+            // debug.keystore file for secret-less builds. Both use the same
+            // stable androiddebugkey identity so CI and local reinstalls stay
+            // compatible (a fresh ~/.android/debug.keystore per runner would
+            // otherwise break upgrades with INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+            if (System.getenv('CBPP_DEBUG_KEYSTORE') || file('debug.keystore').exists()) {
                 signingConfig signingConfigs.debug
             }
         }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // Release builds must never silently fall back to the debug
+            // identity (the committed public debug.keystore). Signing a
+            // release with debug credentials produces an APK that installs
+            // but cannot receive upgrades and misrepresents the app's
+            // build identity. The release keystore is required via
+            // CBPP_RELEASE_KEYSTORE / CBPP_RELEASE_STORE_PASSWORD /
+            // CBPP_RELEASE_KEY_ALIAS / CBPP_RELEASE_KEY_PASSWORD. The check
+            // runs at execution time (not configuration) so debug builds
+            // configure normally; only a release build without the key fails.
+            if (System.getenv('CBPP_RELEASE_KEYSTORE')) {
+                signingConfig signingConfigs.release
+            }
         }
     }
     // Stable debug signature: CI runners generate a FRESH ~/.android/
     // debug.keystore on every job, so each app-debug.apk had a different
     // signature and installing one over another failed with
     // INSTALL_FAILED_UPDATE_INCOMPATIBLE ("app not installed" / "application
-    // already installed"). The committed debug.keystore (standard Android
-    // debug credentials, alias androiddebugkey) makes CI and local builds
-    // sign identically; falls back to the default keystore when absent.
+    // already installed"). The debug keystore is stored on GitHub as the
+    // encrypted secret CBPP_DEBUG_KEYSTORE_B64 and decoded onto the runner;
+    // the local debug.keystore file is only a fallback for secret-less
+    // builds. Passwords come from CBPP_DEBUG_STORE_PASSWORD /
+    // CBPP_DEBUG_KEY_PASSWORD (fallback "android" for the legacy local file).
     signingConfigs {
         debug {
-            def repoKs = file('debug.keystore')
-            if (repoKs.exists()) {
-                storeFile repoKs
-                storePassword 'android'
+            // Same stable debug identity everywhere: the GitHub-hosted secret
+            // (CBPP_DEBUG_KEYSTORE, decoded from CBPP_DEBUG_KEYSTORE_B64) wins
+            // when present; the local file is the fallback.
+            def ksPath = System.getenv('CBPP_DEBUG_KEYSTORE')
+            def ksFile = ksPath ? new File(ksPath) : file('debug.keystore')
+            if (ksFile.exists()) {
+                storeFile ksFile
+                storeType 'PKCS12'
+                storePassword System.getenv('CBPP_DEBUG_STORE_PASSWORD') ?: 'android'
                 keyAlias 'androiddebugkey'
-                keyPassword 'android'
+                keyPassword System.getenv('CBPP_DEBUG_KEY_PASSWORD') ?: 'android'
+            }
+        }
+        release {
+            // Only configure when the keystore path is provided; the
+            // execution-time guard in the release buildType fails a release
+            // build without it. This keeps configuration clean for debug
+            // builds and unit tests.
+            def ks = System.getenv('CBPP_RELEASE_KEYSTORE')
+            if (ks) {
+                storeFile new File(ks)
+                storeType 'PKCS12'
+                storePassword System.getenv('CBPP_RELEASE_STORE_PASSWORD')
+                keyAlias System.getenv('CBPP_RELEASE_KEY_ALIAS')
+                keyPassword System.getenv('CBPP_RELEASE_KEY_PASSWORD')
             }
         }
     }
@@ -105,6 +142,21 @@ dependencies {
     // Keep this list minimal: every dep costs APK size on a sideloaded app.
     implementation project(":sdk")
     testImplementation 'junit:junit:4.13.2'
+}
+
+// Release signing guard: fail loudly only when a release variant is
+// actually being assembled, never during configuration (which would
+// break debug builds and unit tests).
+tasks.matching { it.name.toLowerCase().contains('release') && it.name.toLowerCase().contains('assemble') }.configureEach {
+    doFirst {
+        if (!System.getenv('CBPP_RELEASE_KEYSTORE')) {
+            throw new GradleException(
+                'Release signing is not configured: set CBPP_RELEASE_KEYSTORE, ' +
+                'CBPP_RELEASE_STORE_PASSWORD, CBPP_RELEASE_KEY_ALIAS and ' +
+                'CBPP_RELEASE_KEY_PASSWORD, or build a debug variant.'
+            )
+        }
+    }
 }
 
 // The dependencies for NDK builds live inside the .aar files so they need to

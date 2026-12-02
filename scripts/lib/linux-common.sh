@@ -218,11 +218,23 @@ cbpp_steamvr_processes() {
     true
 }
 
-# Graceful stop matching scripts/install-driver.ps1: ask SteamVR to quit,
-# then TERM, then KILL only as a last resort.
+# Stops SteamVR only when the user has explicitly opted in with
+# CBPP_ALLOW_STOP_STEAMVR=1. Cardboard++ does not own user-started Steam or
+# SteamVR processes, so install/uninstall must never terminate them by default:
+# a user could be in a VR session, and a broad pkill can kill unrelated
+# processes that happen to share a name. Without the opt-in this helper only
+# reports that SteamVR is running and asks the user to quit it manually.
 cbpp_stop_steamvr() {
     local procs
     procs="$(cbpp_steamvr_processes)"
+    if [ "${CBPP_ALLOW_STOP_STEAMVR:-0}" != "1" ]; then
+        if [ -n "$procs" ]; then
+            cbpp_warn "SteamVR is running ($procs); not terminating user-owned processes. Quit SteamVR manually, or set CBPP_ALLOW_STOP_STEAMVR=1 to opt in."
+            return 1
+        fi
+        cbpp_log "SteamVR is not running"
+        return 0
+    fi
     [ -n "$procs" ] || { cbpp_log "SteamVR is not running"; return 0; }
     cbpp_log "stopping SteamVR ($procs)"
     local openvr
@@ -261,7 +273,12 @@ cbpp_find_vrmonitor() {
 }
 
 cbpp_start_steamvr() {
-    local monitor
+    local procs monitor
+    procs="$(cbpp_steamvr_processes)"
+    if [ -n "$procs" ]; then
+        cbpp_log "SteamVR is already running ($procs); not launching a duplicate"
+        return 0
+    fi
     monitor="$(cbpp_find_vrmonitor || true)"
     if [ -z "$monitor" ]; then
         cbpp_warn "vrmonitor.sh not found — start SteamVR from the Steam library manually"

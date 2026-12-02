@@ -298,6 +298,14 @@ void CardboardPlusPlusApp::OnSurfaceCreated(JNIEnv* env) {
   // The video texture is an OES texture owned by a Java SurfaceTexture (fed by
   // MediaCodec). It is created on demand from Java via CreateVideoTexture()
   // once the GL context is current, so nothing to allocate here.
+  //
+  // Surface recreation creates a new GL context. Any texture name carried over
+  // from the previous context (live or stashed for deletion) is invalid in the
+  // new context; deleting it here would be a driver-dependent no-op or fault.
+  // Clear both ids so CreateVideoTexture() allocates a fresh name on this
+  // context; the old context's names are reclaimed by its EGL teardown.
+  video_texture_ = 0;
+  video_texture_pending_delete_ = 0;
 
   CHECKGLERROR("OnSurfaceCreated");
 }

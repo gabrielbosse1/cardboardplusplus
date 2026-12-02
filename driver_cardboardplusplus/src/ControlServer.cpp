@@ -118,16 +118,16 @@ void ControlServer::Stop() {
         // thread stuck on POSIX.
         PlatformShutdownSocket(listen_sock_);
         PlatformCloseSocket(listen_sock_);
-        listen_sock_ = kInvalidSocket;
     }
     if (accept_thread_.joinable()) accept_thread_.join();
-    std::vector<Client*> snapshot;
+    listen_sock_ = kInvalidSocket;
+    std::vector<std::shared_ptr<Client>> snapshot;
     {
         std::lock_guard<std::mutex> lock(clients_mutex_);
         snapshot = clients_;
         clients_.clear();
     }
-    for (Client* c : snapshot) {
+    for (const auto& c : snapshot) {
         // Single-close protocol (see Client::sock): take ownership of the fd
         // under write_mutex — the same mutex broadcast sends hold — so no
         // send can be in flight on the fd we are about to close, and no
@@ -145,19 +145,18 @@ void ControlServer::Stop() {
     }
     // Accept thread is already joined, so no ReapDeadClients can race these
     // joins; dead clients exited their loop already.
-    for (Client* c : snapshot) {
+    for (const auto& c : snapshot) {
         if (c->thread.joinable()) c->thread.join();
         // ClientLoop may have won the exchange instead (peer disconnect);
         // only the owner of the original fd closes it.
         if (c->taken_sock != kInvalidSocket) PlatformCloseSocket(c->taken_sock);
-        delete c;
     }
 }
 
 size_t ControlServer::client_count() {
     std::lock_guard<std::mutex> lock(clients_mutex_);
     size_t n = 0;
-    for (Client* c : clients_) n += c->dead.load(std::memory_order_acquire) ? 0 : 1;
+    for (const auto& c : clients_) n += c->dead.load(std::memory_order_acquire) ? 0 : 1;
     return n;
 }
 
@@ -170,7 +169,7 @@ void ControlServer::AcceptLoop() {
             if (!accept_running_.load(std::memory_order_acquire)) break;
             continue;
         }
-        auto* client = new Client();
+        auto client = std::make_shared<Client>();
         client->sock = s;
         // Read timeouts are enforced by RecvAll's select gating (SO_RCVTIMEO
         // would poison a Windows socket when it fires).
@@ -178,7 +177,7 @@ void ControlServer::AcceptLoop() {
             std::lock_guard<std::mutex> lock(clients_mutex_);
             clients_.push_back(client);
         }
-        client->thread = std::thread(&ControlServer::ClientLoop, this, client);
+        client->thread = std::thread(&ControlServer::ClientLoop, this, client.get());
         ReapDeadClients();
     }
 }
@@ -186,7 +185,7 @@ void ControlServer::AcceptLoop() {
 // Joins and deletes dead clients. Only the accept thread runs this, so each
 // Client is joined and freed by exactly one thread over its lifetime.
 void ControlServer::ReapDeadClients() {
-    std::vector<Client*> dead;
+    std::vector<std::shared_ptr<Client>> dead;
     {
         std::lock_guard<std::mutex> lock(clients_mutex_);
         for (auto it = clients_.begin(); it != clients_.end();) {
@@ -198,9 +197,8 @@ void ControlServer::ReapDeadClients() {
             }
         }
     }
-    for (Client* c : dead) {
+    for (const auto& c : dead) {
         if (c->thread.joinable()) c->thread.join();
-        delete c;
     }
 }
 
@@ -342,7 +340,6 @@ void ControlServer::HandleHello(Client* client, const Json& doc, const Json* req
         client->close_requested.store(true, std::memory_order_release);
         return;
     }
-    client->handshaken = true;
     client->protocol_version = peerVersion;
     Json reply = Json::OfObj();
     reply.Set("type", Json::OfStr("hello_reply"));
@@ -353,7 +350,8 @@ void ControlServer::HandleHello(Client* client, const Json& doc, const Json* req
     reply.Set("schema_version", Json::OfInt(DriverSettings::kSchemaVersion));
     reply.Set("recovered_from_corrupt_settings", Json::OfBool(settings_->WasRecoveredFromCorrupt()));
     std::lock_guard<std::mutex> lock(client->write_mutex);
-    SendJsonLocked(client, reply);
+    // Serialize hello_reply before exposing the client to broadcasts.
+    if (SendJsonLocked(client, reply)) client->handshaken.store(true, std::memory_order_release);
 }
 
 Json ControlServer::CapabilitiesDoc() const {
@@ -591,12 +589,12 @@ void ControlServer::HandleImportProfile(Client* client, const Json& doc, const J
 }
 
 void ControlServer::BroadcastJson(const Json& doc) {
-    std::vector<Client*> snapshot;
+    std::vector<std::shared_ptr<Client>> snapshot;
     {
         std::lock_guard<std::mutex> lock(clients_mutex_);
         snapshot = clients_;
     }
-    for (Client* c : snapshot) {
+    for (const auto& c : snapshot) {
         if (c->dead.load(std::memory_order_acquire)) continue;
         {
             std::lock_guard<std::mutex> wl(c->write_mutex);
@@ -606,7 +604,7 @@ void ControlServer::BroadcastJson(const Json& doc) {
             PlatformSocket s = c->sock.load(std::memory_order_acquire);
             if (s == kInvalidSocket) continue;
             if (!c->handshaken) continue;  // never broadcast before hello
-            if (SendJsonLocked(c, doc)) continue;
+            if (SendJsonLocked(c.get(), doc)) continue;
             // The send failed (slow client hit its budget): wake the client's
             // blocked read so its thread exits and reaps promptly instead of
             // taxing every later broadcast for the full idle timeout.
