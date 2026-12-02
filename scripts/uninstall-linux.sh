@@ -15,7 +15,9 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-cbpp_stop_steamvr
+# Uninstall never terminates SteamVR: Cardboard++ does not own user-started
+# Steam/SteamVR processes. The driver slot is deregistered and removed while
+# SteamVR may be running; SteamVR reloads drivers on its next start.
 
 # Deregister from SteamVR BEFORE deleting the directory: removing the slot
 # first leaves a dangling vrpathreg entry pointing at a nonexistent path

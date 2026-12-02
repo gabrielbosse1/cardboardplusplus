@@ -338,6 +338,18 @@ jobs:
           driver_cardboardplusplus/src/DriverSettings.cpp \
           driver_cardboardplusplus/src/Json.cpp
         run_test control_protocol_tests ./driver_cardboardplusplus/build/control_protocol_tests
+        # Control-server lifetime stress: real loopback clients disconnect and
+        # are reaped while broadcasts/shutdown race them. ASan/UBSan catches
+        # the use-after-free the protocol suite cannot see.
+        g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+          -I driver_cardboardplusplus/include \
+          -o driver_cardboardplusplus/build/control_lifetime_stress_tests \
+          driver_cardboardplusplus/tests/control_lifetime_stress_test.cpp \
+          driver_cardboardplusplus/src/ControlServer.cpp \
+          driver_cardboardplusplus/src/DriverSettings.cpp \
+          driver_cardboardplusplus/src/Json.cpp
+        ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+          run_test control_lifetime_stress_tests ./driver_cardboardplusplus/build/control_lifetime_stress_tests
 
     - name: Validate driver manifest and profile
       run: |

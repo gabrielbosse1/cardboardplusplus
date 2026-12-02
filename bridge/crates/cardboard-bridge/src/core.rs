@@ -1440,6 +1440,36 @@ fn find_steam_exe() -> Option<String> {
     }
     None
 }
+/// Steam client executable on Linux. SteamVR normally runs inside the Steam
+/// client, so launching the client (`-applaunch`) works even when Steam is
+/// cold; `vrmonitor.sh` only works when Steam is already running.
+#[cfg(not(windows))]
+fn find_steam_client_exe() -> Option<(String, Vec<String>)> {
+    let home = std::env::var_os("HOME")?;
+    let home = std::path::PathBuf::from(home);
+    let mut native = vec![
+        home.join(".steam/steam/steam"),
+        home.join(".local/share/Steam/steam"),
+        home.join(".var/app/com.valvesoftware.Steam/.steam/steam/steam"),
+    ];
+    if let Ok(fp) = std::env::var("FLATPAK_HOME") {
+        native.push(std::path::PathBuf::from(fp).join(".steam/steam/steam"));
+    }
+    if let Some(p) = native.into_iter().find(|p| p.is_file()) {
+        return Some((p.to_string_lossy().into_owned(), Vec::new()));
+    }
+    // Packaged clients: the wrapper is on PATH, the real install is hidden.
+    if std::path::Path::new("/usr/bin/flatpak").exists() {
+        return Some(("flatpak".into(), vec!["run".into(), "com.valvesoftware.Steam".into()]));
+    }
+    if std::path::Path::new("/usr/bin/snap").exists() {
+        return Some(("snap".into(), vec!["run".into(), "steam".into()]));
+    }
+    None
+}
+
+/// Direct SteamVR monitor for Linux when the Steam client cannot be found.
+/// This path requires Steam to already be running.
 #[cfg(not(windows))]
 fn find_steam_exe() -> Option<String> {
     let home = std::env::var_os("HOME")?;
@@ -1455,6 +1485,22 @@ fn find_steam_exe() -> Option<String> {
             .join(".steam/steam/steamapps/common/SteamVR/bin/vrmonitor.sh"));
     }
     candidates.into_iter().find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Chooses the Linux SteamVR launch command. The Steam client is preferred
+/// because `-applaunch` also starts Steam when it is cold; `vrmonitor.sh` is
+/// a fallback that only works with an already-running Steam.
+#[cfg(not(windows))]
+fn linux_steamvr_launch_command(
+    steam_client: Option<(String, Vec<String>)>,
+    vrmonitor: Option<String>,
+) -> Option<(String, Vec<String>)> {
+    if let Some((launcher, mut args)) = steam_client {
+        args.push("-applaunch".into());
+        args.push(STEAMVR_APP_ID.into());
+        return Some((launcher, args));
+    }
+    vrmonitor.map(|launcher| (launcher, Vec::new()))
 }
 /// Command line for starting SteamVR on this platform.
 ///
@@ -1472,11 +1518,7 @@ fn steam_launch_command() -> Option<(String, Vec<String>)> {
     }
     #[cfg(not(windows))]
     {
-        let exe = find_steam_exe()?;
-        // vrmonitor.sh launches SteamVR directly; pass no args (Steam must
-        // be running for SteamVR, which start_steamvr's readiness poll
-        // reports back to the user).
-        Some((exe, Vec::new()))
+        linux_steamvr_launch_command(find_steam_client_exe(), find_steam_exe())
     }
 }
 /// Matches tasklist CSV output against the SteamVR process names (first
@@ -1950,6 +1992,23 @@ mod tests {
         assert!(!sidecar_spawn_allowed(Some("1".into()), true), "both guards together still refuse");
         assert!(sidecar_spawn_allowed(Some("0".into()), false), "only the exact sentinel disables the spawn");
     }
+    #[test]
+    fn linux_steamvr_launch_prefers_steam_client_applaunch() {
+        let client = Some(("/usr/bin/steam".into(), Vec::new()));
+        let vrmonitor = Some("/home/u/.local/share/Steam/steamapps/common/SteamVR/bin/vrmonitor.sh".into());
+        let (launcher, args) = linux_steamvr_launch_command(client, vrmonitor).unwrap();
+        assert_eq!(launcher, "/usr/bin/steam");
+        assert_eq!(args, vec!["-applaunch", STEAMVR_APP_ID]);
+    }
+
+    #[test]
+    fn linux_steamvr_launch_falls_back_to_vrmonitor() {
+        let vrmonitor = "/home/u/.local/share/Steam/steamapps/common/SteamVR/bin/vrmonitor.sh".into();
+        let (launcher, args) = linux_steamvr_launch_command(None, Some(vrmonitor.clone())).unwrap();
+        assert_eq!(launcher, vrmonitor);
+        assert!(args.is_empty());
+    }
+
     #[test]
     fn appcore_test_builds_never_spawn_the_real_sidecar() {
         let state: SharedState = Arc::new(std::sync::Mutex::new(crate::app::AppState::default()));
