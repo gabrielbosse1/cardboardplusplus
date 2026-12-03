@@ -401,6 +401,23 @@ impl AppState {
     /// Folds the phone's cumulative audio playback totals (tag 0x15) in; the
     /// network monitor derives underrun rates from deltas.
     pub fn note_phone_audio(&mut self, totals: crate::net_monitor::PhoneAudioTotals) {
+        // The phone resets its jitter buffer when the stream stalls or
+        // arrives too late to play. While the bridge is actively sending
+        // that is an audible interruption worth one (deduplicated) alert.
+        // The first report is the baseline; a counter that moved backwards
+        // (phone app restarted) re-baselines silently.
+        if let Some(prev) = self.phone_audio {
+            if totals.late_resets > prev.late_resets
+                && self.audio_playback_enabled
+                && self.audio_stream_active
+                && self.phone_connected
+            {
+                self.alerts.raise(
+                    crate::alerts::AlertKind::AudioStreamReset,
+                    format!("phone audio buffer reset ({} total)", totals.late_resets),
+                );
+            }
+        }
         self.phone_audio = Some(totals);
     }
     /// Records one echo RTT observation into the network monitor.
@@ -487,6 +504,21 @@ mod tests {
     // spec.
     use std::time::Duration;
     use super::*;
+    #[test]
+    fn phone_audio_resets_alert_only_while_streaming_after_a_baseline() {
+        use crate::net_monitor::PhoneAudioTotals;
+        let mut s = AppState::default();
+        s.phone_connected = true;
+        s.audio_stream_active = true;
+        let totals = |late_resets| PhoneAudioTotals { lost: 0, concealed: 0, late_resets };
+        s.note_phone_audio(totals(5));
+        assert!(s.alerts.pop().is_none(), "first report is only the baseline");
+        s.note_phone_audio(totals(6));
+        assert_eq!(s.alerts.pop().map(|e| e.key), Some("audio_stream_reset"));
+        s.audio_stream_active = false;
+        s.note_phone_audio(totals(9));
+        assert!(s.alerts.pop().is_none(), "no alert while the bridge is not sending");
+    }
     #[test]
     fn log_ring_keeps_only_the_newest_lines() {
         let mut s = AppState::default();
