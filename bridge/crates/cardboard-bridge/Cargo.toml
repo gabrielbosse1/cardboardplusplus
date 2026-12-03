@@ -34,3 +34,7 @@ socket2 = "0.5"
 # killpg for the e2e harness: the bridge under test runs in its own process
 # group so a killed bridge cannot leave a spawned sidecar behind.
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Opening an input stream on the WASAPI render endpoint enables loopback.
+cpal = "0.15.3"

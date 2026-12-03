@@ -43,6 +43,9 @@ export global BridgeState {
     callback set-theme(string);
     callback set-language(string);
 
+    in-out property <bool> audio-playback-enabled: true;
+    callback set-audio-playback(bool);
+
     // Progressive disclosure UI state (Stream Advanced & General Diagnostics).
     in-out property <bool> stream-advanced-open: false;
     in-out property <bool> diagnostics-open: false;

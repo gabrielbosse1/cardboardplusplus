@@ -117,6 +117,7 @@ bytes follow. Each capture restart picks a new stream ID. The Android app
 only accepts datagrams from the discovery-acknowledged PC, bounds its jitter
 buffer, uses Opus PLC for missing frames and retires previous stream IDs.
 This channel is not authenticated or encrypted; use only on a trusted network.
-Linux capture uses the default PulseAudio-compatible sink monitor. Windows
-capture, phone microphone uplink, settings and shared bandwidth control are
-not yet implemented; physical-device and PipeWire validation is outstanding.
+Linux capture uses the default PulseAudio-compatible sink monitor; Windows uses
+WASAPI loopback. The playback switch is persisted by the Bridge. Phone
+microphone uplink and shared bandwidth control are not yet implemented;
+physical-device, Windows hardware and PipeWire validation is outstanding.

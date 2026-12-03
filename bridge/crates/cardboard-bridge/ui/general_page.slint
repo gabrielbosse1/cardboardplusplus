@@ -83,6 +83,21 @@ export component GeneralPage inherits ScrollView {
 
                         Divider {}
 
+                        SectionHeader { title: BridgeState.language == "pt-BR" ? "Áudio" : "Audio"; }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Text { text: BridgeState.language == "pt-BR" ? "Áudio do PC no celular" : "PC audio to phone"; color: Theme.text-primary; font-size: 13px; }
+                                Text { text: BridgeState.language == "pt-BR" ? "Não altera o vídeo nem o microfone." : "Independent of video and microphone."; color: Theme.text-secondary; font-size: 12px; }
+                            }
+                            SegmentedTrack {
+                                SegmentOption { text: BridgeState.language == "pt-BR" ? "Ligado" : "On"; active: BridgeState.audio-playback-enabled; min-width: 84px; clicked => { BridgeState.set-audio-playback(true); } }
+                                SegmentOption { text: BridgeState.language == "pt-BR" ? "Desligado" : "Off"; active: !BridgeState.audio-playback-enabled; min-width: 84px; clicked => { BridgeState.set-audio-playback(false); } }
+                            }
+                        }
+                        Divider {}
+
                         // 1. Appearance & Language
                         SectionHeader { title: I18n.section-appearance; }
 
