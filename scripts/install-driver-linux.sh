@@ -65,6 +65,7 @@ stage_closure() {
     while read -r libname libpath; do
         [ -n "$libpath" ] || continue
         case "$libpath" in /*) ;; *) continue ;; esac
+        case "$libpath" in "$dest_bin"/*) continue ;; esac
         case "$libname" in
             libc.so.6|libm.so.6|libpthread.so.0|libdl.so.2|librt.so.1|libgcc_s.so.1|\
             ld-linux*|linux-vdso*|libopenvr_api.so|libvulkan.so.1|libX11.so.6) continue ;;
@@ -81,6 +82,13 @@ stage_closure() {
     done < <(ldd "$target" 2>/dev/null | awk 'NF >= 3 && $2 == "=>" { print $1, $3 }')
 }
 if cbpp_has_cmd ldd; then
+    cbpp_lib_path="$(cbpp_driver_lib_path "$so"):${LD_LIBRARY_PATH:-}"
+    export LD_LIBRARY_PATH="$cbpp_lib_path"
+    if [ -n "$patcher" ]; then
+        # shellcheck disable=SC2016  # $ORIGIN must stay literal for patchelf
+        "$patcher" --set-rpath '$ORIGIN:/run/host/usr/lib:/usr/lib:/usr/lib64' \
+            "${dest_bin}/driver_cardboardplusplus.so" 2>/dev/null || true
+    fi
     stage_closure "$so"
 fi
 cbpp_log "staged ${#staged[@]} runtime library(ies) beside the driver"

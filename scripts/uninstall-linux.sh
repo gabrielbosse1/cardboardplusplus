@@ -37,13 +37,14 @@ done
 # Deregister from SteamVR BEFORE deleting the directory: removing the slot
 # first leaves a dangling vrpathreg entry pointing at a nonexistent path
 # (SteamVR logs a warning on every start until it is cleaned up).
-for dir in "$(cbpp_default_driver_dir)" "${HOME}/.local/share/CardboardPlusPlus/drivers/cardboardplusplus"; do
+cbpp_unregister_driver
+cbpp_log "deregistered driver from the OpenVR registry"
+fp="$(cbpp_flatpak_home 2>/dev/null || true)"
+for dir in \
+    "$(cbpp_default_driver_dir)" \
+    "${HOME}/.local/share/SteamVR/drivers/cardboardplusplus" \
+    "${fp:-/nonexistent}/.local/share/SteamVR/drivers/cardboardplusplus"; do
     [ -d "$dir" ] || continue
-    reg="$(cbpp_find_vrpathreg || true)"
-    if [ -n "$reg" ]; then
-        "$reg" removedriver "$dir" >/dev/null 2>&1 || true
-        cbpp_log "deregistered driver: $dir"
-    fi
     rm -rf "$dir"
     cbpp_log "removed driver: $dir"
 done
