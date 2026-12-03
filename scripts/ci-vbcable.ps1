@@ -131,80 +131,26 @@ switch ($Action) {
         Note 'VB-CABLE uninstall' "setup -u -h exit $code; endpoints gone without a reboot (adapter now: $adapter)"
     }
     'SetFormat' {
-        # The Sound control panel stores the shared-mode device format as
-        # PKEY_AudioEngine_DeviceFormat ({f19f064d-082c-4e27-bc73-6882a1bb8e4c},0)
-        # under the endpoint's MMDevices key, a VT_BLOB: 8-byte header, then
-        # a WAVEFORMATEXTENSIBLE. Only SYSTEM may write there, so the patched
-        # blob is written by a one-shot SYSTEM scheduled task while both
-        # audio services are stopped, then the services start again.
+        # Sets the "CABLE Input" shared-mode format as the Sound control
+        # panel's Default Format list does (scripts/ci-audio-policy.ps1).
         $root = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render'
         $descKey = '{a45c254e-df1c-4efd-8020-67d146a850e0},2'
-        $fmtKey = '{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0'
-        $candidates = foreach ($k in Get-ChildItem $root) {
+        $keys = @(foreach ($k in Get-ChildItem $root) {
             if ((Get-ItemProperty -Path $k.PSPath -ErrorAction SilentlyContinue).DeviceState -ne 1) { continue }
             $p = Get-ItemProperty -Path "$($k.PSPath)\Properties" -ErrorAction SilentlyContinue
             if (-not $p -or $p.$descKey -ne 'CABLE Input') { continue }
-            $onCable = $p.PSObject.Properties | Where-Object { $_.Value -is [string] -and $_.Value -eq 'VB-Audio Virtual Cable' }
-            if ($onCable) { $k }
-        }
-        $ep = @($candidates)
-        if ($ep.Count -ne 1) {
-            $seen = (Get-ChildItem $root | ForEach-Object {
-                $p = Get-ItemProperty -Path "$($_.PSPath)\Properties" -ErrorAction SilentlyContinue
-                "$($_.PSChildName) state=$((Get-ItemProperty -Path $_.PSPath).DeviceState) desc=$($p.$descKey)"
-            }) -join '; '
-            throw "expected one active CABLE Input endpoint key, found $($ep.Count): $seen"
-        }
-        $ep = $ep[0]
-        $propsPath = "Registry::$($ep.Name)\Properties"
-        $blob = [byte[]](Get-ItemProperty -Path $propsPath).$fmtKey
-        if (-not $blob) { throw "no stored device format under $($ep.PSChildName)" }
-        $before = ($blob | ForEach-Object { $_.ToString('x2') }) -join ''
-        $off = 8
-        if ($blob.Length -lt $off + 40 -or [BitConverter]::ToUInt16($blob, $off) -ne 0xFFFE) { throw "unexpected PKEY_AudioEngine_DeviceFormat layout: $before" }
-        $bits = [BitConverter]::ToUInt16($blob, $off + 14)
-        $align = [uint16]($Channels * $bits / 8)
-        $mask = if ($Channels -eq 1) { 4 } else { 3 }
-        [BitConverter]::GetBytes([uint16]$Channels).CopyTo($blob, $off + 2)
-        [BitConverter]::GetBytes([uint32]$Rate).CopyTo($blob, $off + 4)
-        [BitConverter]::GetBytes([uint32]($Rate * $align)).CopyTo($blob, $off + 8)
-        [BitConverter]::GetBytes($align).CopyTo($blob, $off + 12)
-        [BitConverter]::GetBytes([uint32]$mask).CopyTo($blob, $off + 20)
-        $hex = ($blob | ForEach-Object { $_.ToString('x2') }) -join ''
-        $done = Join-Path $env:RUNNER_TEMP 'vbcable-format.done'
-        $bin = Join-Path $env:RUNNER_TEMP 'vbcable-format.bin'
-        Remove-Item $done -ErrorAction SilentlyContinue
-        [IO.File]::WriteAllBytes($bin, $blob)
-        $job = Join-Path $env:RUNNER_TEMP 'vbcable-format.ps1'
-        @"
-`$ErrorActionPreference = 'Stop'
-try {
-  `$bytes = [IO.File]::ReadAllBytes('$bin')
-  Set-ItemProperty -Path '$propsPath' -Name '$fmtKey' -Value `$bytes -Type Binary
-  'ok' | Set-Content '$done'
-} catch { "error: `$(`$_.Exception.Message)" | Set-Content '$done' }
-"@ | Set-Content -Path $job -Encoding UTF8
-        Stop-Service -Name Audiosrv -Force
-        Stop-Service -Name AudioEndpointBuilder -Force
-        schtasks /create /tn cbpp-vbcable-format /ru SYSTEM /sc once /st 00:00 /f /tr "powershell -NoProfile -ExecutionPolicy Bypass -File `"$job`"" | Out-Null
-        schtasks /run /tn cbpp-vbcable-format | Out-Null
-        $deadline = (Get-Date).AddSeconds(60)
-        while (-not (Test-Path $done) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-        schtasks /delete /tn cbpp-vbcable-format /f | Out-Null
-        Start-Service -Name AudioEndpointBuilder
-        Start-Service -Name Audiosrv
-        $result = if (Test-Path $done) { (Get-Content $done -Raw).Trim() } else { 'timeout' }
-        Start-Sleep -Seconds 3
-        $after = ([byte[]](Get-ItemProperty -Path $propsPath).$fmtKey | ForEach-Object { $_.ToString('x2') }) -join ''
-        if ($result -ne 'ok' -or $after -ne $hex) {
-            throw "device format not stored ($result); before $before, wanted $hex, now $after"
-        }
-        Note 'VB-CABLE format' "CABLE Input ($($ep.PSChildName)) set to $Rate Hz x$Channels ($bits-bit container); stored format $after"
+            if ($p.PSObject.Properties | Where-Object { $_.Value -is [string] -and $_.Value -eq 'VB-Audio Virtual Cable' }) { $k }
+        })
+        if ($keys.Count -ne 1) { throw "expected one active CABLE Input endpoint, found $($keys.Count)" }
+        $id = "{0.0.0.00000000}.$($keys[0].PSChildName)"
+        $out = & "$PSScriptRoot\ci-audio-policy.ps1" -Id $id -Rate $Rate -Channels $Channels
+        Note 'VB-CABLE format' "CABLE Input: $out"
     }
     'Test' {
         if (-not $Name) { throw '-Name is required' }
         $env:CBPP_VBCABLE_EXPECT = $Expect
         $env:CBPP_VBCABLE_IDS_FILE = Join-Path $env:RUNNER_TEMP 'vbcable-ids.txt'
+        $env:CBPP_VBCABLE_SETUP = Join-Path $Dir 'pkg\VBCABLE_Setup_x64.exe'
         if ($Mix) { $env:CBPP_VBCABLE_EXPECT_MIX = $Mix } else { Remove-Item Env:CBPP_VBCABLE_EXPECT_MIX -ErrorAction SilentlyContinue }
         $log = Join-Path $env:RUNNER_TEMP "vbcable-$Name.log"
         $ErrorActionPreference = 'Continue'
@@ -215,8 +161,10 @@ try {
         $text = @(Get-Content $log)
         $passed = [bool]($text | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed' })
         # Evidence lines the tests print (measurements, device states).
-        $evidence = ($text | Where-Object {
-            $_ -match '^(endpoint|endpoints after|mix format|CABLE Input mix|defaults|detect|gated|gap rms|stats after|Enable-PnpDevice|Disable-PnpDevice|Audiosrv after)' -or $_ -match 'correlation'
+        # Evidence lines the tests print (measurements, device states). The
+        # first line of a test's output follows cargo's "test name ... ".
+        $evidence = ($text | ForEach-Object { $_ -replace '^test \S+ \.\.\. ', '' } | Where-Object {
+            $_ -match '^(endpoint|mix format|CABLE Input mix|defaults|detect|gated|gap rms|stats after|setup|policy|Audiosrv after)' -or $_ -match 'correlation'
         } | Select-Object -First 30) -join ' ; '
         if ($status -ne 0 -or -not $passed) {
             $i = [array]::FindIndex([string[]]$text, [Predicate[string]] { param($l) $l -match 'panicked at' })

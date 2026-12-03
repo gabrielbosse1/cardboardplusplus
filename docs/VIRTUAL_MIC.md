@@ -49,6 +49,27 @@ microphone) back as default in *Settings → System → Sound*. The Bridge
 itself never changes default devices and never plays to the default device;
 it addresses "CABLE Input" explicitly.
 
+### The package, as verified in CI
+
+The `windows-vbcable` job downloads VB-Audio's package, refuses it unless
+the SHA-256 matches the pin below, and reports what Windows sees. Findings
+(run on 2026-12-03):
+
+| Item | Value |
+|---|---|
+| URL | `https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip` |
+| Size / SHA-256 | 1,324,680 bytes / `bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90` |
+| Setup | `VBCABLE_Setup_x64.exe` 2.1.5.8 (also `VBCABLE_Setup.exe` 32-bit, `VBCABLE_ControlPanel.exe`), Authenticode **Valid**, signed by "BUREL VINCENT Entrepreneur individuel" (VB-Audio's founder) |
+| Windows 10/11 x64 driver | `vbaudio_cable64_win10.sys` + `.cat` + `vbMmeCable64_win10.inf`; the catalog's signer is **Microsoft Windows Hardware Compatibility Publisher** (Microsoft-signed, loads with Secure Boot, no test mode). Arm64 driver `vbaudio_cable64arm_win10.sys` in the same package |
+| Older Windows | XP/2003/Vista/7 drivers signed by Vincent Burel (VeriSign Class 3 code signing, timestamped) |
+| Installed driver | "VB-Audio Virtual Cable", class MEDIA, `ROOT\MEDIA\0000`, provider VB-Audio Software, version 3.5.2.0, hardware ID `VBAudioVACWDM` |
+| Endpoints created | render "CABLE Input" (the PnP list calls it "Speakers (VB-Audio Virtual Cable)"), render "CABLE In 16ch" (Device Manager: "CABLE In 16 Ch"), capture "CABLE Output"; shared-mode default 48 kHz, 2 ch, 32-bit float |
+| Silent install | `VBCABLE_Setup_x64.exe -i -h` (administrator) exits 0 and the endpoints appear after restarting the audio services, without a reboot on the CI runner |
+
+The CI runner has no other audio devices, so Windows makes the cable its
+default playback and recording device there; that says nothing about a
+desktop with real devices (see *Default devices* above).
+
 ### Licensing
 
 VB-CABLE is donationware: free to use, with a licence expected for
@@ -154,7 +175,7 @@ or need VB-CABLE.
 | Job | What it proves |
 |---|---|
 | `test` (Windows) | Unit tests incl. `vbcable` identification against a crowded endpoint list (look-alikes, "CABLE In 16ch", renamed/disabled/duplicate pins), `render_pcm` (wave-format parsing, jitter buffer, resampler pitch/level, sample packing), the missing-dependency alert; the Bridge builds without any custom mic driver |
-| `windows-vbcable` | On a hosted Windows runner: VB-CABLE absent → install hint; VB-Audio's pinned package fetched, hashed and its signatures reported; silent install; then, through the **real** receiver/decoder/backend and with **ffmpeg recording "CABLE Output"** as the independent application, the recording is correlated with the expected signal. Scenarios: discovery by metadata with default devices unchanged, opt-in gate, continuous injection, underrun (silence, then re-prime) and overflow bound, "CABLE Output" disabled and "CABLE Input" disabled (each detected, reported, recovered), cable adapter removed and restored, Windows Audio restart, Bridge restart, CABLE Input at 44.1 kHz mono and 96 kHz stereo, uninstall → absent again, reinstall → rediscovered and working |
+| `windows-vbcable` | On a hosted Windows runner: VB-CABLE absent → install hint; VB-Audio's pinned package fetched, hashed and its signatures reported; silent install; then, through the **real** receiver/decoder/backend and with **ffmpeg recording "CABLE Output"** as the independent application, the recording is correlated with the expected signal. Scenarios: discovery by metadata with default devices unchanged, opt-in gate, continuous injection, underrun (silence, then re-prime) and overflow bound, "CABLE Output" disabled and "CABLE Input" disabled (each detected, reported, recovered), VB-CABLE uninstalled while streaming and reinstalled (new endpoint IDs), Windows Audio restart, Bridge restart, CABLE Input at 44.1 kHz mono and 96 kHz stereo, uninstall → absent again, reinstall → rediscovered and working |
 | `test-linux` | PulseAudio: create/record/remove, Opus → source → `parec`, receiver gate, stream stop → silence, disable/enable, Bridge restart, crashed-Bridge reaping, external removal, default source untouched |
 | `test-linux-pipewire` | The same tests on PipeWire + WirePlumber + pipewire-pulse, with a check that the server really is PipeWire and that no source leaks |
 

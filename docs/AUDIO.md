@@ -175,7 +175,7 @@ from the headset.
 | Phone datagrams → virtual mic → recorded by `parec` | `tests/pulse_mic_uplink.rs`, `tests/pulse_virtual_mic.rs` on PulseAudio (`test-linux`) and on PipeWire + WirePlumber + pipewire-pulse (`test-linux-pipewire`) |
 | Mic lifecycle: phone stops → silence, new stream, disable/enable, Bridge restart, crashed-Bridge reaping, external removal | same files, both servers |
 | VB-CABLE endpoint identification, PCM conversion (resampling, channel mapping, sample types), jitter buffer | unit tests in `audio/vbcable.rs`, `audio/render_pcm.rs` (`cargo test`) |
-| Phone datagrams → Bridge → "CABLE Input" → "CABLE Output" recorded by ffmpeg; absent/install/uninstall/reinstall, endpoint disable, cable removal, Windows Audio restart, Bridge restart, underrun/overflow, 44.1 kHz mono and 96 kHz stereo mix formats | `tests/windows_vbcable.rs` in the `windows-vbcable` job (real VB-CABLE on a hosted Windows runner) |
+| Phone datagrams → Bridge → "CABLE Input" → "CABLE Output" recorded by ffmpeg; absent/install/uninstall/reinstall, endpoint disable, uninstall while streaming, Windows Audio restart, Bridge restart, underrun/overflow, 44.1 kHz mono and 96 kHz stereo mix formats | `tests/windows_vbcable.rs` in the `windows-vbcable` job (real VB-CABLE on a hosted Windows runner) |
 | Bridge capture → UDP → emulator `AudioTrack` | `audio-emulator` job in `gradle.yml` (Android API 29 x86_64 emulator) |
 | Android wire encoders/parsers | JVM unit tests (`AudioWireContractTest`, `ControlDatagramTest`) |
 

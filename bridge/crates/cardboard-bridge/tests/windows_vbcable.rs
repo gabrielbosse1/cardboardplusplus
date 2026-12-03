@@ -63,32 +63,32 @@ fn powershell(script: &str) -> String {
     stdout
 }
 
-/// Enables or disables the cable adapter (Device Manager, class `MEDIA`,
-/// friendly name "VB-Audio Virtual Cable").
-fn set_adapter_enabled(enabled: bool) {
-    set_pnp(
-        &format!("Get-PnpDevice -Class MEDIA | Where-Object {{ $_.FriendlyName -eq '{}' }}", vbcable::ADAPTER_NAME),
-        enabled,
-    );
-}
-
-/// Enables or disables one audio endpoint by its MMDevice ID; the PnP
-/// instance is `SWD\MMDEVAPI\<id>` (PnP names differ from the Sound
-/// control panel names, e.g. "Speakers (VB-Audio Virtual Cable)").
+/// Disables or enables one audio endpoint the way the Sound control panel
+/// does (CI fixture `scripts/ci-audio-policy.ps1`).
 fn set_endpoint_enabled(id: &str, enabled: bool) {
-    set_pnp(&format!("Get-PnpDevice -InstanceId 'SWD\\MMDEVAPI\\{id}'"), enabled);
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/ci-audio-policy.ps1");
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .args(["-Id", id, "-Visible", if enabled { "1" } else { "0" }])
+        .output()
+        .expect("powershell");
+    assert!(
+        out.status.success(),
+        "ci-audio-policy.ps1 failed: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    println!("policy: {}", String::from_utf8_lossy(&out.stdout).trim());
 }
 
-fn set_pnp(select: &str, enabled: bool) {
-    let verb = if enabled { "Enable-PnpDevice" } else { "Disable-PnpDevice" };
-    let out = powershell(&format!(
-        "$d = @({select}); if ($d.Count -eq 0) {{ throw 'no device: {}' }}; \
-         $d | {verb} -Confirm:$false; \
-         Start-Sleep -Milliseconds 500; \
-         ($d | ForEach-Object {{ Get-PnpDevice -InstanceId $_.InstanceId | ForEach-Object {{ \"$($_.InstanceId) $($_.FriendlyName) status=$($_.Status) problem=$($_.Problem)\" }} }}) -join '; '",
-        select.replace('\'', "")
-    ));
-    println!("{verb}: {}", out.trim());
+/// Runs VB-Audio's setup from the pinned package (`-i -h` install, `-u -h`
+/// uninstall) and restarts the audio service as an installer would.
+fn vbcable_setup(arg: &str) {
+    let setup = std::env::var("CBPP_VBCABLE_SETUP").expect("CBPP_VBCABLE_SETUP (set by scripts/ci-vbcable.ps1)");
+    let status = Command::new(&setup).args([arg, "-h"]).status().expect("run VB-CABLE setup");
+    let services = powershell("Restart-Service -Name Audiosrv -Force; (Get-Service AudioEndpointBuilder, Audiosrv | ForEach-Object { \"$($_.Name)=$($_.Status)\" }) -join ','");
+    println!("setup {arg} -h: {status}; {}", services.trim());
 }
 
 /// The cable's endpoints as WASAPI lists them right now (diagnostics).
@@ -563,24 +563,39 @@ fn endpoint_disable_is_detected_and_recovered() {
     uplink.stop();
 }
 
-/// The cable device itself removed from the system while streaming
-/// (adapter disabled in Device Manager), then restored.
+/// VB-CABLE uninstalled while the bridge is streaming into it, then
+/// installed again: the loss is detected, the bridge falls back to the
+/// "install VB-CABLE" state, and picks the new installation (new endpoint
+/// IDs) up by itself.
 #[test]
-#[ignore = "needs VB-CABLE, ffmpeg and admin rights (windows-vbcable CI job)"]
+#[ignore = "needs VB-CABLE, its setup, ffmpeg and admin rights (windows-vbcable CI job)"]
 fn cable_device_removal_is_detected_and_recovered() {
     require_expectation("present");
     let state = mic_state();
     let mut uplink = MicUplink::start(state.clone());
     let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
     open_uplink_sink(&state, "initial");
-    set_adapter_enabled(false);
-    wait_sink_lost(&state, "adapter disabled");
+    let before = windows_vbcable::discover().unwrap();
+    vbcable_setup("-u");
+    wait_sink_lost(&state, "uninstall while streaming");
     let detected = windows_vbcable::detect();
-    println!("detect with the adapter disabled: {detected:?}");
-    assert!(!matches!(detected, Availability::Ready(_)), "a removed cable must not look ready");
-    set_adapter_enabled(true);
-    open_uplink_sink(&state, "adapter restored");
-    stream_through_bridge(&sender, 20, 2020, 150).assert_intact("after the cable came back", 0.9);
+    println!("detect after uninstall: {detected:?}");
+    assert!(matches!(detected, Availability::NotInstalled(_)), "{detected:?}");
+    assert!(
+        wait_for(Duration::from_secs(8), || state.lock().unwrap().virtual_mic_setup_url == vbcable::DOWNLOAD_URL),
+        "the bridge does not offer the VB-CABLE download after the uninstall"
+    );
+    vbcable_setup("-i");
+    assert!(
+        wait_for(Duration::from_secs(90), || windows_vbcable::discover().is_ok()),
+        "VB-CABLE endpoints did not come back after the reinstall: {}",
+        cable_report()
+    );
+    open_uplink_sink(&state, "reinstalled");
+    assert!(state.lock().unwrap().virtual_mic_setup_url.is_empty(), "install hint still shown");
+    let after = windows_vbcable::discover().unwrap();
+    println!("endpoint IDs before/after reinstall: {} -> {}", before.render.id, after.render.id);
+    stream_through_bridge(&sender, 20, 2020, 150).assert_intact("after reinstalling the cable", 0.9);
     uplink.stop();
 }
 

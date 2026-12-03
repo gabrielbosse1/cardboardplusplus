@@ -42,8 +42,15 @@ pub const RENDER_PIN: &str = "CABLE Input";
 pub const CAPTURE_PIN: &str = "CABLE Output";
 
 /// The cable's second playback pin on Windows 10/11 (line level, up to 16
-/// channels); mutually exclusive with `RENDER_PIN`, never used.
+/// channels); mutually exclusive with `RENDER_PIN`, never used. WASAPI
+/// reports it as "CABLE In 16ch", Device Manager as "CABLE In 16 Ch", so it
+/// is compared ignoring case and spaces.
 pub const LINE_PIN_16CH: &str = "CABLE In 16ch";
+
+fn is_line_pin_16ch(desc: &str) -> bool {
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    squash(desc) == squash(LINE_PIN_16CH)
+}
 
 /// `EndpointFormFactor` values used for the renamed-pin fallback.
 pub const FORM_FACTOR_SPEAKERS: u32 = 1;
@@ -186,7 +193,7 @@ pub fn identify(endpoints: &[Endpoint]) -> Result<CablePair, DiscoveryError> {
         .filter(|e| e.flow == Flow::Render && on_adapter(e) && e.state != EndpointState::NotPresent)
         .count();
     let render = find_pin(endpoints, Flow::Render, RENDER_PIN, |e| {
-        e.device_desc.trim() != LINE_PIN_16CH && (e.form_factor == Some(FORM_FACTOR_SPEAKERS) || render_count == 1)
+        !is_line_pin_16ch(&e.device_desc) && (e.form_factor == Some(FORM_FACTOR_SPEAKERS) || render_count == 1)
     })?;
     let capture_count = endpoints
         .iter()
@@ -283,6 +290,11 @@ mod tests {
     fn never_falls_back_to_the_16_channel_pin() {
         let mut eps = crowded();
         eps.retain(|e| e.id != "in");
+        assert_eq!(identify(&eps), Err(DiscoveryError::PinMissing { pin: RENDER_PIN }));
+        // Excluded by name, whichever spelling and form factor it reports.
+        let pin = eps.iter_mut().find(|e| e.id == "in16").unwrap();
+        pin.device_desc = "CABLE In 16 Ch".into();
+        pin.form_factor = Some(FORM_FACTOR_SPEAKERS);
         assert_eq!(identify(&eps), Err(DiscoveryError::PinMissing { pin: RENDER_PIN }));
     }
 

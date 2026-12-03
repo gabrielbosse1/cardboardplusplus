@@ -215,8 +215,9 @@ jobs:
     #   core:    cable missing, discovery, end to end, continuous injection /
     #            underrun / overflow, Windows Audio restart, bridge restart,
     #            uninstall -> missing, reinstall -> rediscovered and working
-    #   devices: "CABLE Output" / "CABLE Input" disabled, cable adapter
-    #            removed, CABLE Input at 44.1 kHz mono and 96 kHz stereo
+    #   devices: "CABLE Output" / "CABLE Input" disabled, VB-CABLE
+    #            uninstalled while streaming and reinstalled, CABLE Input at
+    #            44.1 kHz mono and 96 kHz stereo
     # Each scenario step (scripts/ci-vbcable.ps1 -Action Test) must run
     # exactly one test and pass.
     strategy:
@@ -338,7 +339,7 @@ jobs:
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name endpoint_disable_is_detected_and_recovered
 
-    - name: "Scenario: cable adapter removed and restored"
+    - name: "Scenario: VB-CABLE uninstalled while streaming, then reinstalled"
       if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name cable_device_removal_is_detected_and_recovered
