@@ -734,7 +734,7 @@ fn push_audio_state(core: &AppCore, state: &BridgeState) {
     state.set_diag_codec(
         format!(
             "PC→phone: Opus 48 kHz stereo {} kbps · phone→PC: Opus 24 kbps mono · {} s window",
-            audio.quality.downlink_bitrate() / 1000,
+            audio.quality().downlink_bitrate() / 1000,
             m.window_secs
         )
         .into(),
