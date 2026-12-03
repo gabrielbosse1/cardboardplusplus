@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
+use std::{collections::HashSet, process::Command};
 use super::paths;
 /// Copy of deps.json baked in at compile time, so installed bridges (outside
 /// a checkout) still know the pinned FFmpeg version and DLL set.
@@ -233,6 +235,133 @@ fn lock_hint(dst: &Path, e: &std::io::Error) -> String {
         e
     )
 }
+/// Directories searched for the driver's shared libraries, in priority order.
+/// Flatpak Steam ships the FFmpeg ABI the driver was built against; the host
+/// distro may only have a different major, so its runtime dirs are included.
+#[cfg(not(windows))]
+fn linux_library_dirs(so: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut push = |p: PathBuf| {
+        if p.is_dir() && !dirs.contains(&p) { dirs.push(p); }
+    };
+    if let Some(parent) = so.parent() { push(parent.to_path_buf()); }
+    push(paths::user_data_dir().join("driver"));
+    if let Ok(extra) = std::env::var("CBPP_FFMPEG_LIB_DIR") {
+        for part in extra.split(':').filter(|s| !s.is_empty()) { push(PathBuf::from(part)); }
+    }
+    // Flatpak runtime codecs-extra has the full FFmpeg build the driver
+    // links against, including libx264 and working VAAPI. Steam's bundled
+    // steamrt64 copy is stripped down, so runtime dirs come first.
+    let mut roots = vec![PathBuf::from("/var/lib/flatpak/runtime")];
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join(".local/share/flatpak/runtime"));
+    }
+    for root in roots {
+        let Ok(runtimes) = std::fs::read_dir(&root) else { continue };
+        for runtime in runtimes.flatten() {
+            let Ok(branches) = std::fs::read_dir(runtime.path().join("x86_64")) else { continue };
+            for branch in branches.flatten() {
+                let Ok(commits) = std::fs::read_dir(branch.path()) else { continue };
+                for commit in commits.flatten() {
+                    let lib = commit.path().join("files/lib");
+                    push(lib.clone());
+                    push(lib.join("x86_64-linux-gnu"));
+                    push(lib.join("x86_64-linux-gnu/codecs-extra/lib"));
+                }
+            }
+        }
+    }
+    let mut homes: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") { homes.push(PathBuf::from(home)); }
+    if let Ok(fp) = std::env::var("FLATPAK_HOME") { homes.push(PathBuf::from(fp)); }
+    for home in &homes {
+        let steam_roots = [
+            home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+            home.join(".var/app/com.valvesoftware.Steam/.steam/steam"),
+            home.join(".steam/steam"),
+            home.join(".local/share/Steam"),
+        ];
+        for steam in steam_roots {
+            for runtime in ["steamrt64", "ubuntu12_64"] {
+                push(steam.join(runtime));
+                push(steam.join(runtime).join("video"));
+            }
+        }
+    }
+    dirs
+}
+/// Extracts resolved `name => /path` entries from `ldd` output. Entries marked
+/// "not found" and the loader lines without an arrow carry no staging path.
+#[cfg(not(windows))]
+fn parse_ldd(text: &str) -> Vec<(String, PathBuf)> {
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let name = words.next()?;
+            if words.next() != Some("=>") { return None; }
+            let path = words.next()?;
+            if !path.starts_with('/') { return None; }
+            Some((name.to_string(), PathBuf::from(path)))
+        })
+        .collect()
+}
+#[cfg(not(windows))]
+fn is_system_lib(name: &str) -> bool {
+    matches!(
+        name,
+        "libc.so.6" | "libm.so.6" | "libpthread.so.0" | "libdl.so.2" | "librt.so.1"
+            | "libgcc_s.so.1" | "libopenvr_api.so" | "libvulkan.so.1" | "libX11.so.6"
+    ) || name.starts_with("ld-linux") || name.starts_with("linux-vdso")
+}
+/// Points a staged library at its own directory first. The driver's RUNPATH
+/// does not apply to its dependencies, so each copied library needs one too.
+#[cfg(not(windows))]
+fn set_origin_runpath(so: &Path) {
+    let _ = Command::new("patchelf")
+        .args(["--set-rpath", "$ORIGIN:/run/host/usr/lib:/usr/lib:/usr/lib64"])
+        .arg(so)
+        .output();
+}
+/// Adds `$ORIGIN` to the driver's RUNPATH when its build left it out, so the
+/// staged libraries next to it are found by the SteamVR driver loader.
+#[cfg(not(windows))]
+pub fn ensure_origin_runpath(so: &Path) {
+    let Ok(out) = Command::new("readelf").arg("-d").arg(so).output() else {
+        return;
+    };
+    if String::from_utf8_lossy(&out.stdout).contains("$ORIGIN") { return; }
+    set_origin_runpath(so);
+}
+/// Copies the driver's shared-library closure beside it. Returns the number of
+/// staged libraries; unresolved system libraries are left to Steam's runtime.
+#[cfg(not(windows))]
+pub fn stage_linux_driver_dependencies(so: &Path, target_dir: &Path) -> Result<usize, String> {
+    let dirs = linux_library_dirs(so);
+    let lib_path = dirs.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(":");
+    let mut staged: HashSet<String> = HashSet::new();
+    let mut queue = vec![so.to_path_buf()];
+    let mut count = 0;
+    while let Some(target) = queue.pop() {
+        let out = Command::new("ldd")
+            .arg(&target)
+            .env("LD_LIBRARY_PATH", &lib_path)
+            .output()
+            .map_err(|e| format!("ldd {}: {e}", target.display()))?;
+        if !out.status.success() { continue; }
+        for (name, path) in parse_ldd(&String::from_utf8_lossy(&out.stdout)) {
+            if is_system_lib(&name) || path.starts_with(target_dir) || !staged.insert(name.clone()) {
+                continue;
+            }
+            let dest = target_dir.join(&name);
+            std::fs::copy(&path, &dest)
+                .map_err(|e| format!("copy {}: {e}", path.display()))?;
+            set_origin_runpath(&dest);
+            count += 1;
+            queue.push(dest);
+        }
+    }
+    Ok(count)
+}
 #[cfg(test)]
 mod tests {
     // Pin + file-op tests: the embedded manifest agrees with the fallback
@@ -271,6 +400,15 @@ mod tests {
     fn fallback_lists_five_pinned_dlls() {
         assert_eq!(FALLBACK_DLLS.len(), 5);
         assert!(FALLBACK_DLLS.iter().all(|d| d.ends_with(".dll")));
+    }
+    #[cfg(not(windows))]
+    #[test]
+    fn parse_ldd_keeps_resolved_paths_only() {
+        let text = "\tlibavformat.so.62 => /usr/lib/libavformat.so.62 (0x1)\n\tlibbz2.so.1.0 => not found\n\t/lib64/ld-linux-x86-64.so.2 (0x2)\n";
+        assert_eq!(
+            parse_ldd(text),
+            vec![("libavformat.so.62".into(), PathBuf::from("/usr/lib/libavformat.so.62"))]
+        );
     }
     #[test]
     fn stale_detection_keeps_pinned_removes_old_major() {

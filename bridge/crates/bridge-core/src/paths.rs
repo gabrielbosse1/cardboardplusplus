@@ -187,11 +187,36 @@ fn linux_is_flatpak_steamvr() -> bool {
     let Some(fp) = linux_flatpak_home() else { return false };
     runtime.starts_with(&fp)
 }
+/// argv prefix for vrpathreg. Flatpak Steam keeps its OpenVR registry inside
+/// the sandbox: the host wrapper writes the host registry, so it must be
+/// executed through `flatpak run --command=<wrapper>` instead.
+#[cfg(not(windows))]
+fn vrpathreg_prefix() -> Option<Vec<String>> {
+    let runtime = linux_steamvr_dir()?;
+    let reg = runtime.join("bin/vrpathreg.sh");
+    if !reg.exists() { return None; }
+    let reg = reg.to_string_lossy().into_owned();
+    if linux_is_flatpak_steamvr() {
+        Some(vec![
+            "flatpak".into(),
+            "run".into(),
+            format!("--command={reg}"),
+            "com.valvesoftware.Steam".into(),
+        ])
+    } else {
+        Some(vec![reg])
+    }
+}
+#[cfg(not(windows))]
+fn run_vrpathreg(args: &[&str]) -> Option<std::process::Output> {
+    let prefix = vrpathreg_prefix()?;
+    let mut cmd = std::process::Command::new(&prefix[0]);
+    cmd.args(&prefix[1..]).args(args);
+    cmd.output().ok()
+}
 #[cfg(not(windows))]
 fn linux_registered_driver_dir() -> Option<PathBuf> {
-    let reg = linux_steamvr_dir()?.join("bin/vrpathreg.sh");
-    if !reg.exists() { return None; }
-    let out = std::process::Command::new(&reg).output().ok()?;
+    let out = run_vrpathreg(&[])?;
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         if let Some((name, path)) = line.split_once(':') {
             if name.trim().eq_ignore_ascii_case("cardboardplusplus") {
@@ -258,10 +283,9 @@ pub fn mark_setup_done() {
     let _ = std::fs::write(&path, "done");
 }
 /// Ensures SteamVR scans the driver slot. Windows uses a fixed slot; Linux
-/// registers the external path with vrpathreg.sh when SteamVR is installed.
-/// Flatpak SteamVR runs in a sandbox whose vrpathreg registry and absolute
-/// paths do not apply — its drivers directory is auto-scanned, so
-/// registration is skipped (returns false, honestly reported in the log).
+/// registers the external path with vrpathreg. A name may be registered only
+/// once, so stale entries are removed before adding the current slot.
+/// Returns true when finddriver reports the slot afterwards.
 pub fn register_driver(dir: &str) -> bool {
     #[cfg(windows)]
     {
@@ -270,19 +294,17 @@ pub fn register_driver(dir: &str) -> bool {
     }
     #[cfg(not(windows))]
     {
-        if linux_is_flatpak_steamvr() {
-            return false;
+        if vrpathreg_prefix().is_none() { return false; }
+        let _ = run_vrpathreg(&["removedriverswithname", "cardboardplusplus"]);
+        let added = run_vrpathreg(&["adddriver", dir])
+            .is_some_and(|o| o.status.success());
+        if !added { return false; }
+        match run_vrpathreg(&["finddriver", "cardboardplusplus"]) {
+            Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|line| line.trim() == dir.trim_end_matches('/')),
+            _ => false,
         }
-        let Some(runtime) = linux_steamvr_dir() else { return false; };
-        let reg = runtime.join("bin/vrpathreg.sh");
-        if !reg.exists() {
-            return false;
-        }
-        std::process::Command::new(&reg)
-            .args(["adddriver", dir])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
     }
 }
 /// Persisted application-wide UI preferences (theme and display language).
@@ -462,6 +484,44 @@ mod tests {
         result
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn flatpak_vrpathreg_runs_inside_the_sandbox() {
+        let tmp = std::env::temp_dir().join(format!("cbpp-vrpathreg-fp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let bin = tmp.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/SteamVR/bin");
+        std::fs::create_dir_all(bin.join("linux64")).expect("mkdir");
+        std::fs::write(bin.join("linux64/openvr_api.so"), b"x").expect("write openvr_api.so");
+        let reg = bin.join("vrpathreg.sh");
+        std::fs::write(&reg, b"#!/bin/sh\n").expect("write vrpathreg.sh");
+        let tmp_str = tmp.to_string_lossy().into_owned();
+        let prefix = with_home_env(Some(&tmp_str), None, vrpathreg_prefix);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(
+            prefix,
+            Some(vec![
+                "flatpak".into(),
+                "run".into(),
+                format!("--command={}", reg.to_string_lossy()),
+                "com.valvesoftware.Steam".into(),
+            ])
+        );
+    }
+    #[cfg(not(windows))]
+    #[test]
+    fn native_vrpathreg_runs_directly() {
+        let tmp = std::env::temp_dir().join(format!("cbpp-vrpathreg-native-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let bin = tmp.join(".local/share/Steam/steamapps/common/SteamVR/bin");
+        std::fs::create_dir_all(bin.join("linux64")).expect("mkdir");
+        std::fs::write(bin.join("linux64/openvr_api.so"), b"x").expect("write openvr_api.so");
+        let reg = bin.join("vrpathreg.sh");
+        std::fs::write(&reg, b"#!/bin/sh\n").expect("write vrpathreg.sh");
+        let tmp_str = tmp.to_string_lossy().into_owned();
+        let prefix = with_home_env(Some(&tmp_str), None, vrpathreg_prefix);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(prefix, Some(vec![reg.to_string_lossy().into_owned()]));
+    }
     /// A Flatpak SteamVR runtime (under the Flatpak home) must resolve the
     /// driver slot and vrsettings root inside the Flatpak app home, so the
     /// sandboxed SteamVR can actually see them. This mirrors a real host-side
