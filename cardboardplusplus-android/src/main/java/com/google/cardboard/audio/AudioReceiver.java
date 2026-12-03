@@ -27,6 +27,10 @@ public final class AudioReceiver {
   private volatile boolean running;
   private volatile boolean focused;
   private volatile DatagramSocket socket;
+  private volatile long writtenSamples;
+  private volatile long nonzeroSamples;
+  public long getWrittenSamples() { return writtenSamples; }
+  public long getNonzeroSamples() { return nonzeroSamples; }
   private Thread worker;
   private final AudioAttributes attributes = new AudioAttributes.Builder()
       .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
@@ -44,6 +48,7 @@ public final class AudioReceiver {
   public synchronized void start() {
     if (worker != null && worker.isAlive()) return;
     running = true;
+    writtenSamples = 0; nonzeroSamples = 0;
     worker = new Thread(this::run, "pc-audio-receiver");
     worker.start();
   }
@@ -120,7 +125,13 @@ public final class AudioReceiver {
           } else {
             byte[] encoded = pending.remove(nextSeq++);
             int count = nativeDecode(decoder, encoded, pcm); // null invokes Opus PLC
-            if (count > 0 && focused) track.write(pcm, 0, count * 2, AudioTrack.WRITE_NON_BLOCKING);
+            if (count > 0 && focused) {
+              int written = track.write(pcm, 0, count * 2, AudioTrack.WRITE_NON_BLOCKING);
+              if (written > 0) {
+                writtenSamples += written;
+                for (int i = 0; i < written; i++) if (Math.abs((int) pcm[i]) > 100) nonzeroSamples++;
+              }
+            }
             nextPlay += 20;
           }
         }
