@@ -49,7 +49,7 @@ Links:
 - (b) driver → phone: H.264 over UDP 42069; phone ↔ driver discovery on UDP 42070.
 - (c) phone → bridge: telemetry UDP 42071, camera JPEG UDP 42072.
 - (d) bridge → sidecar JPEG frames, sidecar → bridge landmarks.
-- No link carries audio. The bridge never relays video to the phone.
+- (e) bridge → phone: experimental system-audio downlink on UDP 42076; Linux PulseAudio-compatible default sink monitor → bundled Opus → Android AudioTrack. Windows capture is not implemented. The bridge never relays video to the phone.
 
 | Component | Location | Responsibility |
 |---|---|---|
@@ -101,7 +101,7 @@ an IDR; Linux blocks on the condition variable.
 | TCP 42073 | bridge → python | MediaPipe landmarks |
 | REST 8567 (127.0.0.1) | external → bridge | health/status/logs/preview/settings (+ v2 `/settings/*`)/debug |
 
-There is no audio channel: no component captures, sends or plays audio.
+The experimental PC-audio downlink uses UDP 42076. Linux capture requires `pactl`, `parec` and a PulseAudio-compatible server; PipeWire compatibility and real Android playback are not yet verified. Windows capture and the microphone uplink are not implemented. See `PROTOCOL.md` for the packet layout.
 
 ## 4. Settings flow
 

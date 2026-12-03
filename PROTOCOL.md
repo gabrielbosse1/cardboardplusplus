@@ -106,3 +106,17 @@ Error codes: `bad_message`, `unsupported_version`, `unknown_setting`,
 
 Limits: message length ≤ 1 MiB, unknown fields ignored, unknown message
 types answered with `error {code:"bad_message"}` and never crash the driver.
+
+
+## Experimental PC audio downlink — UDP 42076
+
+Bridge sends one 20 ms stereo Opus packet per datagram to the connected phone.
+The header is `CBA1` (4 bytes), stream ID (u64 BE), sequence (u32 BE),
+and 48 kHz sample timestamp (u64 BE, `sequence * 960`); at most 1275 payload
+bytes follow. Each capture restart picks a new stream ID. The Android app
+only accepts datagrams from the discovery-acknowledged PC, bounds its jitter
+buffer, uses Opus PLC for missing frames and retires previous stream IDs.
+This channel is not authenticated or encrypted; use only on a trusted network.
+Linux capture uses the default PulseAudio-compatible sink monitor. Windows
+capture, phone microphone uplink, settings and shared bandwidth control are
+not yet implemented; physical-device and PipeWire validation is outstanding.
