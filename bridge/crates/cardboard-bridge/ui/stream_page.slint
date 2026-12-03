@@ -523,8 +523,7 @@ component StreamSettingsColumn inherits VerticalLayout {
             }
         }
 
-        // The continuous network monitor replaces the old timed link test;
-        // with bandwidth management on, the allocator owns live bitrate.
+        // With bandwidth management on, the allocator owns the live bitrate.
         Text {
             text: BridgeState.bandwidth-management ? I18n.bitrate-managed-note : I18n.bitrate-manual-note;
             color: Theme.text-secondary;

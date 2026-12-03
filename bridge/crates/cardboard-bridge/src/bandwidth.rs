@@ -1,8 +1,7 @@
 //! Shared bandwidth allocator: one authority that balances the interactive
 //! audio reservation against the video bitrate it recommends to the driver.
-//! This replaces the old manual ten-second link test: the continuous
-//! network monitor feeds it, and its only lever is the existing video
-//! bitrate ladder pushed through the driver settings channel.
+//! The continuous network monitor feeds it, and its only lever is the
+//! existing video bitrate ladder pushed through the driver settings channel.
 //!
 //! Design notes:
 //! - Audio (PC -> phone, phone mic) and camera are small, fixed-rate

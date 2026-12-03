@@ -1,7 +1,6 @@
 //! Continuous network-health monitor: a background authority that watches
 //! every stream the bridge carries and maintains bounded rolling statistics.
-//! It replaces the old timed link test: data starts flowing the moment the
-//! bridge starts, with no user action.
+//! Data starts flowing the moment the bridge starts, with no user action.
 //!
 //! Measurement honesty (the monitor never invents capacity):
 //! - Bitrates here are *observed delivered throughput* of the streams this

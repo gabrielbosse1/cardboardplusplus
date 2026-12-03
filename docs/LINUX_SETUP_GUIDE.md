@@ -771,7 +771,7 @@ cardboard-bridge-svc
 
 **After setup**, the hub window opens with:
 - **Top bar**: connection status (driver, phone, encoder), FPS, latency
-- **Stream tab**: resolution, FPS, bitrate, encoder selector, link test
+- **Stream tab**: resolution, FPS, bitrate, encoder selector
 - **Hand tab**: hand-tracking toggles, thresholds, detection counts
 - **Controls tab**: input mode, gesture slots
 - **General tab**: driver install, SteamVR launch, logs
