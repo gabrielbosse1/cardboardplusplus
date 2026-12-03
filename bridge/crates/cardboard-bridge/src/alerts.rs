@@ -26,9 +26,13 @@ pub enum AlertKind {
     AudioStreamReset,
     /// The phone->PC video stream restarted unexpectedly.
     VideoStreamReset,
-    /// The virtual microphone (Linux source / Windows driver) failed to
-    /// initialize or vanished.
+    /// The virtual microphone (Linux source / Windows VB-CABLE stream)
+    /// failed to initialize or vanished.
     VirtualMicFailure,
+    /// The phone microphone needs an external component the user has to
+    /// install (Windows: VB-Audio's VB-CABLE). The popup links the official
+    /// download page; the bridge re-detects it while the mic stays enabled.
+    VirtualMicSetupRequired,
     /// The phone dropped off the network mid-session.
     ConnectionLost,
 }
@@ -45,6 +49,7 @@ impl AlertKind {
             Self::AudioStreamReset => "audio_stream_reset",
             Self::VideoStreamReset => "video_stream_reset",
             Self::VirtualMicFailure => "virtual_mic_failure",
+            Self::VirtualMicSetupRequired => "virtual_mic_setup_required",
             Self::ConnectionLost => "connection_lost",
         }
     }
@@ -52,7 +57,10 @@ impl AlertKind {
     /// "error" popups require explicit dismissal; "warning" popups auto-hide.
     pub fn severity(self) -> &'static str {
         match self {
-            Self::MicPermissionRequired | Self::MicPermissionBlocked | Self::VirtualMicFailure => "error",
+            Self::MicPermissionRequired
+            | Self::MicPermissionBlocked
+            | Self::VirtualMicFailure
+            | Self::VirtualMicSetupRequired => "error",
             _ => "warning",
         }
     }
@@ -139,6 +147,16 @@ mod tests {
         assert_eq!(q.pending_count(), 2);
         assert_eq!(q.pop().map(|e| e.key), Some("audio_device_unavailable"));
         assert_eq!(q.pop().map(|e| e.key), Some("mic_permission_denied"));
+    }
+
+    #[test]
+    fn missing_component_alert_waits_for_the_user() {
+        assert_eq!(AlertKind::VirtualMicSetupRequired.key(), "virtual_mic_setup_required");
+        assert_eq!(AlertKind::VirtualMicSetupRequired.severity(), "error");
+        let mut q = AlertQueue::default();
+        q.raise(AlertKind::VirtualMicSetupRequired, "VB-CABLE is not installed".into());
+        q.raise(AlertKind::VirtualMicSetupRequired, "VB-CABLE is not installed".into());
+        assert_eq!(q.pending_count(), 1, "re-detection attempts do not stack popups");
     }
 
     #[test]

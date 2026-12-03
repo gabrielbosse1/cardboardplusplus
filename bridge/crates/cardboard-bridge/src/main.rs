@@ -336,6 +336,8 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     }
     {
         let core = std::sync::Arc::clone(core);
+        let setup_core = core.clone();
+        ui.global::<BridgeState>().on_open_virtual_mic_setup(move || open_virtual_mic_setup(&setup_core));
         ui.global::<BridgeState>().on_phone_mic_toggled(move |enabled| {
             // Opt-in only: this is the sole path that ever asks the phone to
             // request the RECORD_AUDIO permission (a bridge control datagram;
@@ -659,6 +661,7 @@ fn push_audio_state(core: &AppCore, state: &BridgeState) {
     state.set_phone_mic_state(i32::from(snap.phone_mic_state));
     state.set_phone_mic_note(snap.phone_mic_detail.clone().into());
     state.set_virtual_mic_name(snap.virtual_mic_name.clone().into());
+    state.set_virtual_mic_setup_url(snap.virtual_mic_setup_url.clone().into());
     let m = &snap.net_metrics;
     state.set_net_metrics_fresh(m.fresh);
     state.set_net_congested(m.congested);
@@ -875,6 +878,24 @@ thread_local! {
         std::cell::RefCell::new(None);
 }
 
+/// Opens the official download page of a missing virtual-microphone
+/// component (VB-CABLE on Windows) in the user's browser. The URL comes from
+/// the backend's constant, never from the network.
+fn open_virtual_mic_setup(core: &AppCore) {
+    let url = core.status().virtual_mic_setup_url;
+    if !url.starts_with("https://") {
+        return;
+    }
+    #[cfg(windows)]
+    let opened = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url.as_str()]).spawn();
+    #[cfg(not(windows))]
+    let opened = std::process::Command::new("xdg-open").arg(url.as_str()).spawn();
+    match opened {
+        Ok(_) => core.push_log(format!("audio: opened {url}")),
+        Err(e) => core.push_log(format!("audio: could not open {url}: {e}")),
+    }
+}
+
 /// Warnings auto-hide after this long; errors stay until dismissed.
 const ALERT_AUTO_HIDE: Duration = Duration::from_secs(30);
 
@@ -885,6 +906,10 @@ const ALERT_AUTO_HIDE: Duration = Duration::from_secs(30);
 /// running it appears minimized so it never grabs focus mid-session.
 fn start_alert_popup(core: Arc<AppCore>, main_weak: slint::Weak<MainWindow>) {
     let popup = AlertPopup::new().expect("failed to build the alert popup");
+    {
+        let core = core.clone();
+        popup.global::<BridgeState>().on_open_virtual_mic_setup(move || open_virtual_mic_setup(&core));
+    }
     {
         let main_weak = main_weak.clone();
         let weak = popup.as_weak();

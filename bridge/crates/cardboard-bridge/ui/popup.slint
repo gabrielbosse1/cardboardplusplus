@@ -53,6 +53,11 @@ export component AlertPopup inherits Window {
         }
         HorizontalLayout {
             alignment: end;
+            spacing: 8px;
+            if BridgeState.alert-kind == "virtual_mic_setup_required" : ActionButton {
+                text: I18n.virtual-mic-setup-btn;
+                clicked => { BridgeState.open-virtual-mic-setup(); }
+            }
             ActionButton {
                 text: I18n.close;
                 primary: true;

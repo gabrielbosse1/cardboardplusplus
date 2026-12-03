@@ -782,6 +782,7 @@ dependencies = [
  "slint-build",
  "socket2",
  "tiny_http",
+ "windows 0.54.0",
  "zune-core",
  "zune-jpeg",
 ]

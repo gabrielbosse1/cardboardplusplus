@@ -207,6 +207,10 @@ export global BridgeState {
     in-out property <int> phone-mic-state: 0;
     in-out property <string> phone-mic-note: "";
     in-out property <string> virtual-mic-name: "";
+    // Official download page of a missing mic component (VB-CABLE on
+    // Windows); empty when nothing is missing.
+    in-out property <string> virtual-mic-setup-url: "";
+    callback open-virtual-mic-setup();
     in-out property <bool> bandwidth-management: true;
     in-out property <bool> network-monitor: true;
     callback audio-playback-toggled(bool);

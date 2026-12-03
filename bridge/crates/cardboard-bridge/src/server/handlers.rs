@@ -153,6 +153,7 @@ fn audio_payload(core: &AppCore) -> serde_json::Value {
         "phone_mic_state": s.phone_mic_state,
         "phone_mic_detail": s.phone_mic_detail,
         "virtual_mic_name": s.virtual_mic_name,
+        "virtual_mic_setup_url": s.virtual_mic_setup_url,
     })
 }
 /// POST /audio handler: merges a partial audio settings object

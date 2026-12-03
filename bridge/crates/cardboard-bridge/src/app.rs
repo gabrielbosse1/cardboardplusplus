@@ -179,6 +179,9 @@ pub struct AppState {
     pub phone_mic_detail: String,
     /// Which OS recording device the decoded phone audio feeds, empty when none.
     pub virtual_mic_name: String,
+    /// Official download page of a missing virtual-microphone component
+    /// (Windows: VB-CABLE), empty when nothing is missing.
+    pub virtual_mic_setup_url: String,
     /// Cumulative phone audio playback totals from tag 0x15.
     pub phone_audio: Option<crate::net_monitor::PhoneAudioTotals>,
     /// Latest accepted phone telemetry socket address (echo + control target).
@@ -257,6 +260,7 @@ impl Default for AppState {
             phone_mic_state: 0,
             phone_mic_detail: String::new(),
             virtual_mic_name: String::new(),
+            virtual_mic_setup_url: String::new(),
             phone_audio: None,
             phone_addr: None,
             net_monitor: crate::net_monitor::NetMonitor::default(),

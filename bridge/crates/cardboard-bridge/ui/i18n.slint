@@ -376,6 +376,10 @@ export global I18n {
     out property <string> phone-mic-blocked: root.pt ? "Bloqueado — libere nas configurações do Android" : "Blocked — allow it in Android settings";
     out property <string> phone-mic-error: root.pt ? "Erro de captura" : "Capture error";
     out property <string> virtual-mic-prefix: root.pt ? "Dispositivo no PC: " : "PC device: ";
+    out property <string> virtual-mic-setup-note: root.pt
+        ? "No Windows, o microfone do celular usa o VB-CABLE, um cabo de áudio virtual da VB-Audio Software (donationware, contribuições são bem-vindas). Instale-o pelo site oficial e execute o instalador como administrador; o Cardboard++ detecta automaticamente. Nos aplicativos, escolha \"CABLE Output\" como microfone."
+        : "On Windows the phone microphone uses VB-CABLE, a virtual audio cable by VB-Audio Software (donationware, all participations are welcome). Install it from the official site and run its setup as administrator; Cardboard++ detects it automatically. In your apps, pick \"CABLE Output\" as the microphone.";
+    out property <string> virtual-mic-setup-btn: root.pt ? "Baixar VB-CABLE (vb-cable.com)" : "Get VB-CABLE (vb-cable.com)";
     out property <string> bandwidth-label: root.pt ? "Gerenciamento de banda compartilhado" : "Shared bandwidth management";
     out property <string> bandwidth-desc: root.pt
         ? "Reserva banda para áudio/microfone e ajusta o bitrate do vídeo automaticamente conforme a rede."
@@ -428,6 +432,9 @@ export global I18n {
         if (kind == "virtual_mic_failure") {
             return root.pt ? "Falha no microfone virtual" : "Virtual microphone failure";
         }
+        if (kind == "virtual_mic_setup_required") {
+            return root.pt ? "VB-CABLE necessário para o microfone" : "VB-CABLE needed for the microphone";
+        }
         if (kind == "connection_lost") {
             return root.pt ? "Celular desconectado" : "Phone connection lost";
         }
@@ -471,8 +478,11 @@ export global I18n {
         }
         if (kind == "virtual_mic_failure") {
             return root.pt
-                ? "O microfone virtual (driver no Windows / fonte no Linux) não pôde ser criado. Verifique a instalação e tente novamente."
-                : "The virtual microphone (Windows driver / Linux source) could not be created. Check the installation and retry.";
+                ? "O microfone virtual (VB-CABLE no Windows / fonte no Linux) não pôde ser aberto. O Bridge tenta novamente sozinho; veja o detalhe abaixo."
+                : "The virtual microphone (VB-CABLE on Windows / audio source on Linux) could not be opened. The bridge keeps retrying; see the detail below.";
+        }
+        if (kind == "virtual_mic_setup_required") {
+            return root.virtual-mic-setup-note;
         }
         if (kind == "connection_lost") {
             return root.pt

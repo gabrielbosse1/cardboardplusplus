@@ -25,6 +25,17 @@ anyhow = "1"
 # Opening an input stream on the WASAPI render endpoint enables loopback
 # capture of the default output (0.15.3 added WASAPI loopback support).
 cpal = "0.15.3"
+# Phone microphone: WASAPI shared-mode playback into VB-CABLE ("CABLE
+# Input") with endpoint discovery by property-store metadata. Same version
+# cpal already links, so no second copy of the bindings is built.
+windows = { version = "0.54.0", features = [
+    "Win32_Foundation",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
 
 [build-dependencies]
 slint-build = { workspace = true }

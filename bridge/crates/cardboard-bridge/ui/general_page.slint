@@ -480,6 +480,24 @@ export component GeneralPage inherits ScrollView {
                                     font-family: Theme.font-mono;
                                     overflow: elide;
                                 }
+                                // Missing external component (VB-CABLE on
+                                // Windows): explain and link the official page.
+                                if BridgeState.virtual-mic-setup-url != "" : VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: I18n.virtual-mic-setup-note;
+                                        color: Theme.warn;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        ActionButton {
+                                            text: I18n.virtual-mic-setup-btn;
+                                            clicked => { BridgeState.open-virtual-mic-setup(); }
+                                        }
+                                    }
+                                }
                             }
                         }
 

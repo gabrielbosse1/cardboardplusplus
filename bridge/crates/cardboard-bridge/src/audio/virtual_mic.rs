@@ -6,15 +6,21 @@
 //! accepts finished PCM frames and publishes them as a recording device that
 //! ordinary applications can select. Exactly one backend exists per platform:
 //!
-//! | platform | backend                    | integration interface            |
-//! |----------|----------------------------|----------------------------------|
-//! | Windows  | `windows_vad::WindowsVad`  | `\\.\CbppPhoneMic` control device (acxmic, KMDF+ACX) |
+//! | platform | backend | integration interface |
+//! |----------|---------|-----------------------|
+//! | Windows  | `windows_vbcable::VbCable` | WASAPI shared-mode playback into VB-CABLE's "CABLE Input" (VB-Audio, installed by the user); apps record "CABLE Output" |
 //! | Linux    | `linux_virtual_mic::LinuxVirtualMic` | `module-pipe-source` FIFO (PulseAudio or pipewire-pulse) |
 //!
-//! Frames are always 20 ms of signed 16-bit little-endian PCM. The Opus
-//! decoder runs at 48 kHz, so a backend that declares another rate is refused
-//! instead of silently resampled; mono decoder output is widened to the
-//! backend's channel count.
+//! Frames handed to a backend are always 20 ms of signed 16-bit
+//! little-endian PCM at 48 kHz (the Opus decoder's rate); a backend that
+//! declares another rate is refused, and mono decoder output is widened to
+//! the backend's channel count. A backend whose OS device runs in another
+//! format (a WASAPI mix format) converts internally, behind this contract.
+//!
+//! Platform-specific dependencies stay inside the backends: when a required
+//! external component is missing, `open` fails with a [`MissingDependency`]
+//! payload that the UI turns into an install hint, without knowing which
+//! product it is.
 use std::io;
 
 /// Interleaved s16le PCM layout a backend accepts.
@@ -47,19 +53,53 @@ pub enum WriteOutcome {
 /// What the platform reports before the bridge tries to use it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Availability {
-    /// The integration interface exists and can be opened by this process.
+    /// The integration interface exists and can be opened by this process;
+    /// carries the name applications see (or the audio server).
     Ready(String),
-    /// The driver or audio server is missing.
+    /// The external component (VB-CABLE) or the audio server is missing.
     NotInstalled(String),
-    /// Present, but another writer owns it (exclusive device).
-    Busy(String),
+    /// Present but unusable right now (device disabled in the OS settings,
+    /// audio service not running).
+    Unavailable(String),
     /// No backend on this platform.
     Unsupported,
 }
 
+/// An external component the platform backend needs and cannot install
+/// itself (Windows: VB-CABLE). Carried as the payload of the `io::Error`
+/// that `open` returns, so callers can show the product, vendor and official
+/// download page instead of a bare error string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingDependency {
+    pub product: &'static str,
+    pub vendor: &'static str,
+    pub url: &'static str,
+    pub detail: String,
+}
+
+impl std::fmt::Display for MissingDependency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for MissingDependency {}
+
+impl MissingDependency {
+    pub fn into_io_error(self) -> io::Error {
+        io::Error::new(io::ErrorKind::NotFound, self)
+    }
+}
+
+/// The install hint inside an `open` error, if that is what failed.
+pub fn missing_dependency(err: &io::Error) -> Option<&MissingDependency> {
+    err.get_ref()?.downcast_ref::<MissingDependency>()
+}
+
 /// One live virtual microphone. Dropping it releases the device: Windows
-/// closes the control handle (the driver empties its ring), Linux unloads
-/// only this instance's source. Other audio streams are never touched.
+/// stops and releases its playback stream on the cable (queued audio is
+/// discarded), Linux unloads only this instance's source. Other audio
+/// streams and the user's default devices are never touched.
 pub trait VirtualMicBackend: Send {
     /// Short backend identifier for logs and the REST status.
     fn backend(&self) -> &'static str;
@@ -72,8 +112,9 @@ pub trait VirtualMicBackend: Send {
     /// Discards audio queued in the device (stream restart, disable), so a
     /// recorder never hears speech from before the restart.
     fn discard_queued(&mut self) -> io::Result<()>;
-    /// Cheap liveness probe. An error means the device disappeared (driver
-    /// removed, audio server restarted) and the backend must be reopened.
+    /// Cheap liveness probe. An error means the device disappeared (cable
+    /// removed or disabled, audio server restarted) and the backend must be
+    /// reopened.
     fn check_alive(&mut self) -> io::Result<()>;
 }
 
@@ -127,7 +168,7 @@ pub fn detect() -> Availability {
     #[cfg(target_os = "linux")]
     { crate::audio::linux_virtual_mic::detect() }
     #[cfg(target_os = "windows")]
-    { crate::audio::windows_vad::detect() }
+    { crate::audio::windows_vbcable::detect() }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     { Availability::Unsupported }
 }
@@ -146,7 +187,7 @@ fn open_platform() -> io::Result<Box<dyn VirtualMicBackend>> {
 
 #[cfg(target_os = "windows")]
 fn open_platform() -> io::Result<Box<dyn VirtualMicBackend>> {
-    Ok(Box::new(crate::audio::windows_vad::WindowsVad::open()?))
+    Ok(Box::new(crate::audio::windows_vbcable::VbCable::open()?))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -180,6 +221,22 @@ mod tests {
         assert!(negotiate(PcmFormat { sample_rate: 44_100, channels: 1 }).is_err());
         assert!(negotiate(PcmFormat { sample_rate: 48_000, channels: 0 }).is_err());
         assert!(negotiate(PcmFormat { sample_rate: 48_000, channels: 6 }).is_err());
+    }
+
+    #[test]
+    fn missing_dependency_survives_the_io_error() {
+        let err = MissingDependency {
+            product: "VB-CABLE",
+            vendor: "VB-Audio Software",
+            url: "https://vb-cable.com/",
+            detail: "not installed".into(),
+        }
+        .into_io_error();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(err.to_string(), "not installed");
+        assert_eq!(missing_dependency(&err).map(|m| m.url), Some("https://vb-cable.com/"));
+        assert!(missing_dependency(&io::Error::new(io::ErrorKind::NotFound, "plain")).is_none());
+        assert!(missing_dependency(&io::Error::from(io::ErrorKind::NotFound)).is_none());
     }
 
     #[test]

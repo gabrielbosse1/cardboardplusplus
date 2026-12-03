@@ -228,8 +228,8 @@ impl Default for MicSession {
 /// `virtual_mic` for the backend contract and the per-platform backends.
 type MicSink = Box<dyn VirtualMicBackend>;
 
-fn open_sink() -> Result<(MicSink, String), String> {
-    let sink = virtual_mic::open().map_err(|e| format!("virtual microphone: {e}"))?;
+fn open_sink() -> std::io::Result<(MicSink, String)> {
+    let sink = virtual_mic::open()?;
     let name = format!("{} via {}", sink.endpoint_name(), sink.backend());
     Ok((sink, name))
 }
@@ -238,6 +238,16 @@ fn open_sink() -> Result<(MicSink, String), String> {
 /// (driver uninstalled, audio server restarted) when writes alone would not
 /// notice, e.g. while no recorder is attached.
 const SINK_HEALTH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The live sink failed underneath the bridge (device disabled or removed,
+/// audio service restarted); the lifecycle pass reopens it.
+fn report_sink_lost(state: &SharedState, e: &std::io::Error) {
+    if let Ok(mut st) = state.lock() {
+        st.virtual_mic_name.clear();
+        st.mic_stream_active = false;
+        st.push_log(format!("audio: virtual microphone lost ({e}); reopening"));
+    }
+}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
@@ -336,9 +346,9 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
                 if now >= next_silence {
                     let bytes = sink_slot.format().frame_bytes();
                     if silence.len() != bytes { silence = vec![0u8; bytes]; }
-                    if sink_slot.write_frame(&silence).is_err() {
+                    if let Err(e) = sink_slot.write_frame(&silence) {
                         sink = None;
-                        if let Ok(mut st) = state.lock() { st.virtual_mic_name.clear(); }
+                        report_sink_lost(&state, &e);
                     }
                     // Never catch up a backlog: at most one frame per tick.
                     next_silence = now + std::time::Duration::from_millis(20);
@@ -356,11 +366,7 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
         if let Some(e) = lost {
             sink = None;
             crate::audio::stats::UPLINK.failures.fetch_add(1, Ordering::Relaxed);
-            if let Ok(mut st) = state.lock() {
-                st.virtual_mic_name.clear();
-                st.mic_stream_active = false;
-                st.push_log(format!("audio: virtual microphone lost ({e}); reopening"));
-            }
+            report_sink_lost(&state, &e);
         }
         if !enabled {
             if let Some(mut k) = sink.take() {
@@ -373,6 +379,11 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
                     st.mic_stream_active = false;
                 }
             }
+            if !sink_failed_note.is_empty() {
+                // A later enable reports a still-missing component again.
+                sink_failed_note.clear();
+                if let Ok(mut st) = state.lock() { st.virtual_mic_setup_url.clear(); }
+            }
         } else if sink.is_none() && last_sink_attempt.elapsed() >= std::time::Duration::from_secs(2) {
             last_sink_attempt = std::time::Instant::now();
             match open_sink() {
@@ -381,16 +392,27 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
                     if let Ok(mut st) = state.lock() {
                         st.push_log(format!("audio: phone microphone feeding {name}"));
                         st.virtual_mic_name = name;
+                        st.virtual_mic_setup_url.clear();
                     }
                     sink = Some(s);
                 }
                 Err(e) => {
                     crate::audio::stats::UPLINK.failures.fetch_add(1, Ordering::Relaxed);
-                    if e != sink_failed_note {
-                        sink_failed_note = e.clone();
+                    let missing = virtual_mic::missing_dependency(&e).cloned();
+                    let note = format!("virtual microphone: {e}");
+                    if let Ok(mut st) = state.lock() {
+                        // Re-detected on every attempt: installing the
+                        // component clears the hint without a restart.
+                        st.virtual_mic_setup_url = missing.as_ref().map(|m| m.url.to_string()).unwrap_or_default();
+                    }
+                    if note != sink_failed_note {
+                        sink_failed_note = note.clone();
                         if let Ok(mut st) = state.lock() {
-                            st.push_log(format!("audio: {e}"));
-                            st.alert(crate::alerts::AlertKind::VirtualMicFailure, e);
+                            st.push_log(format!("audio: {note}"));
+                            match missing {
+                                Some(m) => st.alert(crate::alerts::AlertKind::VirtualMicSetupRequired, m.detail),
+                                None => st.alert(crate::alerts::AlertKind::VirtualMicFailure, note),
+                            }
                         }
                     }
                 }
@@ -401,6 +423,7 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
     if let Ok(mut st) = state.lock() {
         st.mic_stream_active = false;
         st.virtual_mic_name.clear();
+        st.virtual_mic_setup_url.clear();
     }
 }
 
@@ -441,13 +464,13 @@ fn decode_and_write(
             if let Ok(mut st) = state.lock() { st.mic_stream_active = true; }
         }
         Ok(WriteOutcome::Dropped) => { s.frames_dropped.fetch_add(1, Ordering::Relaxed); }
-        Err(_) => {
+        Err(e) => {
             // Sink died (server restart, device removal): recreate on the
             // next lifecycle pass.
             s.frames_dropped.fetch_add(1, Ordering::Relaxed);
             s.failures.fetch_add(1, Ordering::Relaxed);
             *sink = None;
-            if let Ok(mut st) = state.lock() { st.virtual_mic_name.clear(); }
+            report_sink_lost(state, &e);
         }
     }
 }

@@ -38,7 +38,9 @@ GET  /audio    persisted audio settings + live audio state:
        {\"settings\":{\"playback_enabled\":true,\"phone_mic_enabled\":false,
         \"quality\":\"auto\",\"bandwidth_management\":true,\"network_monitor\":true},
         \"audio_stream_active\":bool,\"mic_stream_active\":bool,
-        \"phone_mic_state\":0-6,\"virtual_mic_name\":\"...\"}
+        \"phone_mic_state\":0-6,\"virtual_mic_name\":\"...\",
+        \"virtual_mic_setup_url\":\"\" (official download page of a missing
+        component, e.g. VB-CABLE on Windows)}
 POST /audio    merge audio settings (missing fields keep current values):
        curl -X POST 127.0.0.1:8567/audio -H \"Content-Type: application/json\" \\
             -d '{\"playback_enabled\":true,\"phone_mic_enabled\":false,\"quality\":\"auto\"}'

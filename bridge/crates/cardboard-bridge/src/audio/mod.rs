@@ -10,17 +10,21 @@
 //!   Bare-ALSA-only systems are not supported.
 //! - Virtual microphone (phone -> PC): one backend per platform behind the
 //!   `virtual_mic::VirtualMicBackend` contract -- `module-pipe-source` on
-//!   Linux (PulseAudio or pipewire-pulse) and the bundled KMDF+ACX driver
-//!   (`third_party/acxmic`, CbppPhoneMic) on Windows.
+//!   Linux (PulseAudio or pipewire-pulse, no kernel driver) and, on Windows,
+//!   WASAPI playback into VB-Audio's VB-CABLE ("CABLE Input"), which the user
+//!   installs from https://vb-cable.com/; applications record "CABLE Output".
+//!   Cardboard++ ships no audio kernel driver on any platform.
 pub mod downlink;
 #[cfg(target_os = "linux")]
 pub mod linux_virtual_mic;
 pub mod opus;
+pub mod render_pcm;
 pub mod stats;
 pub mod uplink;
+pub mod vbcable;
 pub mod virtual_mic;
 #[cfg(target_os = "windows")]
-pub mod windows_vad;
+pub mod windows_vbcable;
 
 /// Per-direction packet overhead on the wire: 50 datagrams/s (one 20 ms
 /// Opus frame each) carrying the 24-byte audio header plus 28 bytes of
