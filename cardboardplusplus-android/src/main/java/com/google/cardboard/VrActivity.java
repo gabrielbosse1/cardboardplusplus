@@ -35,6 +35,7 @@ import android.view.WindowManager;
 import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import com.google.cardboard.audio.AudioReceiver;
 import com.google.cardboard.camera.CameraController;
 import com.google.cardboard.core.AppConstants;
 import com.google.cardboard.core.DebugLog;
@@ -64,6 +65,7 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
   private PermissionManager permissionManager;
   private CameraController cameraController;
   private VideoManager videoManager;
+  private AudioReceiver audioReceiver;
   private DiscoveryManager discoveryManager;
   private AppSettings appSettings;
   private CameraStreamer cameraStreamer;
@@ -106,6 +108,7 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
     videoManager = new VideoManager(this, appSettings);
     videoManager.setTelemetrySender(telemetrySender);
     discoveryManager = new DiscoveryManager(appSettings);
+    audioReceiver = new AudioReceiver(this, discoveryManager::getLastDriverAddress);
     new Thread(
         () -> {
           int[] decoderCap = videoManager.queryDecoderCap();
@@ -156,6 +159,7 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
     super.onPause();
     DBG.i("onPause");
     onNativePause();
+    audioReceiver.stop();
     discoveryManager.stopDiscovery();
     cameraStreamer.stop();
     telemetrySender.stop();
@@ -209,6 +213,7 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
           proximityListener, proximitySensor, SensorManager.SENSOR_DELAY_NORMAL);
     }
     discoveryManager.startDiscovery();
+    audioReceiver.start();
     telemetrySender.start();
     glView.queueEvent(
         () -> {

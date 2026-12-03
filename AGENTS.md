@@ -107,10 +107,9 @@ Each component is tested against **mocked collaborators**:
 | 8567 | HTTP REST | External → Bridge (binds 127.0.0.1) |
 
 42075 is unauthenticated and the driver binds it on all interfaces
-(`ControlServer.cpp`); see `SECURITY.md`. There is no audio port: the
-project does not stream audio in either direction. The Bridge has an unused
-bundled Opus codec and a Linux PulseAudio-compatible virtual-source backend;
-these are not yet connected to any stream or user-facing microphone switch.
+(`ControlServer.cpp`); see `SECURITY.md`. UDP 42076 carries experimental Linux system audio to Android using bundled
+Opus; Windows capture and microphone uplink remain unimplemented. The Linux
+PulseAudio-compatible virtual-source backend remains standalone.
 
 ### Key Commands
 - `cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1` — bridge unit + integration tests (single-threaded: the e2e fixtures bind fixed machine-wide ports)

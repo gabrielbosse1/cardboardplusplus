@@ -3,3 +3,5 @@
 pub mod linux_virtual_mic;
 
 pub mod opus;
+
+pub mod downlink;

@@ -547,6 +547,7 @@ pub struct AppCore {
     mediapipe_proc: Arc<Mutex<Option<Child>>>,
     mediapipe_client: Arc<Mutex<Option<MediapipeClient>>>,
     settings_tx: std::sync::mpsc::Sender<crate::net::settings_service::SettingsCommand>,
+    audio_downlink: Arc<Mutex<Option<crate::audio::downlink::AudioDownlink>>>,
 }
 /// Normal shutdown reaps the sidecar child: a bridge that exits without
 /// killing python leaves it holding the wire port for its whole linger.
@@ -632,7 +633,9 @@ impl AppCore {
         // Settings v2 supervisor: owns the TCP control connection and folds
         // schema/state/broadcasts into the shared state.
         let settings_tx = net::settings_service::spawn(state.clone());
+        let audio_downlink = Arc::new(Mutex::new(Some(crate::audio::downlink::AudioDownlink::start(state.clone()))));
         let core = Arc::new(Self {
+            audio_downlink,
             state,
             preview_frame: Arc::new(Mutex::new(None)),
             preview_decode: Arc::new(Mutex::new(None)),
@@ -1107,6 +1110,9 @@ impl AppCore {
     /// ffmpeg child at event-loop exit. Net threads are daemon-style and end
     /// with the process.
     pub fn shutdown(&self) {
+        if let Ok(mut audio) = self.audio_downlink.lock() {
+            if let Some(mut worker) = audio.take() { worker.stop(); }
+        }
         if let Ok(mut proc) = self.mediapipe_proc.lock() {
             if let Some(mut child) = proc.take() {
                 let _ = child.kill();
@@ -2044,6 +2050,7 @@ mod tests {
             s.push_log("third".into());
         }
         let core = AppCore {
+            audio_downlink: Arc::new(Mutex::new(None)),
             state,
             preview_frame: Arc::new(Mutex::new(None)),
             preview_decode: Arc::new(Mutex::new(None)),

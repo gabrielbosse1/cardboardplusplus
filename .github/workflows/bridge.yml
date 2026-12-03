@@ -105,7 +105,7 @@ jobs:
           --load=module-native-protocol-unix --load=module-null-sink
         pactl load-module module-null-source source_name=cbpp_existing_microphone
         pactl set-default-source cbpp_existing_microphone
-        CBPP_TEST_PULSE=1 cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test pulse_virtual_mic -- --test-threads=1
+        CBPP_TEST_PULSE=1 cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test pulse_virtual_mic --test pulse_downlink -- --test-threads=1
 
     - name: Run bridge tests
       run: |
