@@ -313,6 +313,15 @@ fn is_system_lib(name: &str) -> bool {
             | "libgcc_s.so.1" | "libopenvr_api.so" | "libvulkan.so.1" | "libX11.so.6"
     ) || name.starts_with("ld-linux") || name.starts_with("linux-vdso")
 }
+/// Points a staged library at its own directory first. The driver's RUNPATH
+/// does not apply to its dependencies, so each copied library needs one too.
+#[cfg(not(windows))]
+fn set_origin_runpath(so: &Path) {
+    let _ = Command::new("patchelf")
+        .args(["--set-rpath", "$ORIGIN:/run/host/usr/lib:/usr/lib:/usr/lib64"])
+        .arg(so)
+        .output();
+}
 /// Adds `$ORIGIN` to the driver's RUNPATH when its build left it out, so the
 /// staged libraries next to it are found by the SteamVR driver loader.
 #[cfg(not(windows))]
@@ -321,10 +330,7 @@ pub fn ensure_origin_runpath(so: &Path) {
         return;
     };
     if String::from_utf8_lossy(&out.stdout).contains("$ORIGIN") { return; }
-    let _ = Command::new("patchelf")
-        .args(["--set-rpath", "$ORIGIN:/run/host/usr/lib:/usr/lib:/usr/lib64"])
-        .arg(so)
-        .output();
+    set_origin_runpath(so);
 }
 /// Copies the driver's shared-library closure beside it. Returns the number of
 /// staged libraries; unresolved system libraries are left to Steam's runtime.
@@ -349,6 +355,7 @@ pub fn stage_linux_driver_dependencies(so: &Path, target_dir: &Path) -> Result<u
             let dest = target_dir.join(&name);
             std::fs::copy(&path, &dest)
                 .map_err(|e| format!("copy {}: {e}", path.display()))?;
+            set_origin_runpath(&dest);
             count += 1;
             queue.push(dest);
         }
