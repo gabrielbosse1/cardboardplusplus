@@ -59,7 +59,15 @@ foreach ($f in $files) {
         $verdict = if ($LASTEXITCODE -eq 0) { 'passes' } else { "fails (exit $LASTEXITCODE)" }
         $why = ($out -split "`r?`n" | Where-Object { $_ -match 'SignTool Error|Successfully verified|Number of errors|Issued to' } | Select-Object -First 6) -join ' / '
         Note "$($f.Name): signtool verify /kp (kernel policy) $verdict -- $why"
-        $cat = Get-ChildItem -Path $f.DirectoryName -Filter *.cat -File | Select-Object -First 1
+        # The catalog that covers this .sys: the CatalogFile of the INF that
+        # installs it, else the .cat with the same base name.
+        $catName = $null
+        foreach ($inf in Get-ChildItem -Path $f.DirectoryName -Filter *.inf -File) {
+            $text = Get-Content -Raw $inf.FullName
+            if ($text -match [regex]::Escape($f.Name) -and $text -match '(?im)^\s*CatalogFile(?:\.\w+)?\s*=\s*([^\s;]+)') { $catName = $Matches[1]; break }
+        }
+        if (-not $catName) { $catName = "$($f.BaseName).cat" }
+        $cat = Get-ChildItem -Path $f.DirectoryName -Filter $catName -File | Select-Object -First 1
         if ($cat) {
             $out = & $signtool.FullName verify /kp /c $cat.FullName $f.FullName 2>&1 | Out-String
             $verdict = if ($LASTEXITCODE -eq 0) { 'passes' } else { "fails (exit $LASTEXITCODE)" }

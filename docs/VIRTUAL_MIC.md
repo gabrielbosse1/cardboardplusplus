@@ -194,7 +194,8 @@ test and pass; a test started without its precondition
 
 ## History: the CbppPhoneMic driver (removed)
 
-Up to commit `adb8ff5` the Windows microphone was **CbppPhoneMic**, a
+Up to commit `adb8ff5` (and, kept until VB-CABLE was verified, `8420316`)
+the Windows microphone was **CbppPhoneMic**, a
 vendored copy of [nezucloud/acxmic](https://github.com/nezucloud/acxmic)
 (commit `22db6c4`, MIT, KMDF + ACX) exposing an exclusive control device
 `\\.\CbppPhoneMic` that the Bridge wrote PCM to. It was chosen after

@@ -298,7 +298,7 @@ Licensing (including professional deployments): https://vb-audio.com/Services/li
 
 Formerly included: CbppPhoneMic virtual microphone driver
 
-Earlier revisions (up to and including commit adb8ff5) shipped
+Earlier revisions (up to and including commit 8420316) shipped
 third_party/acxmic, a KMDF/ACX driver derived from acxmic
 (https://github.com/nezucloud/acxmic, commit 22db6c4; formerly
 NezucloudResearch/acxmic), Copyright (c) 2026 Nezucloud, licensed under the
