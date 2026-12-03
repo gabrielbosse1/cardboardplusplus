@@ -126,6 +126,14 @@ jobs:
         disable-animations: true
         emulator-options: -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -noaudio
         script: bash scripts/ci-audio-emulator.sh
+    - name: Emulator test evidence
+      if: always()
+      run: |
+        for x in $(find cardboardplusplus-android/build/outputs/androidTest-results -name '*.xml' 2>/dev/null); do
+          grep -o '<testcase [^>]*' "$x" | sed -E 's/.*name="([^"]*)".*classname="([^"]*)".*/\2.\1/' | while IFS= read -r t; do echo "::notice title=Emulator test ran::$t"; done
+          grep -o '<testsuite [^>]*' "$x" | grep -oE '(tests|failures|errors|skipped)="[0-9]+"' | tr '\n' ' ' | sed 's/^/::notice title=Emulator suite::/'; echo
+        done
+        [ -f /tmp/cbpp-host-audio.log ] && grep -a -E 'test result:|^test ' /tmp/cbpp-host-audio.log | head -4 | while IFS= read -r line; do echo "::notice title=Host capture fixture::${line:0:200}"; done || true
     - name: Emulator failure annotations
       if: failure()
       run: |

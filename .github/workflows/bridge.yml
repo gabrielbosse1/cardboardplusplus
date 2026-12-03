@@ -147,6 +147,9 @@ jobs:
         CBPP_TEST_PULSE=1 cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge \
           --test pulse_virtual_mic --test pulse_downlink --test pulse_mic_uplink -- --test-threads=1 2>&1 | tee pulse-test.log
         status=${PIPESTATUS[0]}
+        # Evidence the real-device tests ran (they return early without
+        # CBPP_TEST_PULSE): one notice per test binary result line.
+        grep -a -E '^(test |     Running |test result:)' pulse-test.log | sed 's/\x1b\[[0-9;]*m//g' | head -12 | while IFS= read -r line; do echo "::notice title=PulseAudio integration::${line:0:220}"; done
         if [ "$status" -ne 0 ]; then
           grep -a -m 12 -E 'panicked at|assertion|error\[E|error:|FAILED' pulse-test.log | while IFS= read -r line; do echo "::error::${line:0:220}"; done
         fi
