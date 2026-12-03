@@ -135,7 +135,7 @@ fn capture_and_send(state: &SharedState, stop: &AtomicBool, socket: &UdpSocket, 
             let failed = failed.clone();
             device.build_input_stream(&config,
                 move |data: &[$t], _| {
-                    if data.len() > 65536 { return; }
+                    if data.len() > (rate as usize / 10) * channels { return; }
                     let convert = $convert;
                     let samples = data.iter().map(|x| convert(*x)).collect();
                     let _ = tx.try_send(samples);

@@ -99,7 +99,7 @@ jobs:
     # dependency can be resolved on developers' offline hosts.
     - name: Report Cargo lockfile delta
       run: |
-        git diff -- bridge/Cargo.lock | gzip -c | base64 -w0 | awk '{print "::notice title=Cargo lockfile delta::" $0}'
+        git diff -- bridge/Cargo.lock | gzip -c | base64 -w0 | awk '{print "::warning title=Cargo lockfile delta::" $0}'
 
     - name: Real PulseAudio virtual microphone integration
       run: |
