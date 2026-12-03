@@ -693,7 +693,7 @@ fn push_audio_state(core: &AppCore, state: &BridgeState) {
     state.set_hist_video(feed(&m.hist_video));
     state.set_hist_rtt(feed(&m.hist_rtt));
     // Chart scales: peak of each series (>= 0.001 to keep the bars defined).
-    let scale = |values: &[f32]| values.iter().fold(0.0f32, f32::max).max(0.001) as f32;
+    let scale = |values: &[f32]| values.iter().copied().fold(0.0f32, f32::max).max(0.001);
     state.set_scale_tx(scale(&m.hist_total_tx));
     state.set_scale_rx(scale(&m.hist_total_rx));
     state.set_scale_video(scale(&m.hist_video));
@@ -946,7 +946,7 @@ fn start_alert_popup(core: Arc<AppCore>, main_weak: slint::Weak<MainWindow>) {
             ALERT_SHOWN.with(|a| {
                 *a.borrow_mut() = Some((Instant::now(), ev.severity != "error"))
             });
-            p.window().set_position(slint::LogicalPosition::new(60.0, 60.0).into());
+            p.window().set_position(slint::LogicalPosition::new(60.0, 60.0));
             let _ = p.show();
             // While SteamVR runs the user is in the headset: surface the
             // window minimized (taskbar attention, no keyboard focus grab)
