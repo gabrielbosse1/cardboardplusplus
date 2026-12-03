@@ -337,13 +337,18 @@ with:
 
 ```bash
 "$OPENVR_DIR/bin/vrpathreg.sh" show | grep -i cardboard
+# Flatpak Steam: the registry lives inside the sandbox
+flatpak run --command="$OPENVR_DIR/bin/vrpathreg.sh" com.valvesoftware.Steam show | grep -i cardboard
 ```
 
 **Flatpak Steam** runs SteamVR inside a sandbox that virtualizes `$HOME`, so the
 driver slot is `~/.var/app/com.valvesoftware.Steam/.local/share/SteamVR/drivers/cardboardplusplus`
 instead (the installer detects this and uses it automatically); the same
 applies to the `steamvr.vrsettings` location, and SteamVR is launched through
-`flatpak run com.valvesoftware.Steam`.
+`flatpak run com.valvesoftware.Steam`. Registration also has to run inside the
+sandbox: `vrpathreg.sh` writes the host registry when invoked directly, so the
+installer calls it through `flatpak run --command=<wrapper> com.valvesoftware.Steam`.
+SteamVR loads only registered drivers; a driver directory alone is not enough.
 
 To replay the first-run wizard, delete `setup.done` from the data directory.
 
@@ -550,6 +555,12 @@ fi
 VRPATHREG="$HOME/.local/share/Steam/steamapps/common/SteamVR/bin/vrpathreg.sh"   # or $OPENVR_DIR/bin/vrpathreg.sh
 [ -x "$VRPATHREG" ] && "$VRPATHREG" removedriver "$HOME/.local/share/SteamVR/drivers/cardboardplusplus"
 
+# Flatpak Steam: deregister inside the sandbox instead
+FB="$HOME/.var/app/com.valvesoftware.Steam"
+FBR="$FB/.local/share/Steam/steamapps/common/SteamVR/bin/vrpathreg.sh"
+[ -x "$FBR" ] && flatpak run --command="$FBR" com.valvesoftware.Steam \
+    removedriver "$FB/.local/share/SteamVR/drivers/cardboardplusplus"
+
 # Remove the driver directory (keep the installer to re-install)
 rm -rf "$HOME/.local/share/SteamVR/drivers/cardboardplusplus"
 
@@ -568,16 +579,26 @@ The installer already registers the slot with `vrpathreg` and enables it in
 `steamvr.vrsettings`; the two manual steps below are only for checking or
 repairing a slot by hand (use the active slot from 3a if it is not the default).
 
-**Register the driver with SteamVR** (if not auto-discovered):
+**Register the driver with SteamVR**:
 
 ```bash
 VRPATHREG="$HOME/.local/share/Steam/steamapps/common/SteamVR/bin/vrpathreg.sh"   # or $OPENVR_DIR/bin/vrpathreg.sh
+SLOT="$HOME/.local/share/SteamVR/drivers/cardboardplusplus"
 if [ -x "$VRPATHREG" ]; then
-    "$VRPATHREG" adddriver "$HOME/.local/share/SteamVR/drivers/cardboardplusplus"
+    "$VRPATHREG" removedriverswithname cardboardplusplus
+    "$VRPATHREG" adddriver "$SLOT"
     "$VRPATHREG" show
 else
-    echo "vrpathreg not found at $VRPATHREG — SteamVR should auto-discover the driver"
+    echo "vrpathreg not found at $VRPATHREG — SteamVR will not load the driver"
 fi
+
+# Flatpak Steam: run the same commands inside the sandbox, with its slot
+FB="$HOME/.var/app/com.valvesoftware.Steam"
+FBSLOT="$FB/.local/share/SteamVR/drivers/cardboardplusplus"
+FBR="$FB/.local/share/Steam/steamapps/common/SteamVR/bin/vrpathreg.sh"
+flatpak run --command="$FBR" com.valvesoftware.Steam removedriverswithname cardboardplusplus
+flatpak run --command="$FBR" com.valvesoftware.Steam adddriver "$FBSLOT"
+flatpak run --command="$FBR" com.valvesoftware.Steam show
 ```
 
 **Force-enable the driver in vrsettings** (the bridge's `install_driver` does

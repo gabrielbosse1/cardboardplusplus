@@ -1653,13 +1653,15 @@ fn driver_target_dll() -> String {
 /// so an installed bridge works without a repo, scripts/ or a shell installer.
 #[cfg(not(windows))]
 fn install_driver_files(report: &dyn Fn(f32, &str)) -> Result<String, String> {
-    use bridge_core::driver_deps::replace_locked;
+    use bridge_core::driver_deps::{
+        ensure_origin_runpath, replace_locked, stage_linux_driver_dependencies,
+    };
     use bridge_core::driver_install::{force_driver_enabled, install_resources};
     use std::path::PathBuf;
 
     let drivers_dir = PathBuf::from(steamvr_drivers_dir());
     let target_bin = drivers_dir.join("bin").join("linux64");
-    report(0.08, "preparing folders… (1/6)");
+    report(0.08, "preparing folders… (1/7)");
     std::fs::create_dir_all(&target_bin)
         .map_err(|e| format!("mkdir {}: {e}", target_bin.display()))?;
 
@@ -1680,7 +1682,7 @@ fn install_driver_files(report: &dyn Fn(f32, &str)) -> Result<String, String> {
         })?;
 
     let target = PathBuf::from(driver_target_dll());
-    report(0.20, "backing up current driver… (2/6)");
+    report(0.20, "backing up current driver… (2/7)");
     if target.is_file() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1690,7 +1692,7 @@ fn install_driver_files(report: &dyn Fn(f32, &str)) -> Result<String, String> {
         std::fs::copy(&target, &backup)
             .map_err(|e| format!("backup {}: {e}", backup.display()))?;
     }
-    report(0.45, "copying driver… (3/6)");
+    report(0.45, "copying driver… (3/7)");
     let tmp = PathBuf::from(format!("{}.tmp-{}", target.display(), std::process::id()));
     if let Err(e) = std::fs::copy(&source, &tmp) {
         let _ = std::fs::remove_file(&tmp);
@@ -1698,16 +1700,25 @@ fn install_driver_files(report: &dyn Fn(f32, &str)) -> Result<String, String> {
     }
     replace_locked(&tmp, &target)?;
 
-    report(0.65, "installing resources… (4/6)");
+    report(0.55, "staging runtime libraries… (4/7)");
+    let staged = stage_linux_driver_dependencies(&source, &target_bin)?;
+    ensure_origin_runpath(&target);
+
+    report(0.65, "installing resources… (5/7)");
     install_resources(&drivers_dir)?;
-    report(0.85, "enabling driver… (5/6)");
+    report(0.85, "enabling and registering driver… (6/7)");
     let root = paths::steamvr_root_from_drivers_dir(&steamvr_drivers_dir());
     let forced = force_driver_enabled(&root)?;
-    let registered = paths::register_driver(&steamvr_drivers_dir());
-    report(1.0, "done… (6/6)");
+    let dir = steamvr_drivers_dir();
+    if !paths::register_driver(&dir) {
+        return Err(format!(
+            "could not register {dir} with SteamVR (vrpathreg inside Flatpak when present); close SteamVR and retry"
+        ));
+    }
+    report(1.0, "done… (7/7)");
     Ok(format!(
-        "installed Linux driver into {} (vrsettings enabled: {}, registered: {})",
-        target_bin.display(), forced, registered
+        "installed Linux driver into {} (+{} libraries; vrsettings enabled: {}, registered: true)",
+        target_bin.display(), staged, forced
     ))
 }
 /// Six-stage Windows install with progress reports: prepare folders, back up
@@ -2107,23 +2118,51 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn linux_driver_install_works_without_repo_scripts() {
+        use std::os::unix::fs::PermissionsExt;
         let tmp = std::env::temp_dir().join(format!("cbpp-install-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("data/driver")).unwrap();
         let artifact = tmp.join("driver.so");
         std::fs::write(&artifact, b"fake driver").unwrap();
+        let bin = tmp.join(".local/share/Steam/steamapps/common/SteamVR/bin");
+        std::fs::create_dir_all(bin.join("linux64")).unwrap();
+        std::fs::write(bin.join("linux64/openvr_api.so"), b"x").unwrap();
+        let slot = tmp.join(".local/share/SteamVR/drivers/cardboardplusplus");
+        let reg_log = tmp.join("registered.txt");
+        let reg = bin.join("vrpathreg.sh");
+        std::fs::write(
+            &reg,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  finddriver) echo '{}';;\n  adddriver) echo \"$2\" > '{}';;\nesac\nexit 0\n",
+                slot.display(), reg_log.display()
+            ),
+        ).unwrap();
+        std::fs::set_permissions(&reg, std::fs::Permissions::from_mode(0o755)).unwrap();
         let old_home = std::env::var_os("HOME");
         let old_so = std::env::var_os("CBPP_DRIVER_SO");
         std::env::set_var("HOME", &tmp);
         std::env::set_var("CBPP_DRIVER_SO", &artifact);
         let result = install_driver_files(&|_, _| {});
-        let target = tmp.join(".local/share/SteamVR/drivers/cardboardplusplus/bin/linux64/driver_cardboardplusplus.so");
+        let target = slot.join("bin/linux64/driver_cardboardplusplus.so");
         let installed = target.is_file();
+        let registered = std::fs::read_to_string(&reg_log).unwrap_or_default();
         if let Some(v) = old_home { std::env::set_var("HOME", v); } else { std::env::remove_var("HOME"); }
         if let Some(v) = old_so { std::env::set_var("CBPP_DRIVER_SO", v); } else { std::env::remove_var("CBPP_DRIVER_SO"); }
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(result.is_ok(), "install failed: {result:?}");
         assert!(installed, "driver .so was not installed without a checkout");
+        assert_eq!(registered.trim(), slot.to_string_lossy(), "driver was not registered");
+    }
+    #[cfg(not(windows))]
+    #[test]
+    #[ignore = "runs the real installer against the local SteamVR; set CBPP_LIVE_INSTALL_TEST=1"]
+    fn linux_driver_install_registers_the_real_slot() {
+        if std::env::var("CBPP_LIVE_INSTALL_TEST").ok().as_deref() != Some("1") { return; }
+        let result = install_driver_files(&|p, s| println!("{p:.2} {s}"));
+        assert!(result.is_ok(), "live install failed: {result:?}");
+        assert!(std::path::Path::new(&driver_target_dll()).is_file());
+        let dir = steamvr_drivers_dir();
+        assert!(paths::register_driver(&dir), "driver must be in the OpenVR registry");
     }
     #[test]
     fn sidecar_spawn_policy_blocks_test_runs_and_allows_production() {
