@@ -18,14 +18,13 @@ direction. Audio does not depend on whether video is streaming.
 ## Wire formats
 
 Both directions send one Opus frame (20 ms, 48 kHz) per UDP datagram with a
-24-byte header. Bitstreams carry a random 64-bit stream id; a new id (new
+24-byte header. Each stream carries a fresh 64-bit stream id; a new id (new
 device, encoder restart, reconnect) resets the receiver's jitter buffer so
 samples from different lifetimes are never mixed.
 
 **Downlink** – UDP `42076` on the phone, header `"CBA1"`, stream id `u64`,
 sequence `u32`, timestamp (`seq × 960`). Stereo. Bitrate follows the quality
-setting: Auto 64 kbit/s (stepped down by the bandwidth manager), Low 32,
-Medium 96, High 128.
+setting: Auto 64 kbit/s, Low 32, Medium 96, High 128.
 
 **Uplink** – UDP `42077` on the PC, header `"CBUP"`, stream id `u64` BE,
 sequence `u32` BE, capture timestamp `u64` BE. Mono, 24 kbit/s. The Bridge
@@ -121,11 +120,14 @@ root-enumerated device `Root\CbppPhoneMic`.
 * **downlink** (PC → phone): video + audio
 * **uplink** (phone → PC): microphone + camera/hand tracking
 
-The allocator runs once a second on the network monitor's samples. On
-congestion (decoder stalls, audio loss/concealment, RTT inflation, decoded
-fps collapse) it first lowers audio quality in Auto mode, then steps video
-down the tiers 20 → 12 → 8 → 4 Mbit/s (cooldown 8 s). After 15 s clean it
-recovers one step at a time, **never above the bitrate the user configured**.
+The allocator runs once a second on the network monitor's samples. Audio is
+a protected reservation: it is never paused or lowered. On congestion
+(decoder stalls, audio loss/concealment, RTT inflation, decoded fps
+collapse), more than 3 % loss or more than 6 playback underruns a minute, it
+steps video down the tiers 20 → 12 → 8 → 4 Mbit/s (cooldown 8 s). After 15 s
+clean, and only when the estimated spare capacity exceeds the audio
+reservation, it recovers one step at a time, **never above the bitrate the
+user configured**.
 Video changes go through the existing driver configuration path
 (`BRIDGE_CFG`), which rebuilds the encoder. With bandwidth management off,
 the configured settings are used unchanged.

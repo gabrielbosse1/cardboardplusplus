@@ -15,6 +15,8 @@ Until the rewrite lands, the current documentation is:
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, testing and contributing
 - [docs/LINUX_SETUP_GUIDE.md](docs/LINUX_SETUP_GUIDE.md) and
   [docs/LINUX_PORT.md](docs/LINUX_PORT.md): Linux install and port status
+- [docs/AUDIO.md](docs/AUDIO.md): PC → phone audio, phone microphone,
+  network monitor and bandwidth management
 - [SECURITY.md](SECURITY.md): exposed ports and reporting vulnerabilities
 - [AGENTS.md](AGENTS.md): full engineering reference
 

@@ -63,8 +63,7 @@ impl BandwidthAllocator {
             return Decision::Hold;
         }
         // Interactive audio is protected by degrading video early, never by
-        // pausing audio; report the reservations for the diagnostics log.
-        let _ = audio_reservation_kbps(metrics);
+        // pausing or lowering audio.
         if metrics.congested {
             return self.degrade(applied_mbps, now, "congestion detected");
         }
@@ -79,9 +78,11 @@ impl BandwidthAllocator {
         if !held_long_enough {
             return Decision::Hold;
         }
-        // Only climb when the headroom estimate gives us a reason: a clean
-        // link with a positive lower bound means the demand fits with slack.
-        let headroom_ok = metrics.headroom_estimate_mbps.map_or(false, |h| h > 0.0);
+        // Only climb when the headroom estimate gives us a reason: the lower
+        // bound of spare downlink capacity must exceed the audio
+        // reservation, so more video never eats into the audio budget.
+        let reserve_mbps = audio_reservation_kbps(metrics) as f64 / 1000.0;
+        let headroom_ok = metrics.headroom_estimate_mbps.map_or(false, |h| h > reserve_mbps);
         let clean_enough = metrics.loss_pct < 1.0 && metrics.underruns_per_min == 0.0;
         if !headroom_ok || !clean_enough {
             return Decision::Hold;
@@ -245,6 +246,17 @@ mod tests {
         assert_eq!(next_tier_up(4), Some(8));
     }
 
+    #[test]
+    fn recovery_keeps_the_audio_reservation() {
+        let mut a = BandwidthAllocator::new();
+        let now = Instant::now();
+        // 50 kbps of spare capacity cannot fit the ~85 kbps audio reservation.
+        assert_eq!(a.tick(&metrics(false, 0.0, 0.0, Some(0.05)), 8, now), Decision::Hold);
+        assert_eq!(
+            a.tick(&metrics(false, 0.0, 0.0, Some(2.0)), 8, now),
+            Decision::SetVideo(12, "clean link — gradual recovery")
+        );
+    }
     #[test]
     fn recovery_never_exceeds_the_user_ceiling() {
         let now = Instant::now();
