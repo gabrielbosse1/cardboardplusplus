@@ -762,14 +762,15 @@ impl AppCore {
             s.bandwidth_management = audio_settings.bandwidth_management;
             s.network_monitor = audio_settings.network_monitor;
             s.audio_bitrate_bps = audio_settings.quality().downlink_bitrate();
-            s.push_log(format!(
+            let line = format!(
                 "audio settings: playback {} / mic {} / quality {} / bandwidth {} / monitor {}",
                 on_off(s.audio_playback_enabled),
                 on_off(s.phone_mic_enabled),
                 audio_settings.quality.as_str(),
                 on_off(s.bandwidth_management),
                 on_off(s.network_monitor),
-            ));
+            );
+            s.push_log(line);
             if let Some(note) = audio_note {
                 s.push_log(note);
             }
@@ -843,14 +844,15 @@ impl AppCore {
             s.bandwidth_management = settings.bandwidth_management;
             s.network_monitor = settings.network_monitor;
             s.audio_bitrate_bps = settings.quality().downlink_bitrate();
-            s.push_log(format!(
+            let line = format!(
                 "audio settings: playback {} / mic {} / quality {} / bandwidth {} / monitor {}",
                 on_off(s.audio_playback_enabled),
                 on_off(s.phone_mic_enabled),
                 settings.quality.as_str(),
                 on_off(s.bandwidth_management),
                 on_off(s.network_monitor),
-            ));
+            );
+            s.push_log(line);
         }
         if let Some(enabled) = send_mic {
             crate::net::phone::send_mic_control(&self.state, enabled);
@@ -2276,6 +2278,9 @@ mod tests {
             mediapipe_proc: Arc::new(Mutex::new(None)),
             mediapipe_client: Arc::new(Mutex::new(None)),
             settings_tx: std::sync::mpsc::channel().0,
+            audio_downlink: Arc::new(Mutex::new(None)),
+            mic_uplink: Arc::new(Mutex::new(None)),
+            allocator: Arc::new(Mutex::new(crate::bandwidth::BandwidthAllocator::new())),
         };
         let logs = core.logs(10);
         assert_eq!(logs[0], "third");

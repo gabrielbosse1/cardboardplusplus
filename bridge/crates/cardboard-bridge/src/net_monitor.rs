@@ -44,7 +44,7 @@ pub struct PhoneAudioTotals {
 }
 
 /// One 1 Hz observation.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Sample {
     at: Instant,
     tx_audio_kbps: f32,
@@ -90,7 +90,7 @@ impl RttTracker {
             return (None, None, None, None);
         }
         let avg = window.iter().sum::<f32>() / window.len() as f32;
-        let max = window.iter().fold(0.0f32, f32::max);
+        let max = window.iter().copied().fold(0.0f32, f32::max);
         let jitter = if window.len() > 1 {
             window.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>() / (window.len() - 1) as f32
         } else {

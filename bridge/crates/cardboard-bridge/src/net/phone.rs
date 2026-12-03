@@ -282,10 +282,8 @@ pub fn send_mic_control(state: &SharedState, enabled: bool) {
 
 /// Re-asserts the stored preference (used on phone hello/reconnect).
 fn send_mic_control_current(state: &SharedState) {
-    let (addr, enabled) = state.lock().ok().and_then(|s| {
-        Some((s.phone_addr?, s.phone_mic_enabled))
-    });
-    if let Some(addr) = addr {
+    let target = state.lock().ok().and_then(|s| Some((s.phone_addr?, s.phone_mic_enabled)));
+    if let Some((addr, enabled)) = target {
         send_mic_datagram(addr, enabled, state);
     }
 }
