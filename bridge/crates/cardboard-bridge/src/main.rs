@@ -114,6 +114,7 @@ fn run_window(core: Arc<AppCore>) {
         });
     }
     start_wizard_watcher(core.clone(), reopen.clone(), hub_open.clone());
+    push_status_snapshot(&core, &wizard.global::<BridgeState>());
     wizard.show().expect("show setup wizard");
     println!("[bridge] running — press Ctrl+C to quit");
     slint::run_event_loop_until_quit().expect("bridge event loop failed");
@@ -144,30 +145,38 @@ fn advance_from_wizard(
         eprintln!("[bridge] hub shown");
     }
 }
-/// 500ms wizard refresher: pushes install/driver/phone state into the wizard
-/// UI and auto-advances when the phone connects on the final step. Leaked on
-/// purpose: it lives as long as the event loop.
+/// Copies the shared status snapshot into any window's BridgeState. The
+/// wizard watcher and the hub poller both call this, so their status pills
+/// read the same core state and refresh on the same cadence.
+fn push_status_snapshot(core: &AppCore, state: &BridgeState) -> core::StatusSnapshot {
+    core.refresh_driver_present();
+    let snap = core.status();
+    state.set_driver_connected(snap.driver_connected);
+    state.set_driver_present(snap.driver_present);
+    state.set_install_busy(snap.install_busy);
+    state.set_install_note(snap.install_note.clone().into());
+    state.set_install_progress(snap.install_progress);
+    state.set_steamvr_note(snap.steamvr_note.clone().into());
+    state.set_steamvr_running(snap.steamvr_running);
+    state.set_phone_connected(snap.phone_connected);
+    state.set_phone_ip(snap.phone_ip.clone().into());
+    snap
+}
+/// 50ms wizard refresher: uses the same snapshot source as the hub and
+/// auto-advances when the phone connects on the final step. Leaked on purpose:
+/// it lives as long as the event loop.
 fn start_wizard_watcher(core: Arc<AppCore>, reopen: WizardHandle, hub_open: std::rc::Rc<std::cell::Cell<bool>>) {
     let timer = slint::Timer::default();
-    timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+    timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
         if !reopen.open.get() {
             return;
         }
-        core.refresh_driver_present();
-        let snap = core.status();
         let Some(w) = reopen.weak.upgrade() else {
             reopen.open.set(false);
             return;
         };
         let global = w.global::<BridgeState>();
-        global.set_phone_connected(snap.phone_connected);
-        global.set_phone_ip(snap.phone_ip.clone().into());
-        global.set_driver_present(snap.driver_present);
-        global.set_install_busy(snap.install_busy);
-        global.set_install_note(snap.install_note.clone().into());
-        global.set_install_progress(snap.install_progress);
-        global.set_steamvr_note(snap.steamvr_note.clone().into());
-        global.set_steamvr_running(snap.steamvr_running);
+        let snap = push_status_snapshot(&core, &global);
         if snap.phone_connected && global.get_wizard_step() == 3 {
             advance_from_wizard(&w, &core, &reopen, &hub_open);
         }
@@ -220,6 +229,12 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
             core.start_steamvr();
         });
     }
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>().on_dismiss_steamvr_running(move || {
+            core.clear_steamvr_running();
+        });
+    }
     // Typed resolution values: Slint cannot parse strings, so the UI
     // routes every parse/snap/clamp through this pure callback.
     ui.global::<BridgeState>().on_snap_dim(|text, num, den, min, max, step| {
@@ -270,6 +285,7 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     }
     {
         let handle = reopen.clone();
+        let core = std::sync::Arc::clone(core);
         ui.global::<BridgeState>().on_reopen_wizard(move |step| {
             if let Some(w) = handle.weak.upgrade() {
                 let prefs = bridge_core::paths::load_ui_preferences();
@@ -278,6 +294,7 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
                 w.global::<BridgeState>()
                     .set_language(prefs.language.as_str().into());
                 w.global::<BridgeState>().set_wizard_step(step);
+                push_status_snapshot(&core, &w.global::<BridgeState>());
                 handle.open.set(true);
                 let _ = w.show();
             }
@@ -567,18 +584,10 @@ fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
 /// link test also pushes its Mbps into the bitrate field once.
 fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>, last_test_result: &mut i32) {
     let Some(ui) = weak.upgrade() else { return };
-    let snap = core.status();
     let global = ui.global::<BridgeState>();
-    global.set_driver_connected(snap.driver_connected);
-    global.set_driver_present(snap.driver_present);
-    global.set_install_busy(snap.install_busy);
-    global.set_install_note(snap.install_note.clone().into());
-    global.set_install_progress(snap.install_progress);
-    global.set_steamvr_running(snap.steamvr_running);
+    let snap = push_status_snapshot(core, &global);
     global.set_encoder_active(snap.encoder_active);
     global.set_encoder_name(snap.encoder_name.clone().into());
-    global.set_phone_connected(snap.phone_connected);
-    global.set_phone_ip(snap.phone_ip.clone().into());
     global.set_stream_fps(snap.stream_fps);
     global.set_latency_ms(snap.latency_ms);
     global.set_packets_total(snap.packets_total.min(i32::MAX as u64) as i32);
