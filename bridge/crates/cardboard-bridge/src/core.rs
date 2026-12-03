@@ -1484,9 +1484,12 @@ fn find_steam_client_exe() -> Option<(String, Vec<String>)> {
         home.join(".steam/steam/steam"),
         home.join(".local/share/Steam/steam"),
         home.join(".var/app/com.valvesoftware.Steam/.steam/steam/steam"),
+        home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steam"),
     ];
     if let Ok(fp) = std::env::var("FLATPAK_HOME") {
-        native.push(std::path::PathBuf::from(fp).join(".steam/steam/steam"));
+        let fp = std::path::PathBuf::from(fp);
+        native.push(fp.join(".steam/steam/steam"));
+        native.push(fp.join(".local/share/Steam/steam"));
     }
     if let Some(p) = native.into_iter().find(|p| p.is_file()) {
         return Some(launch_for_steam_binary(&p));
@@ -1511,11 +1514,13 @@ fn find_steam_exe() -> Option<String> {
         home.join(".steam/steam/steamapps/common/SteamVR/bin/vrmonitor.sh"),
         home.join(".local/share/Steam/steamapps/common/SteamVR/bin/vrmonitor.sh"),
         home.join(".var/app/com.valvesoftware.Steam/.steam/steam/steamapps/common/SteamVR/bin/vrmonitor.sh"),
+        home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/SteamVR/bin/vrmonitor.sh"),
         home.join("snap/steam/common/SteamVR/bin/vrmonitor.sh"),
     ];
     if let Ok(fp) = std::env::var("FLATPAK_HOME") {
-        candidates.push(std::path::PathBuf::from(fp)
-            .join(".steam/steam/steamapps/common/SteamVR/bin/vrmonitor.sh"));
+        let fp = std::path::PathBuf::from(fp);
+        candidates.push(fp.join(".steam/steam/steamapps/common/SteamVR/bin/vrmonitor.sh"));
+        candidates.push(fp.join(".local/share/Steam/steamapps/common/SteamVR/bin/vrmonitor.sh"));
     }
     candidates.into_iter().find(|p| p.is_file()).and_then(|p| {
         // A vrmonitor.sh inside a Flatpak app dir belongs to the sandboxed
@@ -1940,6 +1945,49 @@ mod tests {
         assert_eq!(res.3 .0, native_bin.to_string_lossy());
         assert!(res.3 .1.is_empty());
     }
+
+    /// The bridge must find the Flatpak Steam client at the path Steam
+    /// actually writes (~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steam)
+    /// and launch it through the Flatpak runtime — the .steam/steam layout was
+    /// the only Flatpak path probed before, so a .local/share Flatpak install
+    /// was never discovered and SteamVR could not be started.
+    #[cfg(not(windows))]
+    #[test]
+    fn flatpak_steam_client_found_at_local_share_path() {
+        let tmp = std::env::temp_dir().join(format!("cbpp-client-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let steam_bin = tmp
+            .join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steam");
+        std::fs::create_dir_all(steam_bin.parent().unwrap()).unwrap();
+        std::fs::write(&steam_bin, b"x").unwrap();
+
+        let old_home = std::env::var("HOME").ok();
+        let old_fp = std::env::var("FLATPAK_HOME").ok();
+        std::env::set_var("HOME", &tmp);
+        std::env::remove_var("FLATPAK_HOME");
+        let res = find_steam_client_exe();
+        if let Some(h) = old_home {
+            std::env::set_var("HOME", h);
+        } else {
+            std::env::remove_var("HOME");
+        }
+        if let Some(f) = old_fp {
+            std::env::set_var("FLATPAK_HOME", f);
+        } else {
+            std::env::remove_var("FLATPAK_HOME");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let (launcher, args) = res.expect("flatpak steam client must be discovered");
+        if std::path::Path::new("/usr/bin/flatpak").exists() {
+            assert_eq!(launcher, "flatpak");
+            assert_eq!(args, vec!["run", "com.valvesoftware.Steam"]);
+        } else {
+            assert_eq!(launcher, steam_bin.to_string_lossy());
+            assert!(args.is_empty());
+        }
+    }
+
     #[test]
     fn status_snapshot_field_order_is_stable() {
         let state: SharedState = Arc::new(Mutex::new(AppState::default()));
