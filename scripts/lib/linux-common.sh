@@ -408,13 +408,24 @@ cbpp_unregister_driver() {
 }
 
 # Colon-separated LD_LIBRARY_PATH for staging the driver's runtime libs.
-# Flatpak Steam ships the FFmpeg ABI the driver links against; the host distro
-# may only have a different major, so both trees are searched.
+# Flatpak runtime codecs-extra carries the full FFmpeg build (libx264 and
+# VAAPI encoders) with the same ABI as the driver; Steam's bundled steamrt64
+# copy is stripped down. Runtime dirs come first so ldd resolves those libs.
 cbpp_driver_lib_path() {
     local so="${1:-}" dirs=() d fp runtime
     [ -n "$so" ] && dirs+=("$(dirname "$so")")
     dirs+=("$(cbpp_data_dir)/driver")
     [ -n "${CBPP_FFMPEG_LIB_DIR:-}" ] && dirs+=("$CBPP_FFMPEG_LIB_DIR")
+    for d in \
+        /var/lib/flatpak/runtime/*/x86_64/*/*/files/lib \
+        /var/lib/flatpak/runtime/*/x86_64/*/*/files/lib/x86_64-linux-gnu \
+        "${HOME}/.local/share/flatpak/runtime/"*/x86_64/*/*/files/lib \
+        "${HOME}/.local/share/flatpak/runtime/"*/x86_64/*/*/files/lib/x86_64-linux-gnu; do
+        [ -d "$d" ] || continue
+        dirs+=("$d")
+        [ -d "$d/codecs-extra/lib" ] && dirs+=("$d/codecs-extra/lib")
+        [ -d "$d/x86_64-linux-gnu/codecs-extra/lib" ] && dirs+=("$d/x86_64-linux-gnu/codecs-extra/lib")
+    done
     for d in \
         "${HOME}/.var/app/com.valvesoftware.Steam/.local/share/Steam" \
         "${HOME}/.var/app/com.valvesoftware.Steam/.steam/steam" \
