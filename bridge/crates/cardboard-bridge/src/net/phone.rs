@@ -227,6 +227,8 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
                     ));
                 }
             }
+            // Matched against the outstanding probe in telemetry_loop.
+            TelemetryPacket::EchoResp(_) => {}
             TelemetryPacket::Unknown => {}
         }
         s.recompute_fps();

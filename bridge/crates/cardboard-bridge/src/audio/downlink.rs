@@ -202,7 +202,7 @@ fn capture_and_send(state: &SharedState, stop: &AtomicBool, socket: &UdpSocket, 
     let channels = supported.channels() as usize;
     let rate = supported.sample_rate().0;
     if channels == 0 || rate < 8000 || rate > 384_000 { return Err("unsupported endpoint format".into()); }
-    let config: cpal::StreamConfig = supported.clone().into();
+    let config: cpal::StreamConfig = supported.config();
     let bitrate = current_bitrate(state);
     let (tx, rx) = sync_channel::<Vec<f32>>(4);
     let failed = Arc::new(AtomicBool::new(false));

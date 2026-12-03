@@ -56,7 +56,7 @@ extern "system" {
 }
 
 fn last_error() -> io::Error {
-    io::Error::from_raw_os_error(GetLastError())
+    io::Error::from_raw_os_error(unsafe { GetLastError() })
 }
 
 /// Diagnostics snapshot from the driver (IOCTL_PADMIC_GET_STATUS).
