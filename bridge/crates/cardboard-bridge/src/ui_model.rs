@@ -134,8 +134,9 @@ pub const VIEW_H: f32 = 100.0;
 /// minimum keeps flat-zero series on a sensible axis.
 pub fn nice_ceiling(v: f32, minimum: f32) -> f32 {
     let v = if v.is_finite() { v.max(minimum) } else { minimum };
-    let exp = v.log10().floor();
-    let base = 10f32.powf(exp);
+    // powi keeps whole powers of ten exact (powf may return 99.99999).
+    let exp = v.log10().floor() as i32;
+    let base = 10f32.powi(exp);
     for m in [1.0, 2.0, 2.5, 5.0, 10.0] {
         if m * base >= v * 0.999_9 {
             return m * base;
