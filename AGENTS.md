@@ -587,14 +587,19 @@ wire constant, update ALL of:
 ## Common Pitfalls
 
 0. **Virtual microphone: one backend per platform, behind
-   `audio::virtual_mic::VirtualMicBackend`** — CbppPhoneMic
-   (`third_party/acxmic`, pinned upstream `22db6c4`, see `UPSTREAM.md`) on
-   Windows, `module-pipe-source` on Linux. Don't add a second backend or swap
-   drivers without updating the evidence in docs/VIRTUAL_MIC.md. Keep
-   networking, Opus and permission logic out of the kernel driver. Never
-   change the user's default input device. Never enable Windows test signing
-   from scripts. Linux changes must pass both `test-linux` (PulseAudio) and
-   `test-linux-pipewire`.
+   `audio::virtual_mic::VirtualMicBackend`** — Windows: WASAPI shared-mode
+   playback into VB-Audio's VB-CABLE (`audio/windows_vbcable.rs`; endpoint
+   identification in `audio/vbcable.rs`, PCM conversion in
+   `audio/render_pcm.rs`); Linux: `module-pipe-source`
+   (`audio/linux_virtual_mic.rs`). Cardboard++ does **not** maintain a
+   Windows audio kernel driver: don't add one back, and don't add IOCTL,
+   shared-memory or pipe paths for the mic. Find the cable by metadata on
+   every open (never store or hardcode endpoint IDs), render only into
+   "CABLE Input" (never the default device), and never change default
+   playback/recording devices. Don't modify or rebrand VB-CABLE; keep the
+   attribution and donationware wording (docs/VIRTUAL_MIC.md). Windows mic
+   changes must pass the `windows-vbcable` job; Linux changes both
+   `test-linux` (PulseAudio) and `test-linux-pipewire`.
 
 1. **Don't add new shared-memory channels** — SHM (`bridge-shm` /
    `BridgeProtocol.h`) carries only driver→Bridge status/telemetry

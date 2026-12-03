@@ -1,200 +1,198 @@
-# Virtual microphone backend: candidates, decision and interface
+# Virtual microphone: VB-CABLE on Windows, PipeWire/PulseAudio on Linux
 
-This page records why the phone microphone reaches Windows applications
-through **CbppPhoneMic** (a pinned, lightly modified copy of
-[nezucloud/acxmic](https://github.com/nezucloud/acxmic)) and Linux
-applications through **`module-pipe-source`**. The evidence comes from each
-candidate's source code at a pinned commit and, for Windows, from its
-published release binaries, which the `virtual-mic-candidates` CI job
-downloads and inspects. READMEs were not taken as evidence.
+The phone microphone reaches PC applications as an ordinary recording
+device. The Bridge receives the phone's Opus datagrams, decodes them and
+hands 20 ms frames of 48 kHz mono PCM to one backend per platform behind
+`audio::virtual_mic::VirtualMicBackend`:
 
-## Requirements used for the comparison
+| Platform | Backend | Recording device apps select | What Cardboard++ installs |
+|---|---|---|---|
+| Windows 10/11 | `windows_vbcable::VbCable`: WASAPI shared-mode **playback** into VB-CABLE's "CABLE Input" | **"CABLE Output (VB-Audio Virtual Cable)"** | nothing. VB-CABLE is VB-Audio's driver, installed by the user |
+| Linux | `linux_virtual_mic::LinuxVirtualMic`: `module-pipe-source` on PulseAudio or pipewire-pulse | "Cardboard++ Phone Microphone" | nothing (a userspace module of the running audio server) |
 
-The Bridge receives Opus from the phone, decodes it and must hand plain PCM
-to a recording device that any Windows or Linux application can select.
-Networking, Opus and permission logic stay in the Bridge, never in a kernel
-driver. The interface must:
+Cardboard++ maintains **no audio kernel driver** on any platform. Networking,
+Opus and the permission flow live in the Bridge; the OS side is reached only
+through standard audio interfaces (WASAPI / the audio server's own module).
 
-1. accept PCM from the Bridge (a mic that only produces silence fails);
-2. let only the Cardboard++ process write, through a narrow interface;
-3. have a reproducible build, a clear licence and pinned provenance;
-4. need as little custom kernel code as possible;
-5. install and uninstall separately from the SteamVR driver.
+## VB-CABLE
 
-## Primary candidate: VirtualDrivers/Virtual-Audio-Driver (VAD)
+> **VB-CABLE is a product of VB-Audio Software, not of Cardboard++.**
+> The origin of VB-CABLE: [www.vb-cable.com](https://www.vb-cable.com/)
+> VB-CABLE is a donationware, all participations are welcome.
 
-Inspected at commit `bb34fba` (2026-03-03) and release `25.7.14`.
+VB-CABLE is a signed virtual audio driver: whatever is played into its
+playback device **"CABLE Input"** comes out of its recording device
+**"CABLE Output"**. Cardboard++ uses the standard cable only (not the A+B /
+C+D packs, Hi-Fi Cable or Voicemeeter).
 
-| Question | Finding (source location) |
-|---|---|
-| Architecture | PortCls WaveRT miniport derived from Microsoft Sysvad (`Source/Main/{adapter,common,minwavert,minwavertstream}.cpp`); speaker and mic-array filters in `Source/Filters`. |
-| How the mic endpoint is registered | Through PortCls subdevice registration and `IoRegisterDeviceInterface(KSCATEGORY_AUDIO…)` in `common.cpp`. It enumerates as an ordinary capture endpoint. |
-| How samples enter the capture path | `CMiniportWaveRTStream::WriteBytes` (`minwavertstream.cpp`, about line 1392) calls `RtlZeroMemory` on the DMA buffer. A sine `ToneGenerator` exists, but `DisableToneGenerator=1` turns it off by default. **The microphone records silence.** |
-| Programmatic PCM injection | **None.** `DriverEntry` sets only `MajorFunction[IRP_MJ_PNP]`; every other IRP goes to `PcDispatchIrp`. The source has no IOCTL handler, control device, symbolic link, section object, shared memory or named pipe. |
-| Integration features in the README (pipes, shared memory) | The README offers them as a paid custom build ("contact us for quotes"). The public repository doesn't include them. |
-| Render path | `ReadBytes` can save rendered audio to a file (`CSaveData`). Nothing routes render audio to capture. |
-| Build | `VirtualAudioDriver.sln` / `build.bat`, VS 2022 + WDK. Builds independently of SteamVR. |
-| Install | Manual "Add legacy hardware" in Device Manager, or the upstream Inno Setup installer. Independent of SteamVR. |
-| Signing | The upstream workflow `VAD-compile-and-sign.yml` signs through SignPath (`SIGNPATH_API_TOKEN`, policy `release-signing`). The README says "beta, requires test signing". CI reports what the 25.7.14 binaries actually carry (see [CI evidence](#ci-evidence)). |
-| Licence | MIT (© 2025 MikeTheTech) plus MS-PL for the Sysvad-derived parts (`THIRD_PARTY_NOTICES.md`). Redistributing binaries is allowed if both notices are kept. |
+### Getting it (users)
 
-**Conclusion:** stock VAD, signed or not, cannot carry Bridge audio. Using it
-would mean adding a control device, a secured interface and a capture ring to
-a 19,000-line PortCls driver. That is more new kernel code than the purpose-built
-alternative already contains. Any change would also invalidate the upstream
-signature, so the "signed release" advantage would disappear.
+1. Open <https://vb-cable.com/> (the Bridge's "Get VB-CABLE" button opens
+   the same page) and download the current package. At the time of writing
+   that is `VBCABLE_Driver_Pack46.zip` (Windows XP to 11, 32/64-bit and
+   Arm64).
+2. Extract **all** files, right-click `VBCABLE_Setup_x64.exe` (or the Arm64
+   / 32-bit setup) → *Run as administrator* → *Install Driver*.
+3. Restart Windows (VB-Audio's instructions ask for a reboot after install
+   and after uninstall).
+4. In Cardboard++ enable the phone microphone. The Bridge finds the cable by
+   itself; no restart of the Bridge is needed. In Discord, OBS, games etc.
+   choose **"CABLE Output"** as the microphone.
 
-## Other candidates
+Uninstall: run the same setup again as administrator → *Remove Driver*, then
+restart Windows (or remove "VB-Audio Virtual Cable" in Device Manager).
 
-All inspected from source at the commit shown. Release binaries were inspected
-where releases exist.
+**Default devices.** Windows 10/11 may make the most recently installed
+audio driver the default playback and/or recording device. If your speakers
+went quiet after installing VB-CABLE, set your real speakers (and real
+microphone) back as default in *Settings → System → Sound*. The Bridge
+itself never changes default devices and never plays to the default device;
+it addresses "CABLE Input" explicitly.
 
-| Candidate (commit) | How PCM gets in | Write access | Licence | Maintenance / build | Signing | Verdict |
-|---|---|---|---|---|---|---|
-| **nezucloud/acxmic** (`22db6c4`, 2026-10-09) | `WriteFile` to a KMDF control device `\\.\…`; ACX capture circuit reads a 170 ms ring (20 ms prime, 100 ms cap). Status/reset IOCTLs. | SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)`, **exclusive** (one writer). Ring reset on open and on handle cleanup. Odd, empty or >16 KiB writes rejected. | MIT + MS-PL (ACX samples) | Single purpose, about 1,050 lines of driver code, 5 commits, one author. `build.cmd` with VS 2022 + WDK 26100. Builds in our CI. | No upstream binaries; signing tools for test and attestation signing included. | **Selected** (already vendored as CbppPhoneMic) |
-| VirtualDrivers/Virtual-Audio-Driver (`bb34fba`) | None (capture is zero-filled) | n/a | MIT + MS-PL | Active, 443★ | SignPath-signed releases (status in CI evidence) | Rejected: no injection |
-| DeckX-Development/DeckX-Virtual-Audio-Driver (`22d6a01`, VAD fork) | Render→capture loopback: audio played into its "DeckX Audio Cable" render endpoint comes out of its mic (a global 64 KiB ring in `minwavertstream.cpp`). | **Any process** that can play audio can write to the render endpoint. The cable also shows up as a playback device that could become the default output. | MIT + MS-PL | 52 commits, 1★, single vendor | Release ships a `DeckX_Driver.cer` (status in CI evidence) | Rejected: injection open to every app; adds a playback device |
-| Mithronn/MicyWMD (`c5d2e11`) | `IOCTL_SIMPLEAUDIOSAMPLE_SET_AUDIO_DATA` on `\Device\MICY` | `IoCreateDevice` with default security, `FILE_ANY_ACCESS`, non-exclusive | MIT + MS-PL | 4 commits; README says "readability and education rather than enterprise production" | none | Rejected: broad access, not production-oriented |
-| R1kkku/OBS-Virtual-Mic-Plugin (`2af9dbc`) | Kernel opens a user-created section and event in `\BaseNamedObjects` / `\Sessions\N\BaseNamedObjects` | User side creates the mapping with default security (`nullptr`); the kernel maps a user-named object | GPL-2.0-or-later | 1 commit, AVStream, part of an OBS plugin | none | Rejected: unvetted kernel↔user section design, immature |
-| jlpetz/acx-ll-cable-filter (`38dfa03`) | ACX cable. Apps attach a capture ring with `NF_VMIC_IOCTL_ATTACH`. | SDDL `…(A;;GR;;;IU)` | MIT/Apache-2.0 + MS-PL | 68 commits, active, but a full cable + mixer + effects suite (516 files) | test-signed tester build only | Rejected for now: far larger than needed |
-| duncanthrax/scream (`d789743`) | Render only (DAC → speaker topology; no capture endpoint) | n/a | MS-PL | mature | — | Not applicable (no microphone) |
-| microsoft/Windows-driver-samples Sysvad / SimpleAudioSample | Capture produces a tone or silence; no injection interface | n/a | MS-PL | reference sample | — | Same gap as VAD (VAD is derived from it) |
-| VB-Audio VB-Cable | Closed source, licence forbids redistribution in other products without agreement | — | proprietary | — | signed | Excluded (not open source, not redistributable) |
+### Licensing
 
-### Decision
+VB-CABLE is donationware: free to use, with a licence expected for
+professional use ([VB-Audio licensing](https://vb-audio.com/Services/licensing.htm)).
+Cardboard++'s position:
 
-**Windows: keep CbppPhoneMic (acxmic).** It is the only inspected driver whose
-public source already has the integration interface this project needs. It
-accepts PCM through a dedicated, exclusive control device with a restricted
-DACL and keeps the endpoint on a bounded low-latency ring. Its licence is
-compatible (MIT/MS-PL alongside the project's GPL-3.0-or-later). It has the
-least kernel code of all candidates and builds in our CI from source.
-Adopting VAD would mean writing that same interface into VAD and then
-re-signing it ourselves, which is the "new custom driver" outcome the
-evaluation was meant to avoid.
+* Cardboard++ **does not bundle** the package; the user installs VB-Audio's
+  original package from VB-Audio's site, where they can donate or buy a
+  licence. The Bridge's setup note and this page name VB-Audio and carry the
+  two statements VB-Audio requires.
+* VB-Audio's terms *would* allow redistributing the unmodified package
+  inside an installer (and installing it silently) as long as the user can
+  still identify it as a VB-Audio application and the donationware model
+  stays applicable. If a future Cardboard++ installer does that, it must ship
+  the package unmodified, show both statements above, and link
+  vb-cable.com. The A+B and C+D packs may not be bundled.
+* Deployments in companies, schools or public administration, where end
+  users neither choose nor fund VB-CABLE, need licences bought by the
+  distributor from VB-Audio's shop (volume pricing, minimum pack of 100 at
+  the time of writing). That is the deployer's obligation; Cardboard++ only
+  points to it.
+* Package modification, rebranding or wrapping VB-CABLE as a Cardboard++
+  component is not allowed and is not done.
 
-Known weaknesses of acxmic, accepted and tracked:
+### Data path
 
-* Young upstream with one author and 5 commits. It is pinned and vendored, so
-  upstream changes cannot affect builds.
-* Interactive users (`IU`) may open the control device. See
-  [Security](#security) for what this means and how it is limited.
-* One fixed format: 48 kHz, mono, 16-bit PCM (`EvtPinSetDataFormat` returns
-  `STATUS_NOT_SUPPORTED`). Windows' audio engine converts for shared-mode
-  clients. Exclusive-mode clients must request this exact format.
+```text
+phone AudioRecord -> Opus -> UDP 42077 (CBUP) -> Bridge receiver + decoder (48 kHz mono)
+  -> VbCable: bounded jitter buffer (prime 40 ms, cap 200 ms)
+  -> render_pcm: resample 48 kHz -> mix rate, mono -> mix channels, pack to mix sample type
+  -> IAudioClient (AUDCLNT_SHAREMODE_SHARED, the endpoint's GetMixFormat) on "CABLE Input"
+  -> VB-CABLE -> "CABLE Output" -> any recording application
+```
 
-**Linux: keep `module-pipe-source`.** It is the native mechanism on both
-PulseAudio and PipeWire (pipewire-pulse implements the same module) and
-needs no kernel code. CI validates it on both servers separately.
+* **Discovery by metadata, every open** (`audio/vbcable.rs`). All endpoints
+  of both flows and every state are listed; the cable is the endpoint whose
+  `PKEY_DeviceInterface_FriendlyName` (adapter) is exactly
+  `VB-Audio Virtual Cable` and whose `PKEY_Device_DeviceDesc` is exactly
+  `CABLE Input` (render) / `CABLE Output` (capture). This ignores the
+  look-alikes `CABLE-A Input` ("VB-Audio Cable A"), Voicemeeter, Hi-Fi
+  Cable, other vendors' "CABLE Input", and VB-CABLE's second Windows 10/11
+  render pin **"CABLE In 16ch"** (which cannot be used at the same time as
+  "CABLE Input"). Renaming an endpoint in the Sound settings changes its
+  description, so a renamed pin is accepted only through a fallback: the
+  adapter's only active speaker-form-factor render pin (never "CABLE In
+  16ch") or its only capture pin. Endpoint IDs are never stored or hardcoded, so a reinstall that
+  renumbers the endpoints is picked up on the next open.
+* **Both halves must be active.** A render-only or capture-only cable is
+  refused with a message naming the missing/disabled side, because playing
+  into "CABLE Input" is pointless if apps cannot record "CABLE Output".
+* **Format.** The stream uses the endpoint's own shared-mode mix format
+  (whatever the user set for "CABLE Input": 44.1–192 kHz, 1–8 channels;
+  f32, s16, s24 or s32 containers). Nothing is forced on the device, and
+  other applications can keep using the cable. Conversion is in
+  `audio/render_pcm.rs`: Catmull-Rom resampling from 48 kHz (bit-exact
+  pass-through at 48 kHz), the mono voice on every channel for mono/stereo
+  and on front-left/right only for wider layouts.
+* **Pacing.** A dedicated thread owns all COM objects, keeps about 40 ms
+  queued in the engine buffer (`GetCurrentPadding`) and fills from the
+  jitter buffer. The network thread never blocks on the device. An empty
+  jitter buffer renders silence and re-primes (no stale audio is replayed);
+  an overfull one drops the oldest audio back to the prime level.
+* **Failures and recovery.** `AUDCLNT_E_DEVICE_INVALIDATED` (cable
+  disabled/removed/reconfigured), `AUDCLNT_E_SERVICE_NOT_RUNNING` (Windows
+  Audio restarting) or either endpoint leaving the active state (checked
+  every second) end the stream. The receiver logs "virtual microphone lost",
+  reopens every 2 s, which re-runs discovery, and continues once the cable
+  is back. Disabling the phone mic or stopping the Bridge stops and releases
+  the stream after discarding queued audio.
+* **Missing cable.** `open` fails with a `MissingDependency` payload
+  (product, vendor, official URL). The Bridge shows a "VB-CABLE needed"
+  popup and a note with a "Get VB-CABLE (vb-cable.com)" button on the
+  General page, publishes `virtual_mic_setup_url` on `GET /audio`, and keeps
+  retrying, so installing the cable clears the state without restarting the
+  Bridge. Video and PC → phone audio are unaffected.
 
-## Pinned provenance
+### Security
 
-| Component | Upstream | Pin | Local path | Changes |
-|---|---|---|---|---|
-| CbppPhoneMic | https://github.com/nezucloud/acxmic (formerly NezucloudResearch/acxmic) | commit `22db6c4` (2026-10-09) | `third_party/acxmic` | Rename only: device and symbolic link `\Device\CbppPhoneMic` / `\DosDevices\Global\CbppPhoneMic`, hardware ID `ROOT\CbppPhoneMic`, INF provider and strings, `PADMIC_USER_PATH`. Driver logic, ring and SDDL are unchanged. See `third_party/acxmic/UPSTREAM.md`. |
+VB-CABLE is a shared cable: any local program can record "CABLE Output"
+(that is its purpose) and any local program can also play into "CABLE
+Input". Treat audio on it as visible to every program in the session.
+Cardboard++ opens nothing but a WASAPI stream and installs nothing. The
+network side (unauthenticated UDP from the phone's IP) is described in
+[SECURITY.md](../SECURITY.md).
 
-The project ships no third-party binary. The driver is built from that
-source by the `virtual-mic-driver` CI job (artifact
-`cbpp-phone-mic-driver-unsigned`). The candidate binaries that CI downloads
-are only inspected and are never redistributed.
+## Linux: `module-pipe-source`
 
-## Integration interface (Bridge → driver)
-
-| | Windows (CbppPhoneMic) | Linux (`module-pipe-source`) |
-|---|---|---|
-| Endpoint | `\\.\CbppPhoneMic` control device, opened `GENERIC_READ \| GENERIC_WRITE`, share mode 0 (exclusive) | FIFO created by the audio server in a private `0700` directory `/tmp/cbpp_mic_<pid>_<n>/audio` |
-| Frame | one 20 ms frame per `WriteFile`: 1920 bytes, 48 kHz mono s16le | one 20 ms frame per `write`: 1920 bytes, atomic (< `PIPE_BUF`) |
-| Back-pressure | none. The driver ring drops its oldest audio beyond 100 ms | nonblocking pipe of one page (~43 ms). A full pipe drops the frame |
-| Flush | `IOCTL_PADMIC_RESET` (`0x0022A004`) on stream restart and disable; the driver also resets on open and close | not needed (one-page queue drained in real time) |
-| Liveness | `IOCTL_PADMIC_GET_STATUS` (`0x00226000`, v2, 144 bytes) every 2 s | module still listed by `pactl list short modules` every 2 s |
-| Removal | write/status fail → Bridge drops the handle and retries every 2 s | `EPIPE` on write or module missing → Bridge rebuilds the source |
-
-In the Bridge both sit behind `audio::virtual_mic::VirtualMicBackend`
-(`backend`, `endpoint_name`, `format`, `write_frame`, `discard_queued`,
-`check_alive`), with `virtual_mic::open()` / `detect()` choosing the
-platform's single backend. `negotiate()` refuses any backend format that is
-not 48 kHz instead of resampling silently. Mono is widened to stereo if a
-backend ever asks for it. `validate_frame()` rejects any frame that is not
-exactly 20 ms before it reaches the device.
-
-## Security
-
-* The microphone is off by default. The receiver decodes and writes nothing
-  until the user enables it, and only datagrams from the connected phone's IP
-  are accepted. The phone only sends after its own `RECORD_AUDIO` permission
-  is granted. On disable the Bridge flushes the device and then releases it.
-* **Windows:** the control device admits SYSTEM, Administrators and
-  interactive users. It is exclusive, so while the Bridge holds it (mic
-  enabled) no other process can open it, and a second writer gets a sharing
-  violation. When the Bridge is not holding it, a program running in the
-  user's interactive session could open it and play audio into the virtual
-  microphone. Such a program already runs with the user's rights. It could
-  equally drive any other audio device or the user's input. Services, network
-  logons and other non-interactive accounts cannot open it. Narrowing access
-  to the Bridge's executable would need process-identity checks in the kernel
-  driver. These are not reliable for an unsigned-binary desktop app, so they
-  were not added. The driver validates every write (non-empty, even length,
-  at most 16 KiB) and resets its ring when a writer closes or crashes, so a
-  dead Bridge cannot leave stale speech playing.
-* **Linux:** the FIFO lives in a `0700` directory owned by the Bridge user.
-  Only that user (or root) can write, which matches the audio server's own
-  per-user trust model. The default input device is never changed, and
-  sources left by a crashed Bridge are removed on the next start.
+`LinuxVirtualMic` loads `module-pipe-source` named `cbpp_mic_<pid>_<n>`
+(48 kHz mono s16le, description "Cardboard++ Phone Microphone") backed by a
+FIFO in a private `0700` directory. pipewire-pulse implements the same
+module, so one backend serves PulseAudio and PipeWire. The user's default
+source is never changed; the source exists while the mic is enabled and
+carries silence between streams; a full pipe drops the frame (never blocks);
+removal by the user or an audio-server restart is detected (write `EPIPE`,
+module missing from `pactl list short modules` in the 2 s probe) and the
+source is recreated; sources left by a crashed Bridge (dead pid) are
+unloaded on the next start. Only the Bridge user (or root) can write the
+FIFO, matching the audio server's per-user trust model. Linux does not use
+or need VB-CABLE.
 
 ## CI evidence
 
 | Job | What it proves |
 |---|---|
-| `test-linux` | PulseAudio: create/record/remove, Opus → source → `parec`, product receiver gate, stream stop → silence, disable/enable, Bridge restart, crashed-Bridge reaping, external removal detected, default input untouched |
-| `test-linux-pipewire` | The same tests on PipeWire + WirePlumber + pipewire-pulse. The job checks that the server really is PipeWire and that no source leaks |
-| `virtual-mic-driver` | CbppPhoneMic builds from source (x64 native PE). Integration surface and (unsigned) signature status reported |
-| `virtual-mic-candidates` | VAD 25.7.14 and DeckX v1.0.17 release binaries: sha256, Authenticode/kernel-policy status, user-mode integration surface |
+| `test` (Windows) | Unit tests incl. `vbcable` identification against a crowded endpoint list (look-alikes, "CABLE In 16ch", renamed/disabled/duplicate pins), `render_pcm` (wave-format parsing, jitter buffer, resampler pitch/level, sample packing), the missing-dependency alert; the Bridge builds without any custom mic driver |
+| `windows-vbcable` | On a hosted Windows runner: VB-CABLE absent → install hint; VB-Audio's pinned package fetched, hashed and its signatures reported; silent install; then, through the **real** receiver/decoder/backend and with **ffmpeg recording "CABLE Output"** as the independent application, the recording is correlated with the expected signal. Scenarios: discovery by metadata with default devices unchanged, opt-in gate, continuous injection, underrun (silence, then re-prime) and overflow bound, "CABLE Output" disabled and "CABLE Input" disabled (each detected, reported, recovered), cable adapter removed and restored, Windows Audio restart, Bridge restart, CABLE Input at 44.1 kHz mono and 96 kHz stereo, uninstall → absent again, reinstall → rediscovered and working |
+| `test-linux` | PulseAudio: create/record/remove, Opus → source → `parec`, receiver gate, stream stop → silence, disable/enable, Bridge restart, crashed-Bridge reaping, external removal, default source untouched |
+| `test-linux-pipewire` | The same tests on PipeWire + WirePlumber + pipewire-pulse, with a check that the server really is PipeWire and that no source leaks |
 
-### Release-binary findings (run of 2026-12-03, commit `7d8b073`)
+Each `windows-vbcable` scenario is its own CI step that must run exactly one
+test and pass; a test started without its precondition
+(`CBPP_VBCABLE_EXPECT`) fails instead of passing vacuously.
 
-| Binary | sha256 | Signature as Windows sees it | Integration surface in the binary |
-|---|---|---|---|
-| VAD 25.7.14 `Virtual.Audio.Driver.Signed.-.25.7.14.zip` (`VirtualAudioDriver.sys` 74,552 B, `.cat`, `.inf`) | `dd10560994de65a7e587fb8b93c0d7e9838292d9c3566a0976c2786d727292bd` (zip) | `.sys` and `.cat` carry a **valid Authenticode signature from "SignPath Foundation"** (GlobalSign GCC R45 CodeSigning CA 2020 → GlobalSign Code Signing Root R45, DigiCert timestamp). The chain has **no Microsoft Windows Hardware Compatibility Publisher**. `signtool verify /kp` fails: "Signing Cert does not chain to a Microsoft Root Cert". | Imports `portcls.sys` (`PcAddAdapterDevice`, `PcDispatchIrp`, `PcNewPort`), `IoRegisterDeviceInterface`, KMDF binding. **No** `IoCreateDevice`/`IoCreateSymbolicLink`/section imports, and no named device or SDDL strings. |
-| DeckX v1.0.17 `VirtualAudioDriver.sys` (64,936 B) | `44eca82ea3f4b16fe6b4ea7d7c5976ffcddaf9352a7c1988c140c1995f55046a` | `.sys` embedded signature: **self-signed** "CN=DeckX Virtual Audio Driver" (the release also ships that `.cer`). The `.cat` is SignPath-signed, but the `.sys` is not in it ("File not found in the specified catalog"). Kernel policy fails. | Same PortCls surface as VAD; no control device. |
-| CbppPhoneMic (our build) `padmic.sys` (22,528 B) | built per commit | **Unsigned** (`NotSigned`). | `\Device\CbppPhoneMic`, `\DosDevices\Global\CbppPhoneMic`, SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)`, KMDF binding. |
+## What is not proven by CI
 
-What this means:
+* Physical Windows machines (as opposed to a hosted runner VM): the cable
+  with real audio hardware present, Windows' "make the new device default"
+  behaviour on a desktop, and the reboot VB-Audio recommends after install.
+* Specific applications (Discord, OBS, Steam voice, Audacity in WASAPI
+  exclusive mode) recording "CABLE Output".
+* The whole chain with a physical phone's microphone.
 
-* Since Windows 10 1607, a stock Windows 10/11 machine with Secure Boot
-  loads only kernel drivers signed through Microsoft's hardware program
-  (attestation or WHQL). **VAD's "signed" release does not meet that.** It
-  loads only with test signing enabled, as its README says ("beta, requires
-  test signing"). On signing, then, VAD has no advantage over CbppPhoneMic:
-  both need test mode today, and both need a Microsoft attestation
-  submission before ordinary users can install them.
-* The binaries confirm the source findings. Neither VAD nor DeckX exposes any
-  user-mode path for injecting PCM.
-* Redistribution: VAD's MIT/MS-PL licence would allow shipping its binaries
-  with notices, but there is nothing useful to ship.
+## History: the CbppPhoneMic driver (removed)
 
-### Linux findings (same run)
+Up to commit `adb8ff5` the Windows microphone was **CbppPhoneMic**, a
+vendored copy of [nezucloud/acxmic](https://github.com/nezucloud/acxmic)
+(commit `22db6c4`, MIT, KMDF + ACX) exposing an exclusive control device
+`\\.\CbppPhoneMic` that the Bridge wrote PCM to. It was chosen after
+comparing the public source and release binaries of VirtualDrivers'
+Virtual-Audio-Driver (no PCM injection path; its "signed" 25.7.14 release
+is SignPath-signed and fails `signtool verify /kp`), DeckX, MicyWMD, an OBS
+virtual-mic plugin, jlpetz/acx-ll-cable-filter, Scream and Microsoft's
+Sysvad samples. VB-CABLE was excluded at the time on the mistaken premise
+that it may not be redistributed.
 
-`test-linux-pipewire` ran on "PulseAudio (on PipeWire 1.0.5)" with
-WirePlumber. The real-server tests passed there, including the external
-`parec` recorder receiving the phone path's decoded Opus, disable/enable,
-Bridge restart, crashed-Bridge reaping and external removal. The stand-in
-default source was unchanged afterwards and no `cbpp_mic_*` source was left.
-`test-linux` runs the same tests on PulseAudio.
-
-## What is not proven yet (hardware-pending)
-
-GitHub-hosted Windows runners cannot load a test-signed kernel driver:
-`bcdedit /set testsigning on` takes effect only after a reboot, and a
-hosted runner cannot reboot without losing the job. Cardboard++ never turns
-test signing on automatically. The following therefore need a Windows 10/11
-machine with either test signing enabled by its owner or an
-attestation-signed package:
-
-1. the endpoint "Cardboard++ Phone Microphone" appears under Recording
-   devices;
-2. a recorder (Sound Recorder, Audacity in WASAPI shared and exclusive
-   mode) captures the phone's voice through the Bridge;
-3. `scripts/install-vad.ps1` install, `-Uninstall`, reinstall and upgrade on
-   a real machine.
-
-The procedure is in [AUDIO.md](AUDIO.md#building-and-installing-the-windows-driver).
+The decision was reversed: CbppPhoneMic was unsigned, and loading it on a
+stock Windows 10/11 machine required test signing or a Microsoft
+attestation submission that the project cannot provide, so in practice it
+could not reach users. VB-CABLE is already signed, widely deployed, needs no
+custom interface (the Bridge is an ordinary playback client), and its terms
+permit the use described above. The driver source (`third_party/acxmic`),
+its WDK build, INF, signing and install scripts (`scripts/install-vad.ps1`),
+the binary-inspection tooling and their CI jobs (`virtual-mic-driver`,
+`virtual-mic-candidates`) were removed. They remain in the git history; the
+acxmic MIT attribution is kept in [NOTICE](../NOTICE). The SteamVR driver
+(`driver_cardboardplusplus`) was never part of that package and is
+unchanged.

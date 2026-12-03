@@ -176,79 +176,6 @@ jobs:
         grep -a -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true
         while IFS= read -r line; do echo "::error::${line:0:220}"; done < <(grep -a -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true)
 
-  virtual-mic-driver:
-    # The Windows phone-microphone endpoint: KMDF + ACX virtual capture
-    # driver (third_party/acxmic, MIT). Compiled, stamped, catalogued and
-    # INF-verified on every PR; the package is UNSIGNED -- production
-    # signing (attestation via the Partner Center) is an external step
-    # documented in docs/audio.md and third_party/acxmic/docs/SIGNING.md.
-    runs-on: windows-2022
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Detect Windows Driver Kit
-      id: wdk
-      shell: pwsh
-      run: |
-        $kit = "${env:ProgramFiles(x86)}\Windows Kits\10"
-        $versions = Get-ChildItem "$kit\Include" -Directory -ErrorAction SilentlyContinue |
-          Where-Object { Test-Path "$($_.FullName)\km\wdm.h" } | ForEach-Object Name
-        "Installed WDK include sets: $($versions -join ', ')"
-        if ($versions -contains '10.0.26100.0') { "present=true" >> $env:GITHUB_OUTPUT } else { "present=false" >> $env:GITHUB_OUTPUT }
-
-    - name: Install Windows Driver Kit 10.0.26100
-      if: steps.wdk.outputs.present != 'true'
-      shell: pwsh
-      run: |
-        winget install --id Microsoft.WindowsWDK.10.0.26100 -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
-        if (-not (Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\Include\10.0.26100.0\km\wdm.h")) {
-          echo "::error::WDK 10.0.26100 kernel headers still missing after install"
-          exit 1
-        }
-
-    - name: Build CbppPhoneMic driver package (unsigned)
-      shell: cmd
-      run: |
-        call third_party\acxmic\build.cmd > driver-build.log 2>&1
-        set RC=%ERRORLEVEL%
-        type driver-build.log
-        if not "%RC%"=="0" (
-          for /f "usebackq delims=" %%l in (`findstr /i /r "error fatal" driver-build.log`) do echo ::error::%%l
-          exit /b %RC%
-        )
-
-    - name: Verify package contents
-      shell: pwsh
-      run: |
-        foreach ($f in 'padmic.sys','padmic.inf','padmic.cat') {
-          if (-not (Test-Path "third_party/acxmic/out/$f")) { echo "::error::missing $f"; exit 1 }
-        }
-        $sys = [IO.File]::ReadAllBytes("third_party/acxmic/out/padmic.sys")
-        $pe = [BitConverter]::ToInt32($sys, 0x3c)
-        $machine = '0x{0:X4}' -f [BitConverter]::ToUInt16($sys, $pe + 4)
-        $subsystem = [BitConverter]::ToUInt16($sys, $pe + 24 + 68)
-        if ($machine -ne '0x8664' -or $subsystem -ne 1) { echo "::error::padmic.sys is not an x64 native driver (machine $machine, subsystem $subsystem)"; exit 1 }
-        foreach ($f in Get-ChildItem third_party/acxmic/out -File) { echo "::notice title=Virtual mic package::$($f.Name) $($f.Length) bytes" }
-        echo "::notice title=Virtual mic package::padmic.sys PE machine $machine, native subsystem"
-        Select-String -Path third_party/acxmic/out/padmic.inf -Pattern 'ROOT\\CbppPhoneMic|DriverVer|DeviceDesc *=' | Select-Object -First 4 | ForEach-Object { echo "::notice title=Virtual mic INF::$($_.Line.Trim())" }
-
-    - name: CbppPhoneMic integration surface and signature status
-      # The same inspection the candidate releases get, for comparison.
-      run: |
-        python -m pip install pefile==2023.2.7
-        python scripts/inspect-driver-binaries.py "CbppPhoneMic build" third_party/acxmic/out
-        pwsh -File scripts/ci-driver-signatures.ps1 -Label "CbppPhoneMic signature" -Path third_party/acxmic/out
-
-    - name: Upload unsigned driver package
-      uses: actions/upload-artifact@v4
-      with:
-        name: cbpp-phone-mic-driver-unsigned
-        path: |
-          third_party/acxmic/out/padmic.sys
-          third_party/acxmic/out/padmic.inf
-          third_party/acxmic/out/padmic.cat
-          third_party/acxmic/out/padmic.pdb
-
   test-linux-pipewire:
     # The same real-server tests on PipeWire (pipewire + WirePlumber +
     # pipewire-pulse) instead of PulseAudio: a separate implementation of
@@ -277,67 +204,30 @@ jobs:
     - name: Real PipeWire audio integration (capture, virtual mic, recorder, lifecycle)
       run: dbus-run-session -- bash scripts/ci-pipewire.sh
 
-  virtual-mic-candidates:
-    # Evidence for the virtual-microphone backend decision (docs/VIRTUAL_MIC.md),
-    # taken from the candidates' published release binaries, not their
-    # READMEs: real Authenticode/kernel-policy status and the user-mode
-    # integration surface each driver actually exports. Pinned releases;
-    # sha256 of every downloaded file is reported for provenance.
-    runs-on: windows-2022
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Download pinned candidate releases
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = 'Stop'
-        gh release download 25.7.14 -R VirtualDrivers/Virtual-Audio-Driver -D cand/vad-zip
-        Get-ChildItem cand/vad-zip -Filter *.zip | ForEach-Object { Expand-Archive $_.FullName -DestinationPath cand/vad }
-        gh release download v1.0.17 -R Nactro-Development/DeckX-Virtual-Audio-Driver -D cand/deckx `
-          -p VirtualAudioDriver.sys -p virtualaudiodriver.cat -p VirtualAudioDriver.inf -p DeckX_Driver.cer
-        Get-ChildItem cand/vad-zip, cand/deckx -File | ForEach-Object {
-          echo "::notice title=Candidate provenance::$($_.Directory.Name)/$($_.Name) $($_.Length) bytes sha256 $((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())"
-        }
-        $listing = (Get-ChildItem cand/vad -Recurse -File | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ', '
-        echo "::notice title=Candidate provenance::VAD 25.7.14 zip contents: $listing"
-
-    - name: Install pefile
-      run: python -m pip install pefile==2023.2.7
-
-    - name: VAD 25.7.14 signature status
-      shell: pwsh
-      run: ./scripts/ci-driver-signatures.ps1 -Label 'VAD 25.7.14 signature' -Path cand/vad
-
-    - name: VAD 25.7.14 integration surface
-      run: python scripts/inspect-driver-binaries.py "VAD 25.7.14" cand/vad
-
-    - name: DeckX v1.0.17 signature status
-      shell: pwsh
-      run: |
-        ./scripts/ci-driver-signatures.ps1 -Label 'DeckX v1.0.17 signature' -Path cand/deckx
-        $cer = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (Resolve-Path cand/deckx/DeckX_Driver.cer)
-        echo "::notice title=DeckX v1.0.17 signature::shipped DeckX_Driver.cer subject=$($cer.Subject) issuer=$($cer.Issuer) self-signed=$($cer.Subject -eq $cer.Issuer)"
-
-    - name: DeckX v1.0.17 integration surface
-      run: python scripts/inspect-driver-binaries.py "DeckX v1.0.17" cand/deckx
-
   windows-vbcable:
     # The Windows phone microphone on a real VB-CABLE installation (VB-Audio
     # Software, donationware, https://vb-cable.com/; VB-Audio's unmodified
-    # package, pinned by SHA-256). The bridge's real receiver, decoder and
-    # backend play into "CABLE Input"; ffmpeg, an independent recorder,
-    # records "CABLE Output"; the recording is compared with the expected
-    # signal. Scenarios: cable missing, discovery, continuous injection and
-    # underrun, endpoint disable (each side), cable removal, Windows Audio
-    # restart, bridge restart, other mix formats, uninstall and reinstall.
-    # One scenario per step (scripts/ci-vbcable.ps1 -Action Test), each
-    # required to run exactly one test and pass.
+    # package, pinned by SHA-256, installed on the CI runner only). The
+    # bridge's real receiver, decoder and backend play into "CABLE Input";
+    # ffmpeg, an independent recorder, records "CABLE Output"; the recording
+    # is correlated with the expected signal. Two runners, so each set of
+    # scenarios has its own annotation budget:
+    #   core:    cable missing, discovery, end to end, continuous injection /
+    #            underrun / overflow, Windows Audio restart, bridge restart,
+    #            uninstall -> missing, reinstall -> rediscovered and working
+    #   devices: "CABLE Output" / "CABLE Input" disabled, cable adapter
+    #            removed, CABLE Input at 44.1 kHz mono and 96 kHz stereo
+    # Each scenario step (scripts/ci-vbcable.ps1 -Action Test) must run
+    # exactly one test and pass.
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [core, devices]
+    name: windows-vbcable (${{ matrix.set }})
     runs-on: windows-2022
     env:
       VBCABLE_URL: https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip
-      VBCABLE_SHA256: unpinned
+      VBCABLE_SHA256: bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90
     steps:
     - uses: actions/checkout@v4
       with:
@@ -355,7 +245,7 @@ jobs:
       shell: pwsh
       run: |
         foreach ($svc in 'AudioEndpointBuilder', 'Audiosrv') { Set-Service -Name $svc -StartupType Automatic; Start-Service -Name $svc }
-        Get-Service AudioEndpointBuilder, Audiosrv | ForEach-Object { echo "::notice title=Audio services::$($_.Name) $($_.Status)" }
+        Get-Service AudioEndpointBuilder, Audiosrv | ForEach-Object { "$($_.Name) $($_.Status)" }
 
     - name: Microphone privacy consent (CI runner)
       # ffmpeg records CABLE Output, a recording device: allow desktop apps
@@ -372,10 +262,10 @@ jobs:
       shell: pwsh
       run: |
         choco install ffmpeg -y --no-progress | Out-Null
-        $v = (ffmpeg -hide_banner -version | Select-Object -First 1)
-        echo "::notice title=Recorder::$v"
+        ffmpeg -hide_banner -version | Select-Object -First 1
 
     - name: "Scenario: VB-CABLE missing"
+      if: matrix.set == 'core'
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name vbcable_absent_reports_install_hint -Expect absent
 
@@ -385,10 +275,10 @@ jobs:
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Fetch
 
-    - name: VB-CABLE signature status
-      if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
+    - name: VB-CABLE signature status (Windows 10/11 x64 driver)
+      if: ${{ !cancelled() && steps.fetch.outcome == 'success' && matrix.set == 'core' }}
       shell: pwsh
-      run: ./scripts/ci-driver-signatures.ps1 -Label 'VB-CABLE signature' -Path "$env:RUNNER_TEMP\vbcable\pkg"
+      run: ./scripts/ci-driver-signatures.ps1 -Label 'VB-CABLE signature' -Path "$env:RUNNER_TEMP\vbcable\pkg" -Include 'vbaudio_cable64_win10.*'
 
     - name: Install VB-CABLE (silent, CI only)
       id: install
@@ -397,60 +287,33 @@ jobs:
       run: ./scripts/ci-vbcable.ps1 -Action Install
 
     - name: "Scenario: discovery by metadata"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name vbcable_pair_is_discovered_by_metadata
 
     - name: "Scenario: phone mic -> bridge -> CABLE Input -> CABLE Output -> ffmpeg (definitive)"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder
 
     - name: "Scenario: continuous injection, underrun, overflow"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name continuous_injection_underrun_and_overflow
 
-    - name: "Scenario: CABLE Output / CABLE Input disabled and re-enabled"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-      shell: pwsh
-      run: ./scripts/ci-vbcable.ps1 -Action Test -Name endpoint_disable_is_detected_and_recovered
-
-    - name: "Scenario: cable device removed and restored"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-      shell: pwsh
-      run: ./scripts/ci-vbcable.ps1 -Action Test -Name cable_device_removal_is_detected_and_recovered
-
     - name: "Scenario: Windows Audio service restart"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name audio_service_restart_is_recovered
 
     - name: "Scenario: bridge restart"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name bridge_restart_releases_and_reacquires_the_cable
 
-    - name: "Scenario: CABLE Input at 44.1 kHz mono (resampling, mono mix)"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-      shell: pwsh
-      run: |
-        ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 44100 -Channels 1
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder -Mix 44100x1
-
-    - name: "Scenario: CABLE Input at 96 kHz stereo (upsampling)"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-      shell: pwsh
-      run: |
-        ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 96000 -Channels 2
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder -Mix 96000x2
-        ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 48000 -Channels 2
-
     - name: "Scenario: uninstall -> missing again"
       id: uninstall
-      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
       shell: pwsh
       run: |
         ./scripts/ci-vbcable.ps1 -Action Uninstall
@@ -458,7 +321,7 @@ jobs:
         ./scripts/ci-vbcable.ps1 -Action Test -Name vbcable_absent_reports_install_hint -Expect absent
 
     - name: "Scenario: reinstall -> rediscovered by metadata and working"
-      if: ${{ !cancelled() && steps.uninstall.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.uninstall.outcome == 'success' && matrix.set == 'core' }}
       shell: pwsh
       run: |
         ./scripts/ci-vbcable.ps1 -Action Install
@@ -468,13 +331,33 @@ jobs:
         ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $ids = Get-Content "$env:RUNNER_TEMP\vbcable-ids.txt"
-        echo "::notice title=VB-CABLE reinstall::endpoint IDs per discovery run: $($ids -join ' | ')"
+        echo "::notice title=VB-CABLE reinstall::endpoint IDs (render capture) per discovery: $($ids -join ' | ')"
 
-    - name: VB-CABLE provenance pin
-      if: ${{ !cancelled() }}
+    - name: "Scenario: CABLE Output / CABLE Input disabled and re-enabled"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name endpoint_disable_is_detected_and_recovered
+
+    - name: "Scenario: cable adapter removed and restored"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name cable_device_removal_is_detected_and_recovered
+
+    - name: "Scenario: CABLE Input at 44.1 kHz mono (resampling, mono mix)"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
       shell: pwsh
       run: |
-        if ($env:VBCABLE_SHA256 -eq 'unpinned') { echo "::error::VBCABLE_SHA256 is not pinned"; exit 1 }
+        ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 44100 -Channels 1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder -Mix 44100x1
+
+    - name: "Scenario: CABLE Input at 96 kHz stereo (upsampling)"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: |
+        ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 96000 -Channels 2
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder -Mix 96000x2
 
   installer:
     # Web Setup.exe compiles offline (payload downloads at install time),

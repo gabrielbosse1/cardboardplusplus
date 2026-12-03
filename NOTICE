@@ -286,9 +286,21 @@ https://github.com/RustAudio/cpal
    limitations under the License.
 
 
-CbppPhoneMic virtual microphone driver (third_party/acxmic),
-derived from acxmic (https://github.com/nezucloud/acxmic, commit 22db6c4;
-formerly NezucloudResearch/acxmic). Local changes: third_party/acxmic/UPSTREAM.md
+VB-CABLE (Windows phone microphone; not included in this repository)
 
-Copyright (c) 2026 Nezucloud
-Licensed under the MIT License (see third_party/acxmic/LICENSE)
+The Windows phone microphone plays into VB-CABLE, a virtual audio driver by
+VB-Audio Software that the user installs from VB-Audio's own, unmodified
+package. Cardboard++ does not contain, modify or redistribute it.
+The origin of VB-CABLE: www.vb-cable.com
+VB-CABLE is a donationware, all participations are welcome.
+Licensing (including professional deployments): https://vb-audio.com/Services/licensing.htm
+
+
+Formerly included: CbppPhoneMic virtual microphone driver
+
+Earlier revisions (up to and including commit adb8ff5) shipped
+third_party/acxmic, a KMDF/ACX driver derived from acxmic
+(https://github.com/nezucloud/acxmic, commit 22db6c4; formerly
+NezucloudResearch/acxmic), Copyright (c) 2026 Nezucloud, licensed under the
+MIT License. It was removed when the Windows microphone moved to VB-CABLE;
+that history and its license remain available in those revisions.

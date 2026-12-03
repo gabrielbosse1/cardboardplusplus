@@ -207,7 +207,12 @@ fn discovery_error(e: DiscoveryError) -> io::Error {
 /// metadata discovery uses. Exposed for diagnostics and the CI evidence.
 pub fn list_endpoints() -> io::Result<Vec<Endpoint>> {
     let _com = Com::init()?;
-    enumerate_with(&enumerator()?)
+    // A named local: it must be released before `_com` uninitializes COM
+    // (a tail-expression temporary would outlive it).
+    let en = enumerator()?;
+    let endpoints = enumerate_with(&en);
+    drop(en);
+    endpoints
 }
 
 /// Locates the VB-CABLE playback/recording pair. `NotInstalled` comes back

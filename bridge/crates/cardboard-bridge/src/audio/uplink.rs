@@ -235,7 +235,7 @@ fn open_sink() -> std::io::Result<(MicSink, String)> {
 }
 
 /// How often a live sink is probed for removal underneath the bridge
-/// (driver uninstalled, audio server restarted) when writes alone would not
+/// (cable removed or disabled, audio server restarted) when writes alone would not
 /// notice, e.g. while no recorder is attached.
 const SINK_HEALTH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 

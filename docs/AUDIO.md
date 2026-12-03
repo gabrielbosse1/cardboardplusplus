@@ -8,10 +8,10 @@ The SteamVR driver is not involved.
 | Direction | Default | Source | Sink |
 |-----------|---------|--------|------|
 | PC → phone | **on** | default OS playback device (loopback / monitor) | Android `AudioTrack` |
-| phone → PC | **off** (opt-in) | Android `AudioRecord` (`VOICE_COMMUNICATION`) | OS virtual microphone |
+| phone → PC | **off** (opt-in) | Android `AudioRecord` (`VOICE_COMMUNICATION`) | Windows: VB-CABLE "CABLE Output"; Linux: a pipe source |
 
 Each direction runs on its own thread and socket. A failure in one (no
-capture device, no virtual mic driver, mic permission denied) raises an
+capture device, VB-CABLE not installed, mic permission denied) raises an
 alert and is retried, but never stops video, telemetry or the other
 direction. Audio does not depend on whether video is streaming.
 
@@ -77,50 +77,39 @@ are reported to the Bridge, which shows a popup with what to do.
   enabled and carries silence between streams, so applications can select
   it before the phone starts talking. Sources left behind by a crashed
   Bridge (dead pid) are unloaded on the next start.
-* **Windows** – a kernel-mode virtual capture endpoint, *CbppPhoneMic*
-  (`third_party/acxmic`, MIT, KMDF + ACX). The Bridge writes PCM frames
-  through `\\.\CbppPhoneMic` (`src/audio/windows_vad.rs`); applications
-  record from the "Cardboard++ Phone Microphone" endpoint. When the driver
-  is not installed the Bridge raises a "virtual microphone unavailable"
-  alert and keeps everything else running.
+* **Windows** – the Bridge plays the decoded audio into **VB-CABLE**
+  (VB-Audio Software, donationware, <https://www.vb-cable.com/>), which the
+  user installs. `windows_vbcable::VbCable` finds the cable's "CABLE Input"
+  playback device by its metadata, opens it in WASAPI shared mode in the
+  device's own mix format (`render_pcm` resamples and maps channels) and
+  renders into it explicitly; applications record **"CABLE Output"**. The
+  Bridge never plays to the default device and never changes default
+  devices. When VB-CABLE is missing the Bridge shows a "VB-CABLE needed"
+  popup and a note with a button to the official page, keeps retrying, and
+  picks the cable up as soon as it is installed; everything else keeps
+  running.
 
 Both backends implement `audio::virtual_mic::VirtualMicBackend`: 20 ms
-48 kHz s16le frames, validated before writing, nonblocking (a full device
-drops the frame), flushed on stream restart and disable, and probed every
-2 s so a removed driver or restarted audio server is reopened. The choice of
-these backends over Virtual-Audio-Driver and the other candidates, the
-pinned upstream, the exact interface and the security model are documented
-in [VIRTUAL_MIC.md](VIRTUAL_MIC.md).
+48 kHz mono s16le frames, validated before writing, nonblocking (never
+stalls the network thread), flushed on stream restart and disable, and
+probed every 2 s so a removed/disabled device or a restarted audio service
+is reopened. Discovery rules, format handling, failure recovery, licensing
+and security are in [VIRTUAL_MIC.md](VIRTUAL_MIC.md).
 
-### Building and installing the Windows driver
+### Setting up the Windows microphone
 
-Requirements: Visual Studio 2022 (Build Tools are enough) and the Windows
-Driver Kit 10.0.26100. Then:
+1. Download VB-CABLE from <https://vb-cable.com/> (VB-Audio's package,
+   currently `VBCABLE_Driver_Pack46.zip`), extract all files, run
+   `VBCABLE_Setup_x64.exe` as administrator → *Install Driver*, restart
+   Windows.
+2. If Windows made "CABLE Input" your default speakers or "CABLE Output"
+   your default microphone, switch them back in *Settings → System →
+   Sound* (Windows 10/11 may do this for newly installed devices).
+3. Enable the phone microphone in the Bridge; in your apps select
+   "CABLE Output" as the microphone.
 
-```cmd
-third_party\acxmic\build.cmd
-```
-
-produces `third_party\acxmic\out\padmic.{sys,inf,cat}` (KMDF 1.31, ACX 1.1,
-Windows 10 2004+ x64). The CI job `virtual-mic-driver` in
-`.github/workflows/bridge.yml` builds the same package on every push and
-uploads it as the `cbpp-phone-mic-driver-unsigned` artifact.
-
-The package is **unsigned**. Loading it requires one of:
-
-1. **Test signing** (development machines): `third_party\acxmic\sign-test.cmd`
-   creates a test certificate and signs the package;
-   `import-test-cert.cmd` trusts it; `bcdedit /set testsigning on` and a
-   reboot allow loading. Not suitable for end users.
-2. **Attestation signing** (distribution): an EV code-signing certificate
-   registered with the Microsoft Partner Center Hardware program;
-   `submission.cmd` builds the CAB to submit. See
-   `third_party/acxmic/docs/SIGNING.md`.
-
-Signing credentials are an external requirement of the project owner; the
-driver source, build and package do not depend on them. After signing,
-`scripts/install-vad.ps1` (elevated) installs the package and creates the
-root-enumerated device `Root\CbppPhoneMic`.
+The origin of VB-CABLE: www.vb-cable.com. VB-CABLE is a donationware, all
+participations are welcome.
 
 ## Bandwidth management
 
@@ -172,8 +161,8 @@ are atomic. REST: `GET /audio`, `POST /audio` (partial patch).
 
 Important events open a small native popup window (Slint): microphone
 permission required / denied / blocked, audio device unavailable, audio or
-virtual microphone initialisation failure, connection lost, video stream
-reset. Identical alerts are deduplicated (45 s), at most 8 are queued, and
+virtual microphone initialisation failure, VB-CABLE needed (with a button to
+vb-cable.com), connection lost, video stream reset. Identical alerts are deduplicated (45 s), at most 8 are queued, and
 while SteamVR is running the popup opens minimized so it never takes focus
 from the headset.
 
@@ -185,10 +174,11 @@ from the headset.
 | Default sink monitor → Opus → UDP | `tests/pulse_downlink.rs` on a private PulseAudio daemon (CI) |
 | Phone datagrams → virtual mic → recorded by `parec` | `tests/pulse_mic_uplink.rs`, `tests/pulse_virtual_mic.rs` on PulseAudio (`test-linux`) and on PipeWire + WirePlumber + pipewire-pulse (`test-linux-pipewire`) |
 | Mic lifecycle: phone stops → silence, new stream, disable/enable, Bridge restart, crashed-Bridge reaping, external removal | same files, both servers |
-| Windows driver builds; candidate drivers' signatures and integration surface | `virtual-mic-driver`, `virtual-mic-candidates` (CI) |
+| VB-CABLE endpoint identification, PCM conversion (resampling, channel mapping, sample types), jitter buffer | unit tests in `audio/vbcable.rs`, `audio/render_pcm.rs` (`cargo test`) |
+| Phone datagrams → Bridge → "CABLE Input" → "CABLE Output" recorded by ffmpeg; absent/install/uninstall/reinstall, endpoint disable, cable removal, Windows Audio restart, Bridge restart, underrun/overflow, 44.1 kHz mono and 96 kHz stereo mix formats | `tests/windows_vbcable.rs` in the `windows-vbcable` job (real VB-CABLE on a hosted Windows runner) |
 | Bridge capture → UDP → emulator `AudioTrack` | `audio-emulator` job in `gradle.yml` (Android API 29 x86_64 emulator) |
 | Android wire encoders/parsers | JVM unit tests (`AudioWireContractTest`, `ControlDatagramTest`) |
 
 Not covered by CI and pending real hardware: Windows WASAPI loopback on a
-physical endpoint, the signed Windows driver recording in an application,
-and audio on physical phones.
+physical endpoint, VB-CABLE on a physical PC with specific applications
+(Discord, OBS, games), and audio on physical phones.

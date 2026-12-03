@@ -109,9 +109,11 @@ Audio lives entirely in the bridge and the Android app (docs/AUDIO.md). The
 bridge captures the default output and sends Opus to the phone's
 `AudioTrack`. Phone microphone Opus is decoded in the bridge and written as
 PCM into one virtual-microphone backend per platform, behind
-`audio::virtual_mic::VirtualMicBackend`: CbppPhoneMic (`third_party/acxmic`,
-KMDF + ACX) on Windows and `module-pipe-source` on Linux. Why those were
-chosen over the alternatives is in docs/VIRTUAL_MIC.md.
+`audio::virtual_mic::VirtualMicBackend`: on Windows, WASAPI shared-mode
+playback into VB-Audio's VB-CABLE "CABLE Input" (applications record "CABLE
+Output"; VB-CABLE is installed by the user, Cardboard++ ships no audio
+driver); on Linux, a `module-pipe-source` on PulseAudio or pipewire-pulse.
+Details and the reasons are in docs/VIRTUAL_MIC.md.
 
 ## 4. Settings flow
 

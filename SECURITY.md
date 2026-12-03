@@ -37,11 +37,11 @@ anyone on the path can listen to both directions. The microphone is off by
 default and the phone asks for the permission only when it is enabled.
 
 On the PC, decoded microphone audio goes into a local virtual microphone
-([docs/VIRTUAL_MIC.md](docs/VIRTUAL_MIC.md#security)). On Windows that is the
-CbppPhoneMic control device `\\.\CbppPhoneMic`. It is exclusive (one writer),
-and only SYSTEM, Administrators and interactive users can open it. While the
-microphone is enabled the bridge holds it, so no other process can write. When
-the bridge is not holding it, any program in the user's own desktop session
-can open it. On Linux it is a FIFO inside a `0700` directory owned by the
-bridge user. The driver rejects malformed writes and empties its buffer
-whenever the writer closes or crashes.
+([docs/VIRTUAL_MIC.md](docs/VIRTUAL_MIC.md#security)). On Windows that is
+VB-Audio's VB-CABLE: the bridge plays into "CABLE Input" like any media
+player, through the standard Windows audio engine, and every application the
+user runs can record "CABLE Output" (that is its purpose) and can also play
+into "CABLE Input" itself. VB-CABLE is a shared cable, not an exclusive
+device, so treat anything on it as visible to all local programs. Cardboard++
+installs no driver and opens nothing besides the WASAPI stream. On Linux it
+is a FIFO inside a `0700` directory owned by the bridge user.

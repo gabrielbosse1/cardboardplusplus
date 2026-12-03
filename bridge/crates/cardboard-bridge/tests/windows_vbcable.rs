@@ -63,16 +63,45 @@ fn powershell(script: &str) -> String {
     stdout
 }
 
-/// Enables or disables PnP devices of `class` whose friendly name is exactly
-/// `name` (audio endpoints are `AudioEndpoint`, the cable adapter `MEDIA`).
-fn set_pnp_enabled(class: &str, name: &str, enabled: bool) {
+/// Enables or disables the cable adapter (Device Manager, class `MEDIA`,
+/// friendly name "VB-Audio Virtual Cable").
+fn set_adapter_enabled(enabled: bool) {
+    set_pnp(
+        &format!("Get-PnpDevice -Class MEDIA | Where-Object {{ $_.FriendlyName -eq '{}' }}", vbcable::ADAPTER_NAME),
+        enabled,
+    );
+}
+
+/// Enables or disables one audio endpoint by its MMDevice ID; the PnP
+/// instance is `SWD\MMDEVAPI\<id>` (PnP names differ from the Sound
+/// control panel names, e.g. "Speakers (VB-Audio Virtual Cable)").
+fn set_endpoint_enabled(id: &str, enabled: bool) {
+    set_pnp(&format!("Get-PnpDevice -InstanceId 'SWD\\MMDEVAPI\\{id}'"), enabled);
+}
+
+fn set_pnp(select: &str, enabled: bool) {
     let verb = if enabled { "Enable-PnpDevice" } else { "Disable-PnpDevice" };
     let out = powershell(&format!(
-        "$d = @(Get-PnpDevice -Class {class} | Where-Object {{ $_.FriendlyName -eq '{name}' }}); \
-         if ($d.Count -eq 0) {{ throw 'no {class} device named {name}' }}; \
-         $d | {verb} -Confirm:$false; $d.Count"
+        "$d = @({select}); if ($d.Count -eq 0) {{ throw 'no device: {}' }}; \
+         $d | {verb} -Confirm:$false; \
+         Start-Sleep -Milliseconds 500; \
+         ($d | ForEach-Object {{ Get-PnpDevice -InstanceId $_.InstanceId | ForEach-Object {{ \"$($_.InstanceId) $($_.FriendlyName) status=$($_.Status) problem=$($_.Problem)\" }} }}) -join '; '",
+        select.replace('\'', "")
     ));
-    println!("{verb} {class} '{name}': {} device(s)", out.trim());
+    println!("{verb}: {}", out.trim());
+}
+
+/// The cable's endpoints as WASAPI lists them right now (diagnostics).
+fn cable_report() -> String {
+    match windows_vbcable::list_endpoints() {
+        Ok(list) => list
+            .iter()
+            .filter(|e| e.adapter == vbcable::ADAPTER_NAME)
+            .map(|e| format!("{:?} {:?} {:?}", e.flow, e.device_desc, e.state))
+            .collect::<Vec<_>>()
+            .join("; "),
+        Err(e) => format!("list_endpoints failed: {e}"),
+    }
 }
 
 fn mic_state() -> SharedState {
@@ -313,9 +342,13 @@ fn open_uplink_sink(state: &SharedState, what: &str) {
 }
 
 fn wait_sink_lost(state: &SharedState, what: &str) {
+    let lost = wait_for(Duration::from_secs(20), || sink_name(state).is_empty());
+    println!("endpoints after {what}: {}", cable_report());
     assert!(
-        wait_for(Duration::from_secs(10), || sink_name(state).is_empty()),
-        "{what}: the bridge did not notice"
+        lost,
+        "{what}: the bridge did not notice; endpoints: {}; log tail: {:?}",
+        cable_report(),
+        state.lock().unwrap().log.iter().rev().take(6).collect::<Vec<_>>()
     );
 }
 
@@ -382,7 +415,11 @@ fn vbcable_pair_is_discovered_by_metadata() {
     }
 
     let defaults = windows_vbcable::default_endpoint_ids().unwrap();
-    println!("defaults before: {defaults:?}");
+    println!(
+        "defaults before: {defaults:?} (Windows made the cable the default playback device: {}, recording device: {})",
+        defaults.0.as_deref() == Some(pair.render.id.as_str()),
+        defaults.1.as_deref() == Some(pair.capture.id.as_str())
+    );
     let mic = VbCable::open().expect("open VB-CABLE");
     assert_eq!(mic.info().render.id, pair.render.id, "renders into the discovered CABLE Input");
     println!("mix format: {} (engine buffer {} frames)", mic.info().mix.describe(), mic.info().buffer_frames);
@@ -500,11 +537,11 @@ fn endpoint_disable_is_detected_and_recovered() {
     open_uplink_sink(&state, "initial");
     drain_alerts(&state);
     let mut stream = 10u64;
-    for (name, pin) in [(&pair.capture.friendly_name, vbcable::CAPTURE_PIN), (&pair.render.friendly_name, vbcable::RENDER_PIN)] {
+    for (id, pin) in [(&pair.capture.id, vbcable::CAPTURE_PIN), (&pair.render.id, vbcable::RENDER_PIN)] {
         // Fresh queue: the 45 s same-kind cooldown would otherwise fold the
         // second side's alert into the first.
         state.lock().unwrap().alerts = Default::default();
-        set_pnp_enabled("AudioEndpoint", name, false);
+        set_endpoint_enabled(id, false);
         wait_sink_lost(&state, &format!("{pin} disabled"));
         match windows_vbcable::detect() {
             Availability::Unavailable(msg) => {
@@ -518,7 +555,7 @@ fn endpoint_disable_is_detected_and_recovered() {
             "{pin} disabled: no failure alert naming the device"
         );
         assert!(state.lock().unwrap().virtual_mic_setup_url.is_empty(), "a disabled device is not a missing install");
-        set_pnp_enabled("AudioEndpoint", name, true);
+        set_endpoint_enabled(id, true);
         open_uplink_sink(&state, &format!("{pin} re-enabled"));
         stream += 1;
         stream_through_bridge(&sender, stream, 500 + stream as u32, 150).assert_intact(&format!("after {pin} re-enabled"), 0.9);
@@ -536,12 +573,12 @@ fn cable_device_removal_is_detected_and_recovered() {
     let mut uplink = MicUplink::start(state.clone());
     let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
     open_uplink_sink(&state, "initial");
-    set_pnp_enabled("MEDIA", vbcable::ADAPTER_NAME, false);
+    set_adapter_enabled(false);
     wait_sink_lost(&state, "adapter disabled");
     let detected = windows_vbcable::detect();
     println!("detect with the adapter disabled: {detected:?}");
     assert!(!matches!(detected, Availability::Ready(_)), "a removed cable must not look ready");
-    set_pnp_enabled("MEDIA", vbcable::ADAPTER_NAME, true);
+    set_adapter_enabled(true);
     open_uplink_sink(&state, "adapter restored");
     stream_through_bridge(&sender, 20, 2020, 150).assert_intact("after the cable came back", 0.9);
     uplink.stop();

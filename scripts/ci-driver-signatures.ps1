@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
   Reports the real signature status of driver packages as CI annotations.
+  Used by the windows-vbcable job for VB-Audio's VB-CABLE package.
 
 .DESCRIPTION
   For each .sys and .cat under the given directories: Authenticode status,
@@ -15,10 +16,14 @@
 
 .PARAMETER Path
   Directories to scan.
+
+.PARAMETER Include
+  File patterns to report (default: every .sys and .cat).
 #>
 param(
     [Parameter(Mandatory)][string]$Label,
-    [Parameter(Mandatory)][string[]]$Path
+    [Parameter(Mandatory)][string[]]$Path,
+    [string[]]$Include = @('*.sys', '*.cat')
 )
 $ErrorActionPreference = 'Continue'
 
@@ -31,7 +36,7 @@ function Note([string]$msg) {
     Write-Output "::notice title=${Label}::$m"
 }
 
-$files = foreach ($p in $Path) { Get-ChildItem -Path $p -Recurse -Include *.sys, *.cat -File -ErrorAction SilentlyContinue }
+$files = foreach ($p in $Path) { Get-ChildItem -Path $p -Recurse -Include $Include -File -ErrorAction SilentlyContinue }
 if (-not $files) { Write-Output "::error::${Label}: no .sys/.cat files under $($Path -join ', ')"; exit 1 }
 
 foreach ($f in $files) {
