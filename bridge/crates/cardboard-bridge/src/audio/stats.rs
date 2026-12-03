@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DirectionCounters {
     /// Datagrams sent (downlink) or accepted (uplink).
     pub packets: AtomicU64,
@@ -25,6 +25,18 @@ pub struct DirectionCounters {
 }
 
 impl DirectionCounters {
+    pub const fn new() -> Self {
+        Self {
+            packets: AtomicU64::new(0),
+            payload_bytes: AtomicU64::new(0),
+            wire_bytes: AtomicU64::new(0),
+            frames_dropped: AtomicU64::new(0),
+            losses: AtomicU64::new(0),
+            failures: AtomicU64::new(0),
+            restarts: AtomicU64::new(0),
+        }
+    }
+
     pub fn snapshot(&self) -> DirectionSnapshot {
         DirectionSnapshot {
             packets: self.packets.load(Ordering::Relaxed),
@@ -38,7 +50,7 @@ impl DirectionCounters {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct DirectionSnapshot {
     pub packets: u64,
     pub payload_bytes: u64,
@@ -65,8 +77,8 @@ impl DirectionSnapshot {
     }
 }
 
-pub static DOWNLINK: DirectionCounters = DirectionCounters::default();
-pub static UPLINK: DirectionCounters = DirectionCounters::default();
+pub static DOWNLINK: DirectionCounters = DirectionCounters::new();
+pub static UPLINK: DirectionCounters = DirectionCounters::new();
 
 #[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct AudioCounters {

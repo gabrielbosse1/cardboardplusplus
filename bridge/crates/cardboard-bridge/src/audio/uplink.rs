@@ -333,7 +333,7 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
                                         decoder = Decoder::new(Channels::Mono).ok();
                                         if decoder.is_none() { s.failures.fetch_add(1, Ordering::Relaxed); }
                                     }
-                                    decode_and_write(state, &mut decoder, &mut sink, Some(&payload));
+                                    decode_and_write(&state, &mut decoder, &mut sink, Some(&payload));
                                 }
                             } else {
                                 // Opt-in guard: count the packet, decode nothing.
@@ -350,8 +350,8 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
         // ---- gap concealment ----
         if state.lock().map(|st| st.phone_mic_enabled).unwrap_or(false) {
             match session.poll(now_ms()) {
-                Poll::Decode(p) => decode_and_write(state, &mut decoder, &mut sink, Some(&p)),
-                Poll::Conceal => decode_and_write(state, &mut decoder, &mut sink, None),
+                Poll::Decode(p) => decode_and_write(&state, &mut decoder, &mut sink, Some(&p)),
+                Poll::Conceal => decode_and_write(&state, &mut decoder, &mut sink, None),
                 Poll::Nothing => {}
             }
         }
