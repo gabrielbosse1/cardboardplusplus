@@ -57,8 +57,9 @@ use crate::audio::virtual_mic::{self, Availability, MissingDependency, PcmFormat
 
 /// Short backend identifier for logs and the REST status.
 pub const BACKEND: &str = "vb-cable";
-/// Jitter buffer: playback starts once 40 ms are queued...
-const PRIME_SAMPLES: usize = SOURCE_RATE as usize / 25;
+/// Jitter buffer: playback starts once 60 ms are queued (three phone
+/// frames, so one late datagram does not starve the device)...
+const PRIME_SAMPLES: usize = SOURCE_RATE as usize * 3 / 50;
 /// ...and never holds more than 200 ms.
 const CAPACITY_SAMPLES: usize = SOURCE_RATE as usize / 5;
 /// Shared-mode buffer requested from the engine (100 ns units): 100 ms.

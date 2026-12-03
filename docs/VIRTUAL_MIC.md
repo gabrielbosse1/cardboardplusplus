@@ -98,7 +98,7 @@ Cardboard++'s position:
 
 ```text
 phone AudioRecord -> Opus -> UDP 42077 (CBUP) -> Bridge receiver + decoder (48 kHz mono)
-  -> VbCable: bounded jitter buffer (prime 40 ms, cap 200 ms)
+  -> VbCable: bounded jitter buffer (prime 60 ms, cap 200 ms)
   -> render_pcm: resample 48 kHz -> mix rate, mono -> mix channels, pack to mix sample type
   -> IAudioClient (AUDCLNT_SHAREMODE_SHARED, the endpoint's GetMixFormat) on "CABLE Input"
   -> VB-CABLE -> "CABLE Output" -> any recording application

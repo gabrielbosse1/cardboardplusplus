@@ -19,7 +19,8 @@
   1 = enable the endpoint, 0 = disable it.
 
 .PARAMETER Rate / Channels
-  New shared-mode format (24-bit PCM device format, 32-bit float mix format).
+  New shared-mode format (24-bit PCM device format, as VB-CABLE stores it,
+  and a 32-bit float mix format).
 #>
 param(
     [Parameter(Mandatory)][string]$Id,
@@ -96,7 +97,7 @@ public static class CbppAudioPolicy {
     }
 
     public static void SetFormat(string id, int rate, int channels) {
-        IntPtr device = Extensible(rate, channels, 32, 24, false);
+        IntPtr device = Extensible(rate, channels, 24, 24, false);
         IntPtr mix = Extensible(rate, channels, 32, 32, true);
         try {
             int hr = Policy().SetDeviceFormat(id, device, mix);
