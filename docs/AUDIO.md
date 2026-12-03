@@ -38,7 +38,7 @@ frames per gap, stream considered ended after 1.5 s of silence.
 |-----|-----------|---------|
 | `0x13` | phone → PC | video decoder stats (frames, stalls, fps) |
 | `0x14` | phone → PC | microphone state (off / requesting / denied / blocked / ready / streaming / error) + flags |
-| `0x15` | phone → PC | playback stats (received, lost, concealed, late resets, underruns) |
+| `0x15` | phone → PC | playback totals (lost, concealed, late resets) |
 | `0x21`/`0x22` | PC ↔ phone | echo request / response for RTT (nonce echoed verbatim) |
 | `"CBMC"` | PC → phone | microphone enable/disable, re-sent on every hello so a reconnecting phone converges |
 
