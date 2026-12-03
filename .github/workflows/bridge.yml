@@ -102,8 +102,16 @@ jobs:
           head -5 meta.err | while IFS= read -r line; do echo "::error::${line:0:220}"; done
           cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 > /dev/null
           git diff -- bridge/Cargo.lock | gzip -9c | base64 -w0 > lock.b64
-          split -b 60000 -d lock.b64 lockpart.
-          for f in lockpart.*; do echo "::warning title=Cargo.lock delta ${f#lockpart.}::$(cat "$f")"; done
+          # Annotation messages are capped at 4 KiB and 10 per level per
+          # step, so the delta is spread over warning/notice/error chunks.
+          echo "lock delta: $(wc -c < lock.b64) base64 bytes"
+          split -b 3900 -d -a 2 lock.b64 lockpart.
+          i=0
+          for f in lockpart.*; do
+            level=$([ $i -lt 10 ] && echo warning || ([ $i -lt 20 ] && echo notice || echo error))
+            echo "::$level title=Cargo.lock delta ${f#lockpart.}::$(cat "$f")"
+            i=$((i+1))
+          done
           exit 1
         fi
 
