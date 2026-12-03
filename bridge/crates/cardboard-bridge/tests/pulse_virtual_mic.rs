@@ -43,3 +43,44 @@ fn creates_records_and_removes_a_real_source_without_changing_default() {
         assert_eq!(pactl(&["get-default-source"]), default_before);
     }
 }
+
+#[test]
+fn opus_udp_roundtrip_reaches_a_recording_application() {
+    if std::env::var_os("CBPP_TEST_PULSE").is_none() { return; }
+    use cardboard_bridge::audio::opus::{Channels, Decoder, Encoder, SAMPLES_PER_FRAME};
+    use std::net::UdpSocket;
+    let mut mic = LinuxVirtualMic::create().expect("create virtual source");
+    let name = mic.source_name().to_string();
+    let reader = Command::new("timeout")
+        .args(["4s", "parec", "--raw", "--format=s16le", "--rate=48000", "--channels=1", "--device", &name])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("start recording application");
+    std::thread::sleep(Duration::from_millis(300));
+    let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+    receiver.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sender.connect(receiver.local_addr().unwrap()).unwrap();
+    let mut encoder = Encoder::new(Channels::Mono, 24_000).unwrap();
+    let mut decoder = Decoder::new(Channels::Mono).unwrap();
+    let mut encoded = [0u8; 1275];
+    let mut accepted = 0;
+    for frame_no in 0..100 {
+        let samples: Vec<f32> = (0..SAMPLES_PER_FRAME).map(|i| {
+            (((frame_no * SAMPLES_PER_FRAME + i) as f32) * 0.0576).sin() * 0.3
+        }).collect();
+        sender.send(&encoder.encode(&samples).unwrap()).unwrap();
+        let n = receiver.recv(&mut encoded).unwrap();
+        let decoded = decoder.decode(Some(&encoded[..n])).unwrap();
+        let pcm: Vec<u8> = decoded.iter().flat_map(|v| {
+            (((*v).clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16).to_le_bytes()
+        }).collect();
+        if mic.write_frame(&pcm).unwrap() { accepted += 1; }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(accepted > 0);
+    let out = reader.wait_with_output().unwrap();
+    let strong_samples = out.stdout.chunks_exact(2)
+        .filter(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 1000).count();
+    assert!(strong_samples > 100, "recording did not receive decoded Opus audio");
+    drop(mic);
+    assert!(!pactl(&["list", "short", "sources"]).contains(&name));
+}
