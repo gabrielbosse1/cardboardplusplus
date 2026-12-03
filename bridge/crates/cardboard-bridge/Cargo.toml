@@ -20,6 +20,9 @@ serde_json = "1"
 zune-jpeg = "0.5"
 zune-core = "0.5"
 anyhow = "1"
+# Inflate for the read-only VB-CABLE package check (already in the lock
+# through the image stack; no new crate).
+miniz_oxide = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 # Opening an input stream on the WASAPI render endpoint enables loopback
@@ -32,8 +35,13 @@ windows = { version = "0.54.0", features = [
     "Win32_Foundation",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Media_Audio",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
 ] }
 

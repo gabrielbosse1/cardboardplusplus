@@ -776,6 +776,7 @@ dependencies = [
  "cpal",
  "embed-resource",
  "libc",
+ "miniz_oxide",
  "serde",
  "serde_json",
  "slint",

@@ -18,10 +18,14 @@ pub mod downlink;
 #[cfg(target_os = "linux")]
 pub mod linux_virtual_mic;
 pub mod opus;
+pub mod pkg;
 pub mod render_pcm;
+pub mod setup_platform;
 pub mod stats;
 pub mod uplink;
 pub mod vbcable;
+pub mod vbcable_download;
+pub mod vbcable_setup;
 pub mod virtual_mic;
 #[cfg(target_os = "windows")]
 pub mod windows_vbcable;
