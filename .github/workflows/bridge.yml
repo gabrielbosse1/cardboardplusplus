@@ -215,9 +215,9 @@ jobs:
     #   core:    cable missing, discovery, end to end, continuous injection /
     #            underrun / overflow, Windows Audio restart, bridge restart,
     #            uninstall -> missing, reinstall -> rediscovered and working
-    #   devices: "CABLE Output" / "CABLE Input" disabled, VB-CABLE
-    #            uninstalled while streaming and reinstalled, CABLE Input at
-    #            44.1 kHz mono and 96 kHz stereo
+    #   devices: "CABLE Output" / "CABLE Input" disabled, CABLE Input at
+    #            44.1 kHz mono and 96 kHz stereo, uninstall while the bridge
+    #            streams, install while the bridge runs
     # Each scenario step (scripts/ci-vbcable.ps1 -Action Test) must run
     # exactly one test and pass.
     strategy:
@@ -339,11 +339,6 @@ jobs:
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name endpoint_disable_is_detected_and_recovered
 
-    - name: "Scenario: VB-CABLE uninstalled while streaming, then reinstalled"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
-      shell: pwsh
-      run: ./scripts/ci-vbcable.ps1 -Action Test -Name cable_device_removal_is_detected_and_recovered
-
     - name: "Scenario: CABLE Input at 44.1 kHz mono (resampling, mono mix)"
       if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
       shell: pwsh
@@ -359,6 +354,20 @@ jobs:
         ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 96000 -Channels 2
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder -Mix 96000x2
+        ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 48000 -Channels 2
+
+    - name: "Scenario: VB-CABLE uninstalled while the bridge streams into it"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name uninstall_while_in_use_leaves_the_bridge_working
+
+    - name: "Scenario: VB-CABLE installed while the bridge runs (no restart)"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: |
+        ./scripts/ci-vbcable.ps1 -Action Uninstall
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ./scripts/ci-vbcable.ps1 -Action Test -Name install_is_picked_up_without_restarting_the_bridge -Expect absent
 
   installer:
     # Web Setup.exe compiles offline (payload downloads at install time),

@@ -83,12 +83,12 @@ fn set_endpoint_enabled(id: &str, enabled: bool) {
 }
 
 /// Runs VB-Audio's setup from the pinned package (`-i -h` install, `-u -h`
-/// uninstall) and restarts the audio service as an installer would.
-fn vbcable_setup(arg: &str) {
+/// uninstall); returns its exit code.
+fn vbcable_setup(arg: &str) -> i32 {
     let setup = std::env::var("CBPP_VBCABLE_SETUP").expect("CBPP_VBCABLE_SETUP (set by scripts/ci-vbcable.ps1)");
     let status = Command::new(&setup).args([arg, "-h"]).status().expect("run VB-CABLE setup");
-    let services = powershell("Restart-Service -Name Audiosrv -Force; (Get-Service AudioEndpointBuilder, Audiosrv | ForEach-Object { \"$($_.Name)=$($_.Status)\" }) -join ','");
-    println!("setup {arg} -h: {status}; {}", services.trim());
+    println!("setup {arg} -h: {status}");
+    status.code().unwrap_or(-1)
 }
 
 /// The cable's endpoints as WASAPI lists them right now (diagnostics).
@@ -567,67 +567,65 @@ fn endpoint_disable_is_detected_and_recovered() {
     uplink.stop();
 }
 
-/// VB-CABLE uninstalled while the bridge is using it, then installed again.
-///
-/// While any client holds a stream on the cable (the bridge does whenever
-/// the phone mic is enabled), Windows defers the device removal; the test
-/// records what VB-Audio's setup does then and requires the bridge to keep
-/// working. Once the bridge releases the cable (mic disabled) the uninstall
-/// completes, the bridge falls back to the "install VB-CABLE" state when
-/// the mic is enabled again, and picks the reinstalled cable (new endpoint
-/// IDs) up by itself.
+/// VB-CABLE uninstalled while the bridge streams into it. Windows does not
+/// remove an audio device that a client is using; the test records what
+/// VB-Audio's setup reports and requires the bridge to keep delivering
+/// intact audio (no crash, no hang, no corruption) either way.
 #[test]
 #[ignore = "needs VB-CABLE, its setup, ffmpeg and admin rights (windows-vbcable CI job)"]
-fn cable_device_removal_is_detected_and_recovered() {
+fn uninstall_while_in_use_leaves_the_bridge_working() {
     require_expectation("present");
     let state = mic_state();
     let mut uplink = MicUplink::start(state.clone());
     let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
     open_uplink_sink(&state, "initial");
-    let before = windows_vbcable::discover().unwrap();
-
-    vbcable_setup("-u");
-    let removed_while_streaming = wait_for(Duration::from_secs(15), || sink_name(&state).is_empty());
+    let code = vbcable_setup("-u");
+    let lost = wait_for(Duration::from_secs(10), || sink_name(&state).is_empty());
     println!(
-        "endpoints after uninstall while streaming: {} (bridge stream {})",
+        "endpoints after setup -u while streaming (exit {code}): {}; bridge stream {}",
         cable_report(),
-        if removed_while_streaming { "lost" } else { "kept: removal deferred while the cable is in use" }
+        if lost { "lost" } else { "kept" }
     );
-    if !removed_while_streaming {
-        stream_through_bridge(&sender, 19, 1919, 100).assert_intact("streaming during the deferred uninstall", 0.9);
+    if lost {
+        // The device really went away: the bridge must say so, not hang.
+        assert!(
+            wait_for(Duration::from_secs(8), || state.lock().unwrap().virtual_mic_setup_url == vbcable::DOWNLOAD_URL
+                || !sink_name(&state).is_empty()),
+            "after losing the cable the bridge neither reopened it nor offered the download"
+        );
     }
-
-    // Release the cable; the uninstall must now go through.
-    state.lock().unwrap().phone_mic_enabled = false;
-    assert!(wait_for(Duration::from_secs(5), || sink_name(&state).is_empty()));
     if windows_vbcable::discover().is_ok() {
-        vbcable_setup("-u");
+        open_uplink_sink(&state, "after the deferred uninstall");
+        stream_through_bridge(&sender, 19, 1919, 100).assert_intact("streaming after setup -u while in use", 0.9);
     }
-    assert!(
-        wait_for(Duration::from_secs(120), || !matches!(windows_vbcable::detect(), Availability::Ready(_))),
-        "VB-CABLE still present after uninstalling with the cable released: {}",
-        cable_report()
-    );
-    let detected = windows_vbcable::detect();
-    println!("detect after uninstall: {detected:?}");
-    assert!(matches!(detected, Availability::NotInstalled(_)), "{detected:?}");
-    state.lock().unwrap().phone_mic_enabled = true;
+    uplink.stop();
+}
+
+/// VB-CABLE installed while the bridge is running with the phone mic
+/// enabled: the "install VB-CABLE" state clears and the cable is used
+/// without restarting the bridge.
+#[test]
+#[ignore = "needs a host without VB-CABLE plus its setup and ffmpeg (windows-vbcable CI job)"]
+fn install_is_picked_up_without_restarting_the_bridge() {
+    require_expectation("absent");
+    let state = mic_state();
+    let mut uplink = MicUplink::start(state.clone());
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
     assert!(
         wait_for(Duration::from_secs(8), || state.lock().unwrap().virtual_mic_setup_url == vbcable::DOWNLOAD_URL),
-        "the bridge does not offer the VB-CABLE download after the uninstall"
+        "no install hint before the install"
     );
-
-    vbcable_setup("-i");
+    assert_eq!(vbcable_setup("-i"), 0, "VB-CABLE setup -i -h failed");
+    let services = powershell("Restart-Service -Name Audiosrv -Force; (Get-Service Audiosrv).Status");
+    println!("setup done; Audiosrv {}", services.trim());
     assert!(
         wait_for(Duration::from_secs(120), || windows_vbcable::discover().is_ok()),
-        "VB-CABLE endpoints did not come back after the reinstall: {}",
+        "VB-CABLE endpoints did not appear after the install: {}",
         cable_report()
     );
-    open_uplink_sink(&state, "reinstalled");
+    open_uplink_sink(&state, "after the install");
     assert!(state.lock().unwrap().virtual_mic_setup_url.is_empty(), "install hint still shown");
-    let after = windows_vbcable::discover().unwrap();
-    println!("endpoint IDs before/after reinstall: {} -> {}", before.render.id, after.render.id);
-    stream_through_bridge(&sender, 20, 2020, 150).assert_intact("after reinstalling the cable", 0.9);
+    stream_through_bridge(&sender, 21, 2121, 150).assert_intact("cable installed while the bridge ran", 0.9);
     uplink.stop();
 }
 

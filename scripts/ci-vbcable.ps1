@@ -133,16 +133,14 @@ switch ($Action) {
     'SetFormat' {
         # Sets the "CABLE Input" shared-mode format as the Sound control
         # panel's Default Format list does (scripts/ci-audio-policy.ps1).
-        $root = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render'
-        $descKey = '{a45c254e-df1c-4efd-8020-67d146a850e0},2'
-        $keys = @(foreach ($k in Get-ChildItem $root) {
-            if ((Get-ItemProperty -Path $k.PSPath -ErrorAction SilentlyContinue).DeviceState -ne 1) { continue }
-            $p = Get-ItemProperty -Path "$($k.PSPath)\Properties" -ErrorAction SilentlyContinue
-            if (-not $p -or $p.$descKey -ne 'CABLE Input') { continue }
-            if ($p.PSObject.Properties | Where-Object { $_.Value -is [string] -and $_.Value -eq 'VB-Audio Virtual Cable' }) { $k }
+        # The MMDevice ID is the endpoint's PnP instance ID without the
+        # SWD\MMDEVAPI\ prefix; "CABLE Input" is the cable's render endpoint
+        # that is not the 16-channel line pin.
+        $render = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly | Where-Object {
+            $_.FriendlyName -like '*(VB-Audio Virtual Cable)' -and $_.InstanceId -like 'SWD\MMDEVAPI\{0.0.0.*' -and $_.FriendlyName -notlike '*16*'
         })
-        if ($keys.Count -ne 1) { throw "expected one active CABLE Input endpoint, found $($keys.Count)" }
-        $id = "{0.0.0.00000000}.$($keys[0].PSChildName)"
+        if ($render.Count -ne 1) { throw "expected one CABLE Input endpoint, found: $(($render | ForEach-Object { "$($_.FriendlyName) $($_.InstanceId)" }) -join '; ')" }
+        $id = ($render[0].InstanceId -replace '^SWD\\MMDEVAPI\\', '').ToLower()
         $out = & "$PSScriptRoot\ci-audio-policy.ps1" -Id $id -Rate $Rate -Channels $Channels
         Note 'VB-CABLE format' "CABLE Input: $out"
     }

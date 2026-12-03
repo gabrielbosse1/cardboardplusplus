@@ -87,6 +87,15 @@ public static class CbppAudioPolicy {
             Marshal.ReadInt32(f, 4), Marshal.ReadInt16(f, 2), Marshal.ReadInt16(f, 14), (ushort)Marshal.ReadInt16(f, 0));
     }
 
+    public static string DeviceFormat(string id) {
+        IntPtr f;
+        int hr = Policy().GetDeviceFormat(id, 0, out f);
+        if (hr != 0) return string.Format("GetDeviceFormat 0x{0:x8}", hr);
+        string s = Describe(f);
+        Marshal.FreeCoTaskMem(f);
+        return s;
+    }
+
     public static string MixFormat(string id) {
         IntPtr f;
         int hr = Policy().GetMixFormat(id, out f);
@@ -101,7 +110,10 @@ public static class CbppAudioPolicy {
         IntPtr mix = Extensible(rate, channels, 32, 32, true);
         try {
             int hr = Policy().SetDeviceFormat(id, device, mix);
-            if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+            // Some engine versions want the device format for both.
+            if (hr != 0) hr = Policy().SetDeviceFormat(id, device, device);
+            if (hr != 0) throw new Exception(string.Format("SetDeviceFormat({0}, {1} Hz x{2}) failed 0x{3:x8}; device format now {4}, mix format {5}",
+                id, rate, channels, hr, DeviceFormat(id), MixFormat(id)));
         } finally {
             Marshal.FreeCoTaskMem(device);
             Marshal.FreeCoTaskMem(mix);
