@@ -54,16 +54,17 @@ echo "::notice title=PipeWire integration::default source before tests: $default
 
 set +e
 CBPP_TEST_PULSE=1 CBPP_EXPECT_SERVER=PipeWire cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge \
-  --test pulse_virtual_mic --test pulse_downlink --test pulse_mic_uplink -- --test-threads=1 --nocapture 2>&1 | tee pipewire-test.log
+  --test pulse_virtual_mic --test pulse_downlink --test pulse_mic_uplink -- --test-threads=1 2>&1 | tee pipewire-test.log
 status=${PIPESTATUS[0]}
 set -e
 
-grep -a -E '^(test |     Running |test result:|audio server:)' pipewire-test.log | sed 's/\x1b\[[0-9;]*m//g' | head -24 \
-  | while IFS= read -r line; do echo "::notice title=PipeWire integration::${line:0:220}"; done
+# Annotations are capped at 10 per step: pack the per-test lines into a few.
+sed 's/\x1b\[[0-9;]*m//g' pipewire-test.log | grep -a -E '^test [a-z_]+ \.\.\. |^test result:' \
+  | sed -E 's/^test ([a-z_]+) \.\.\. (ok|FAILED)$/\1: \2/' \
+  | paste -sd ';' | fold -w 900 | while IFS= read -r chunk; do echo "::notice title=PipeWire tests::$chunk"; done
 after="$(pactl get-default-source)"
-echo "::notice title=PipeWire integration::default source after tests: $after"
 leaked="$(pactl list short sources | grep -c cbpp_mic_ || true)"
-echo "::notice title=PipeWire integration::cbpp_mic sources left after tests: $leaked"
+echo "::notice title=PipeWire integration::default source after tests: $after; cbpp_mic sources left: $leaked"
 if [ "$after" != cbpp_existing_microphone ]; then echo "::error::default source changed to $after"; status=1; fi
 if [ "$leaked" -ne 0 ]; then echo "::error::virtual microphone sources leaked"; status=1; fi
 if [ "$status" -ne 0 ]; then

@@ -149,7 +149,10 @@ jobs:
         status=${PIPESTATUS[0]}
         # Evidence the real-device tests ran (they return early without
         # CBPP_TEST_PULSE): one notice per test binary result line.
-        grep -a -E '^(test |     Running |test result:)' pulse-test.log | sed 's/\x1b\[[0-9;]*m//g' | head -12 | while IFS= read -r line; do echo "::notice title=PulseAudio integration::${line:0:220}"; done
+        # Annotations are capped at 10 per step: pack per-test lines into a few.
+        sed 's/\x1b\[[0-9;]*m//g' pulse-test.log | grep -a -E '^test [a-z_]+ \.\.\. |^test result:' \
+          | sed -E 's/^test ([a-z_]+) \.\.\. (ok|FAILED)$/\1: \2/' | paste -sd ';' | fold -w 900 \
+          | while IFS= read -r chunk; do echo "::notice title=PulseAudio integration::$chunk"; done
         if [ "$status" -ne 0 ]; then
           grep -a -m 12 -E 'panicked at|assertion|error\[E|error:|FAILED' pulse-test.log | while IFS= read -r line; do echo "::error::${line:0:220}"; done
         fi

@@ -287,7 +287,8 @@ https://github.com/RustAudio/cpal
 
 
 CbppPhoneMic virtual microphone driver (third_party/acxmic),
-derived from acxmic (https://github.com/NezucloudResearch/acxmic)
+derived from acxmic (https://github.com/nezucloud/acxmic, commit 22db6c4;
+formerly NezucloudResearch/acxmic). Local changes: third_party/acxmic/UPSTREAM.md
 
 Copyright (c) 2026 Nezucloud
 Licensed under the MIT License (see third_party/acxmic/LICENSE)

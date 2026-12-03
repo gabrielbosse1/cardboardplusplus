@@ -71,7 +71,8 @@ are reported to the Bridge, which shows a popup with what to do.
 * **Linux** – `LinuxVirtualMic` loads `module-pipe-source` named
   `cbpp_mic_<pid>_<n>` (48 kHz mono s16le) backed by a FIFO in a private
   `0700` directory. It appears as a normal input device
-  ("Cardboard_Phone_Microphone") that any application can select. The user's default input
+  ("Cardboard++ Phone Microphone") that any application can select. It works
+  the same on PulseAudio and on PipeWire (pipewire-pulse), and CI tests both. The user's default input
   device is never changed. The source exists as long as the microphone is
   enabled and carries silence between streams, so applications can select
   it before the phone starts talking. Sources left behind by a crashed
@@ -82,6 +83,14 @@ are reported to the Bridge, which shows a popup with what to do.
   record from the "Cardboard++ Phone Microphone" endpoint. When the driver
   is not installed the Bridge raises a "virtual microphone unavailable"
   alert and keeps everything else running.
+
+Both backends implement `audio::virtual_mic::VirtualMicBackend`: 20 ms
+48 kHz s16le frames, validated before writing, nonblocking (a full device
+drops the frame), flushed on stream restart and disable, and probed every
+2 s so a removed driver or restarted audio server is reopened. The choice of
+these backends over Virtual-Audio-Driver and the other candidates, the
+pinned upstream, the exact interface and the security model are documented
+in [VIRTUAL_MIC.md](VIRTUAL_MIC.md).
 
 ### Building and installing the Windows driver
 
@@ -174,7 +183,9 @@ from the headset.
 |------|-----|
 | Opus, wire formats, settings migration, allocator, monitor math | `cargo test` (Windows + Linux CI) |
 | Default sink monitor → Opus → UDP | `tests/pulse_downlink.rs` on a private PulseAudio daemon (CI) |
-| Phone datagrams → virtual mic → recorded by `parec` | `tests/pulse_mic_uplink.rs`, `tests/pulse_virtual_mic.rs` (CI) |
+| Phone datagrams → virtual mic → recorded by `parec` | `tests/pulse_mic_uplink.rs`, `tests/pulse_virtual_mic.rs` on PulseAudio (`test-linux`) and on PipeWire + WirePlumber + pipewire-pulse (`test-linux-pipewire`) |
+| Mic lifecycle: phone stops → silence, new stream, disable/enable, Bridge restart, crashed-Bridge reaping, external removal | same files, both servers |
+| Windows driver builds; candidate drivers' signatures and integration surface | `virtual-mic-driver`, `virtual-mic-candidates` (CI) |
 | Bridge capture → UDP → emulator `AudioTrack` | `audio-emulator` job in `gradle.yml` (Android API 29 x86_64 emulator) |
 | Android wire encoders/parsers | JVM unit tests (`AudioWireContractTest`, `ControlDatagramTest`) |
 

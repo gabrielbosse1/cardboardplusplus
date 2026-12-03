@@ -586,6 +586,16 @@ wire constant, update ALL of:
 
 ## Common Pitfalls
 
+0. **Virtual microphone: one backend per platform, behind
+   `audio::virtual_mic::VirtualMicBackend`** — CbppPhoneMic
+   (`third_party/acxmic`, pinned upstream `22db6c4`, see `UPSTREAM.md`) on
+   Windows, `module-pipe-source` on Linux. Don't add a second backend or swap
+   drivers without updating the evidence in docs/VIRTUAL_MIC.md. Keep
+   networking, Opus and permission logic out of the kernel driver. Never
+   change the user's default input device. Never enable Windows test signing
+   from scripts. Linux changes must pass both `test-linux` (PulseAudio) and
+   `test-linux-pipewire`.
+
 1. **Don't add new shared-memory channels** — SHM (`bridge-shm` /
    `BridgeProtocol.h`) carries only driver→Bridge status/telemetry
    (settings travel over TCP 42075).

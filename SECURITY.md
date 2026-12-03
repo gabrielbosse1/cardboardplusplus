@@ -35,3 +35,13 @@ address, but that is not authentication: on an untrusted network, anyone who
 can spoof that address can inject audio into the virtual microphone, and
 anyone on the path can listen to both directions. The microphone is off by
 default and the phone asks for the permission only when it is enabled.
+
+On the PC, decoded microphone audio goes into a local virtual microphone
+([docs/VIRTUAL_MIC.md](docs/VIRTUAL_MIC.md#security)). On Windows that is the
+CbppPhoneMic control device `\\.\CbppPhoneMic`. It is exclusive (one writer),
+and only SYSTEM, Administrators and interactive users can open it. While the
+microphone is enabled the bridge holds it, so no other process can write. When
+the bridge is not holding it, any program in the user's own desktop session
+can open it. On Linux it is a FIFO inside a `0700` directory owned by the
+bridge user. The driver rejects malformed writes and empties its buffer
+whenever the writer closes or crashes.

@@ -50,7 +50,8 @@ Links:
 - (c) phone ↔ bridge: telemetry UDP 42071, camera JPEG UDP 42072, PC audio
   UDP 42076 (bridge → phone), phone microphone UDP 42077 (phone → bridge).
 - (d) bridge → sidecar JPEG frames, sidecar → bridge landmarks.
-- No link carries audio. The bridge never relays video to the phone.
+- Audio runs only on the bridge ↔ phone links in (c). The SteamVR driver
+  carries no audio, and the bridge never relays video to the phone.
 
 | Component | Location | Responsibility |
 |---|---|---|
@@ -104,7 +105,13 @@ an IDR; Linux blocks on the condition variable.
 | TCP 42073 | bridge → python | MediaPipe landmarks |
 | REST 8567 (127.0.0.1) | external → bridge | health/status/logs/preview/settings (+ v2 `/settings/*`)/debug |
 
-There is no audio channel: no component captures, sends or plays audio.
+Audio lives entirely in the bridge and the Android app (docs/AUDIO.md). The
+bridge captures the default output and sends Opus to the phone's
+`AudioTrack`. Phone microphone Opus is decoded in the bridge and written as
+PCM into one virtual-microphone backend per platform, behind
+`audio::virtual_mic::VirtualMicBackend`: CbppPhoneMic (`third_party/acxmic`,
+KMDF + ACX) on Windows and `module-pipe-source` on Linux. Why those were
+chosen over the alternatives is in docs/VIRTUAL_MIC.md.
 
 ## 4. Settings flow
 
