@@ -78,7 +78,7 @@ jobs:
 
     - name: Install Slint system deps
       # Slint's fontconfig backend needs pkg-config + fontconfig headers.
-      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev pulseaudio pulseaudio-utils
 
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
@@ -94,6 +94,18 @@ jobs:
         cargo check --manifest-path bridge/Cargo.toml --all-targets --message-format=short 2> check.log || true
         sed 's/\x1b\[[0-9;]*m//g' check.log | grep -E "^[^ ].*error" | head -30 | while IFS= read -r line; do echo "::error::$line"; done
         if grep -qE "error(\[|:)" check.log; then exit 1; fi
+
+    - name: Real PulseAudio virtual microphone integration
+      run: |
+        set -euo pipefail
+        export XDG_RUNTIME_DIR="$(mktemp -d)"
+        chmod 700 "$XDG_RUNTIME_DIR"
+        trap 'pulseaudio --kill || true; rm -rf "$XDG_RUNTIME_DIR"' EXIT
+        pulseaudio --daemonize=yes -n --exit-idle-time=-1 \
+          --load=module-native-protocol-unix --load=module-null-sink
+        pactl load-module module-null-source source_name=cbpp_existing_microphone
+        pactl set-default-source cbpp_existing_microphone
+        CBPP_TEST_PULSE=1 cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test pulse_virtual_mic -- --test-threads=1
 
     - name: Run bridge tests
       run: |
