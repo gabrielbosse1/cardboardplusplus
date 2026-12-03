@@ -169,8 +169,9 @@ impl Signal {
     }
 }
 
-/// ffmpeg's DirectShow name for VB-CABLE's recording endpoint.
-fn ffmpeg_cable_output() -> String {
+/// ffmpeg's DirectShow name for VB-CABLE's recording endpoint, or the
+/// whole device listing when it has none.
+fn ffmpeg_find_cable_output() -> Result<String, String> {
     let out = Command::new("ffmpeg")
         .args(["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"])
         .output()
@@ -180,7 +181,11 @@ fn ffmpeg_cable_output() -> String {
         .lines()
         .filter(|l| l.contains("(audio)") && l.contains(vbcable::CAPTURE_PIN))
         .find_map(|l| l.split('"').nth(1).map(str::to_string))
-        .unwrap_or_else(|| panic!("ffmpeg lists no CABLE Output capture device:\n{listing}"))
+        .ok_or(listing)
+}
+
+fn ffmpeg_cable_output() -> String {
+    ffmpeg_find_cable_output().unwrap_or_else(|listing| panic!("ffmpeg lists no CABLE Output capture device:\n{listing}"))
 }
 
 /// Starts an independent recording of "CABLE Output" (mono, 48 kHz s16le
@@ -567,13 +572,17 @@ fn endpoint_disable_is_detected_and_recovered() {
     uplink.stop();
 }
 
-/// VB-CABLE uninstalled while the bridge streams into it. Windows does not
-/// remove an audio device that a client is using; the test records what
-/// VB-Audio's setup reports and requires the bridge to keep delivering
-/// intact audio (no crash, no hang, no corruption) either way.
+/// VB-Audio's uninstaller run while the bridge streams into the cable.
+/// Windows does not remove an audio device a client is using; the test
+/// records what the uninstaller does and requires the bridge to survive
+/// it: no crash or hang, and either the loss is reported or delivery
+/// continues -- verified by ffmpeg when DirectShow still lists the cable,
+/// otherwise by the uplink's write counters (no drops, no write failures).
 #[test]
 #[ignore = "needs VB-CABLE, its setup, ffmpeg and admin rights (windows-vbcable CI job)"]
 fn uninstall_while_in_use_leaves_the_bridge_working() {
+    use cardboard_bridge::audio::stats::UPLINK;
+    use std::sync::atomic::Ordering::Relaxed;
     require_expectation("present");
     let state = mic_state();
     let mut uplink = MicUplink::start(state.clone());
@@ -587,16 +596,37 @@ fn uninstall_while_in_use_leaves_the_bridge_working() {
         if lost { "lost" } else { "kept" }
     );
     if lost {
-        // The device really went away: the bridge must say so, not hang.
         assert!(
             wait_for(Duration::from_secs(8), || state.lock().unwrap().virtual_mic_setup_url == vbcable::DOWNLOAD_URL
                 || !sink_name(&state).is_empty()),
             "after losing the cable the bridge neither reopened it nor offered the download"
         );
     }
-    if windows_vbcable::discover().is_ok() {
-        open_uplink_sink(&state, "after the deferred uninstall");
-        stream_through_bridge(&sender, 19, 1919, 100).assert_intact("streaming after setup -u while in use", 0.9);
+    if windows_vbcable::discover().is_err() {
+        uplink.stop();
+        return;
+    }
+    open_uplink_sink(&state, "after setup -u");
+    match ffmpeg_find_cable_output() {
+        Ok(_) => stream_through_bridge(&sender, 19, 1919, 100).assert_intact("streaming after setup -u while in use", 0.9),
+        Err(listing) => {
+            println!(
+                "after setup -u: DirectShow lists no CABLE Output (recorder-side check impossible until reboot): {}",
+                listing.lines().filter(|l| l.contains("(audio)")).collect::<Vec<_>>().join(" | ")
+            );
+            let (dropped, failures) = (UPLINK.frames_dropped.load(Relaxed), UPLINK.failures.load(Relaxed));
+            let mut encoder = Encoder::new(Channels::Mono, 24_000).unwrap();
+            let mut signal = Signal::new(1919);
+            for seq in 0..100 {
+                let opus = encoder.encode(&signal.frame()).unwrap();
+                sender.send_to(&datagram(19, seq, &opus), ("127.0.0.1", MIC_PORT)).unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            let (dropped, failures) = (UPLINK.frames_dropped.load(Relaxed) - dropped, UPLINK.failures.load(Relaxed) - failures);
+            println!("uplink after 100 frames: dropped {dropped}, write failures {failures}, sink {:?}", sink_name(&state));
+            assert!(!sink_name(&state).is_empty() && dropped == 0 && failures == 0, "the bridge stopped delivering after setup -u");
+        }
     }
     uplink.stop();
 }

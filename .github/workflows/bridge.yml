@@ -356,11 +356,6 @@ jobs:
         ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder -Mix 96000x2
         ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 48000 -Channels 2
 
-    - name: "Scenario: VB-CABLE uninstalled while the bridge streams into it"
-      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
-      shell: pwsh
-      run: ./scripts/ci-vbcable.ps1 -Action Test -Name uninstall_while_in_use_leaves_the_bridge_working
-
     - name: "Scenario: VB-CABLE installed while the bridge runs (no restart)"
       if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
       shell: pwsh
@@ -368,6 +363,13 @@ jobs:
         ./scripts/ci-vbcable.ps1 -Action Uninstall
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         ./scripts/ci-vbcable.ps1 -Action Test -Name install_is_picked_up_without_restarting_the_bridge -Expect absent
+
+    # Last: VB-Audio's uninstaller refuses while the cable is in use and
+    # the cable may then need a reboot before it can be removed.
+    - name: "Scenario: VB-CABLE uninstalled while the bridge streams into it"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name uninstall_while_in_use_leaves_the_bridge_working
 
   installer:
     # Web Setup.exe compiles offline (payload downloads at install time),
