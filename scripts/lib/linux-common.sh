@@ -131,7 +131,7 @@ cbpp_find_steam_root() {
     )
     for dir in "${candidates[@]}"; do
         [ -n "$dir" ] || continue
-        if [ -x "$dir/steam.sh" ] || [ -f "$dir/steamapps" ]; then
+        if [ -x "$dir/steam.sh" ] || [ -d "$dir/steamapps" ]; then
             printf '%s\n' "$dir"
             return 0
         fi
@@ -201,18 +201,29 @@ cbpp_find_vrpathreg() {
     for candidate in \
         "${HOME}/.steam/steam/steamapps/common/SteamVR/bin/vrpathreg.sh" \
         "${HOME}/.local/share/Steam/steamapps/common/SteamVR/bin/vrpathreg.sh" \
-        "${HOME}/.var/app/com.valvesoftware.Steam/.steam/steamapps/common/SteamVR/bin/vrpathreg.sh"; do
+        "${HOME}/.var/app/com.valvesoftware.Steam/.steam/steam/steamapps/common/SteamVR/bin/vrpathreg.sh"; do
         if [ -x "$candidate" ]; then printf '%s\n' "$candidate"; return 0; fi
     done
     return 1
 }
 
-# Returns the path SteamVR actually loads our driver from, if registered.
-cbpp_registered_driver_dir() {
+# Runs vrpathreg against the registry SteamVR actually reads. Flatpak Steam
+# keeps its OpenVR registry inside the sandbox, so the wrapper runs there.
+cbpp_run_vrpathreg() {
     local reg
     reg="$(cbpp_find_vrpathreg || true)"
-    [ -n "$reg" ] || return 0
-    "$reg" 2>/dev/null \
+    [ -n "$reg" ] || return 1
+    if cbpp_is_flatpak_steamvr; then
+        cbpp_has_cmd flatpak || return 1
+        flatpak run --command="$reg" com.valvesoftware.Steam "$@"
+    else
+        "$reg" "$@"
+    fi
+}
+
+# Returns the path SteamVR actually loads our driver from, if registered.
+cbpp_registered_driver_dir() {
+    cbpp_run_vrpathreg 2>/dev/null \
         | awk -F' : ' '/^[[:space:]]*cardboardplusplus[[:space:]]*:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2}' \
         | head -1 || true
 }
@@ -372,21 +383,64 @@ cbpp_start_steamvr() {
 }
 
 # Registers (or re-registers) the driver so SteamVR scans its directory.
-# Flatpak SteamVR runs in a sandbox where the host vrpathreg registry and
-# absolute paths do not apply; its drivers dir is auto-scanned, so
-# registration is skipped (and would be a no-op or a wrong-path entry).
+# SteamVR loads only drivers in its own OpenVR registry, including Flatpak
+# Steam; a name may appear once, so stale entries are removed first.
 cbpp_register_driver() {
-    local dir="$1" reg
-    if cbpp_is_flatpak_steamvr; then
-        cbpp_log "Flatpak SteamVR: driver auto-scanned from $dir (vrpathreg skipped)"
+    local dir="$1" found
+    cbpp_find_vrpathreg >/dev/null 2>&1 || {
+        cbpp_warn "vrpathreg.sh not found: driver files installed but SteamVR has not been told to load them"
         return 0
+    }
+    cbpp_run_vrpathreg removedriverswithname "$CBPP_DRIVER" >/dev/null 2>&1 || true
+    cbpp_run_vrpathreg adddriver "$dir" >/dev/null 2>&1 \
+        || cbpp_fail "could not register external driver: $dir"
+    found="$(cbpp_run_vrpathreg finddriver "$CBPP_DRIVER" 2>/dev/null | head -1)"
+    [ "$found" = "$dir" ] || cbpp_fail "vrpathreg did not report the registered driver at $dir (found: ${found:-none})"
+    cbpp_log "registered external driver: $dir"
+}
+
+# Removes the driver from the registry SteamVR actually reads.
+cbpp_unregister_driver() {
+    local dir="${1:-}"
+    cbpp_find_vrpathreg >/dev/null 2>&1 || return 0
+    [ -n "$dir" ] && cbpp_run_vrpathreg removedriver "$dir" >/dev/null 2>&1 || true
+    cbpp_run_vrpathreg removedriverswithname "$CBPP_DRIVER" >/dev/null 2>&1 || true
+}
+
+# Colon-separated LD_LIBRARY_PATH for staging the driver's runtime libs.
+# Flatpak runtime codecs-extra carries the full FFmpeg build (libx264 and
+# VAAPI encoders) with the same ABI as the driver; Steam's bundled steamrt64
+# copy is stripped down. Runtime dirs come first so ldd resolves those libs.
+cbpp_driver_lib_path() {
+    local so="${1:-}" dirs=() d fp runtime
+    [ -n "$so" ] && dirs+=("$(dirname "$so")")
+    dirs+=("$(cbpp_data_dir)/driver")
+    [ -n "${CBPP_FFMPEG_LIB_DIR:-}" ] && dirs+=("$CBPP_FFMPEG_LIB_DIR")
+    for d in \
+        /var/lib/flatpak/runtime/*/x86_64/*/*/files/lib \
+        /var/lib/flatpak/runtime/*/x86_64/*/*/files/lib/x86_64-linux-gnu \
+        "${HOME}/.local/share/flatpak/runtime/"*/x86_64/*/*/files/lib \
+        "${HOME}/.local/share/flatpak/runtime/"*/x86_64/*/*/files/lib/x86_64-linux-gnu; do
+        [ -d "$d" ] || continue
+        dirs+=("$d")
+        [ -d "$d/codecs-extra/lib" ] && dirs+=("$d/codecs-extra/lib")
+        [ -d "$d/x86_64-linux-gnu/codecs-extra/lib" ] && dirs+=("$d/x86_64-linux-gnu/codecs-extra/lib")
+    done
+    for d in \
+        "${HOME}/.var/app/com.valvesoftware.Steam/.local/share/Steam" \
+        "${HOME}/.var/app/com.valvesoftware.Steam/.steam/steam" \
+        "${HOME}/.steam/steam" "${HOME}/.local/share/Steam"; do
+        for runtime in steamrt64 ubuntu12_64; do
+            dirs+=("$d/$runtime" "$d/$runtime/video")
+        done
+    done
+    if fp="$(cbpp_flatpak_home 2>/dev/null || true)"; then
+        for runtime in steamrt64 ubuntu12_64; do
+            dirs+=("$fp/.local/share/Steam/$runtime" "$fp/.local/share/Steam/$runtime/video")
+        done
     fi
-    reg="$(cbpp_find_vrpathreg || true)"
-    [ -n "$reg" ] || { cbpp_warn "vrpathreg.sh not found; driver may still be auto-discovered"; return 0; }
-    local runtime=""
-    runtime="$(cbpp_find_openvr_dir 2>/dev/null || true)"
-    "$reg" adddriver "$dir" >/dev/null 2>&1 || true
-    cbpp_log "registered external driver: $dir (runtime: ${runtime:-unknown})"
+    local IFS=:
+    printf '%s\n' "${dirs[*]}"
 }
 
 # Desktop integration, installed regardless of whether a DE is currently

@@ -223,3 +223,35 @@ fn gesture_callbacks_are_declared_and_wired() {
     .expect("read gestures.rs");
     assert!(gestures.contains("gesture_bindings.json"));
 }
+
+#[test]
+fn wizard_and_hub_status_use_the_shared_snapshot() {
+    let root = repo_root();
+    let main = fs::read_to_string(root.join("bridge/crates/cardboard-bridge/src/main.rs"))
+        .expect("read main.rs");
+    let wizard = fs::read_to_string(root.join("bridge/crates/cardboard-bridge/ui/wizard.slint"))
+        .expect("read wizard.slint");
+
+    // One writer for each status field, called by both window pollers.
+    assert!(main.contains("fn push_status_snapshot"), "shared status push missing");
+    assert_eq!(
+        main.matches("set_driver_connected").count(),
+        1,
+        "driver-connected must be written only by the shared status push"
+    );
+    let watcher = main
+        .split("fn start_wizard_watcher")
+        .nth(1)
+        .expect("wizard watcher")
+        .split("fn open_main")
+        .next()
+        .expect("watcher body");
+    let poller = main
+        .split("fn poll_stats")
+        .nth(1)
+        .expect("hub poller");
+    assert!(watcher.contains("push_status_snapshot("), "wizard must use the shared snapshot");
+    assert!(poller.contains("push_status_snapshot("), "hub must use the shared snapshot");
+    assert!(!watcher.contains("from_millis(500)"), "wizard cadence must match the hub");
+    assert!(wizard.contains("BridgeState.driver-connected"), "wizard step 3 must show the shared driver status");
+}
