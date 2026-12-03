@@ -249,6 +249,28 @@ fn linux_library_dirs(so: &Path) -> Vec<PathBuf> {
     if let Ok(extra) = std::env::var("CBPP_FFMPEG_LIB_DIR") {
         for part in extra.split(':').filter(|s| !s.is_empty()) { push(PathBuf::from(part)); }
     }
+    // Flatpak runtime codecs-extra has the full FFmpeg build the driver
+    // links against, including libx264 and working VAAPI. Steam's bundled
+    // steamrt64 copy is stripped down, so runtime dirs come first.
+    let mut roots = vec![PathBuf::from("/var/lib/flatpak/runtime")];
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join(".local/share/flatpak/runtime"));
+    }
+    for root in roots {
+        let Ok(runtimes) = std::fs::read_dir(&root) else { continue };
+        for runtime in runtimes.flatten() {
+            let Ok(branches) = std::fs::read_dir(runtime.path().join("x86_64")) else { continue };
+            for branch in branches.flatten() {
+                let Ok(commits) = std::fs::read_dir(branch.path()) else { continue };
+                for commit in commits.flatten() {
+                    let lib = commit.path().join("files/lib");
+                    push(lib.clone());
+                    push(lib.join("x86_64-linux-gnu"));
+                    push(lib.join("x86_64-linux-gnu/codecs-extra/lib"));
+                }
+            }
+        }
+    }
     let mut homes: Vec<PathBuf> = Vec::new();
     if let Some(home) = std::env::var_os("HOME") { homes.push(PathBuf::from(home)); }
     if let Ok(fp) = std::env::var("FLATPAK_HOME") { homes.push(PathBuf::from(fp)); }
