@@ -220,7 +220,14 @@ jobs:
         foreach ($f in 'padmic.sys','padmic.inf','padmic.cat') {
           if (-not (Test-Path "third_party/acxmic/out/$f")) { echo "::error::missing $f"; exit 1 }
         }
-        Select-String -Path third_party/acxmic/out/padmic.inf -Pattern 'CbppPhoneMic|Cardboard' | Select-Object -First 5
+        $sys = [IO.File]::ReadAllBytes("third_party/acxmic/out/padmic.sys")
+        $pe = [BitConverter]::ToInt32($sys, 0x3c)
+        $machine = '0x{0:X4}' -f [BitConverter]::ToUInt16($sys, $pe + 4)
+        $subsystem = [BitConverter]::ToUInt16($sys, $pe + 24 + 68)
+        if ($machine -ne '0x8664' -or $subsystem -ne 1) { echo "::error::padmic.sys is not an x64 native driver (machine $machine, subsystem $subsystem)"; exit 1 }
+        foreach ($f in Get-ChildItem third_party/acxmic/out -File) { echo "::notice title=Virtual mic package::$($f.Name) $($f.Length) bytes" }
+        echo "::notice title=Virtual mic package::padmic.sys PE machine $machine, native subsystem"
+        Select-String -Path third_party/acxmic/out/padmic.inf -Pattern 'ROOT\\CbppPhoneMic|DriverVer|DeviceDesc *=' | Select-Object -First 4 | ForEach-Object { echo "::notice title=Virtual mic INF::$($_.Line.Trim())" }
 
     - name: Upload unsigned driver package
       uses: actions/upload-artifact@v4
