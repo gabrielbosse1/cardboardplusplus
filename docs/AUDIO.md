@@ -24,7 +24,10 @@ samples from different lifetimes are never mixed.
 
 **Downlink** – UDP `42076` on the phone, header `"CBA1"`, stream id `u64`,
 sequence `u32`, timestamp (`seq × 960`). Stereo. Bitrate follows the quality
-setting: Auto 64 kbit/s, Low 32, Medium 96, High 128.
+setting, shown in the UI by its bitrate: 32, 64 (default; persisted key
+`"auto"` for compatibility -- it is a fixed mode, not adaptive), 96 or 128
+kbit/s. A change is applied to the running encoder (`opus_encoder_ctl`)
+without reopening capture.
 
 **Uplink** – UDP `42077` on the PC, header `"CBUP"`, stream id `u64` BE,
 sequence `u32` BE, capture timestamp `u64` BE. Mono, 24 kbit/s. The Bridge
@@ -44,14 +47,23 @@ frames per gap, stream considered ended after 1.5 s of silence.
 
 ## PC → phone playback
 
-* **Windows** – WASAPI loopback of the default render endpoint (via `cpal`).
-  The endpoint is re-checked every second; switching speakers/headphones or
-  unplugging a device reopens capture on the new default. Gaps (loopback
-  delivers nothing while the endpoint is silent) are filled with silence so
-  the phone sees a continuous stream.
+The **PC audio source** setting picks which output device is captured: the
+system default (followed when it changes) or one specific device, by its
+stable ID (Windows endpoint ID / PulseAudio sink name). The list comes from
+live enumeration (`audio/devices.rs`, refreshed every 2 s); VB-CABLE's own
+pins are excluded so the phone's voice is never looped back. If the chosen
+device disappears, capture stops and the UI and `GET /audio/capabilities`
+say so -- **another device is never substituted**; capture resumes when it
+returns. A device ID that is not in the current list is refused (HTTP 400).
+
+* **Windows** – WASAPI loopback (via `cpal`) of the chosen render endpoint
+  (matched by name; ambiguous duplicates are refused rather than guessed).
+  The endpoint is re-checked every second. Gaps (loopback delivers nothing
+  while the endpoint is silent) are filled with silence so the phone sees a
+  continuous stream.
 * **Linux** – `parec` capture (float32, 48 kHz, stereo) of
-  `<default sink>.monitor`, PulseAudio or PipeWire-Pulse. A change of the
-  default sink reopens capture on the new monitor.
+  `<sink>.monitor` of the chosen (or default) sink, PulseAudio or
+  PipeWire-Pulse.
 * **Android** – `AudioReceiver` decodes with the bundled libopus (JNI,
   `src/main/jni/AudioOpus.cpp`), keeps a small adaptive jitter buffer, uses
   Opus packet-loss concealment for gaps and writes to a low-latency
@@ -85,9 +97,8 @@ are reported to the Bridge, which shows a popup with what to do.
   renders into it explicitly; applications record **"CABLE Output"**. The
   Bridge never plays to the default device and never changes default
   devices. When VB-CABLE is missing the Bridge shows a "VB-CABLE needed"
-  popup and a note with a button to the official page, keeps retrying, and
-  picks the cable up as soon as it is installed; everything else keeps
-  running.
+  popup and the in-app setup guide (below), keeps retrying, and picks the
+  cable up as soon as it is installed; everything else keeps running.
 
 Both backends implement `audio::virtual_mic::VirtualMicBackend`: 20 ms
 48 kHz mono s16le frames, validated before writing, nonblocking (never
@@ -98,15 +109,41 @@ and security are in [VIRTUAL_MIC.md](VIRTUAL_MIC.md).
 
 ### Setting up the Windows microphone
 
-1. Download VB-CABLE from <https://vb-cable.com/> (VB-Audio's package,
-   currently `VBCABLE_Driver_Pack46.zip`), extract all files, run
-   `VBCABLE_Setup_x64.exe` as administrator → *Install Driver*, restart
-   Windows.
-2. If Windows made "CABLE Input" your default speakers or "CABLE Output"
-   your default microphone, switch them back in *Settings → System →
-   Sound* (Windows 10/11 may do this for newly installed devices).
-3. Enable the phone microphone in the Bridge; in your apps select
-   "CABLE Output" as the microphone.
+General page → *Set up microphone…* opens a six-step guide (EN / PT-BR)
+driven by `audio/vbcable_setup.rs`, whose state is persisted in
+`vbcable_setup.json` and is also served at `GET /audio/vbcable`:
+
+1. **What VB-CABLE is** -- and what will happen. Nothing starts until the
+   user clicks *Download VB-CABLE* (or *Open vb-audio.com*).
+2. **Download** -- `audio/vbcable_download.rs` reads the official page
+   <https://vb-audio.com/Cable/> and follows only an exact vendor package
+   URL (`https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack<N>.zip`)
+   over HTTPS with redirects disabled. Pack46 must match the pinned size
+   (1 324 680 bytes) and SHA-256; any pack must contain only setup
+   executables whose Authenticode signature is valid and signed by
+   "BUREL VINCENT" (VB-Audio's founder). The ZIP is saved unmodified to
+   `Downloads\Cardboard++` (written as `.part`, renamed when verified) and
+   never executed. If automatic download is impossible, the guide falls
+   back to the official website.
+3. **Install** -- the user opens the file (Explorer, after re-verifying the
+   file), extracts it and runs `VBCABLE_Setup_x64.exe` *as administrator* →
+   *Install Driver*, then clicks *Installation finished*.
+4. **Restart** -- the user restarts Windows (or chooses *I'll restart
+   later*). A restart is recognised by a change of the boot time.
+5. **Check the device** -- success is declared only when endpoint discovery
+   finds "CABLE Input"/"CABLE Output"; a disabled pin is reported with a
+   button to the Sound settings, and no device after a restart is an error
+   with *Start over*.
+6. **Use it** -- pick "CABLE Output" as the microphone in your apps.
+
+The Bridge never runs the installer, never elevates, never reboots and never
+changes default devices. If Windows made "CABLE Input" your default speakers
+or "CABLE Output" your default microphone, switch them back in *Settings →
+System → Sound*.
+
+On Linux the same button shows guidance instead: nothing to install, the
+virtual source appears while the microphone is enabled; if PulseAudio /
+pipewire-pulse or `pactl` is missing, the guide says what to install.
 
 The origin of VB-CABLE: www.vb-cable.com. VB-CABLE is a donationware, all
 participations are welcome.
@@ -132,18 +169,33 @@ the configured settings are used unchanged.
 
 ## Network monitor
 
-`src/net_monitor.rs` starts with the Bridge and samples once a second (no
-manual test): TX/RX throughput, peak/average, RTT (echo, min/avg/jitter),
-audio loss and concealment, decoder stalls, queue growth and an estimated
-headroom. The headroom figure is a **lower bound inferred from observed
-traffic without loss**, not a link-speed measurement; the UI labels it as
-an estimate and never reports "high" confidence. Graphs are on the General
-page; the same data is served at `GET /network_metrics` on the local REST
-API (`127.0.0.1:8567`).
+`src/net_monitor.rs` starts with the Bridge and samples about once a second
+(no manual test): delivered throughput of each stream, peak/average, RTT
+(9-byte echo probes every 2 s; min/avg/max/jitter over 60 s), per-direction
+loss, playback underruns, decoder stalls and an estimated headroom.
+
+* Rates are counter deltas divided by the **real** interval between
+  samples, so a late tick does not inflate them.
+* Missing data stays missing (`null` in JSON, a gap in the charts): the
+  first sample, counters that reset, intervals outside 0.2–10 s and
+  streams without a source never become a fabricated 0.
+* Microphone loss = sequence gaps / (received + gaps); PC-audio loss =
+  packets the phone reports lost / packets sent. No traffic = unknown.
+* The headroom figure is a **lower bound inferred from observed traffic
+  without congestion**, not a link-speed measurement; the UI labels it as an
+  estimate and never reports "high" confidence.
+
+The General page draws four charts on the same 120 s axis (sent to phone:
+video, video budget, PC audio; received: microphone, camera; latency: RTT,
+jitter; playback events), each with a labelled y axis and unit, a legend
+with the latest values and a hover read-out per second. Chart geometry and
+axis labels are computed in `src/ui_model.rs` (unit-tested). The same data
+is served at `GET /network_metrics` on the local REST API
+(`127.0.0.1:8567`).
 
 ## Settings
 
-`audio_settings.json` in the Bridge user data directory (schema version 2):
+`audio_settings.json` in the Bridge user data directory (schema version 3):
 
 | Key | Default |
 |-----|---------|
@@ -152,17 +204,24 @@ API (`127.0.0.1:8567`).
 | `quality` | `"auto"` |
 | `bandwidth_management` | `true` |
 | `network_monitor` | `true` |
+| `capture_endpoint` | `""` (follow the system default output) |
 
-Missing keys take defaults, version 1 files are migrated, a corrupt file is
+Missing keys take defaults, older versions are migrated, a corrupt file is
 moved aside to `audio_settings.json.corrupt` and defaults are used. Writes
-are atomic. REST: `GET /audio`, `POST /audio` (partial patch).
+are atomic and happen before the change is applied. REST: `GET /audio`,
+`POST /audio` (partial patch; 400 for an unknown quality or an unlisted
+device, 500 if the file cannot be saved), `GET /audio/capabilities` (codecs,
+rates, channels, presets, output devices, selection present or not, capture
+status, microphone backend, limitations), `GET`/`POST /audio/vbcable`
+(guide state / one explicit guide action). The UI shows *Saved* or the
+backend's error after each change.
 
 ## Alerts
 
 Important events open a small native popup window (Slint): microphone
 permission required / denied / blocked, audio device unavailable, audio or
-virtual microphone initialisation failure, VB-CABLE needed (with a button to
-vb-cable.com), connection lost, video stream reset. Identical alerts are deduplicated (45 s), at most 8 are queued, and
+virtual microphone initialisation failure, VB-CABLE needed (with a button
+that opens the setup guide), connection lost, video stream reset. Identical alerts are deduplicated (45 s), at most 8 are queued, and
 while SteamVR is running the popup opens minimized so it never takes focus
 from the headset.
 
@@ -170,7 +229,9 @@ from the headset.
 
 | What | How |
 |------|-----|
-| Opus, wire formats, settings migration, allocator, monitor math | `cargo test` (Windows + Linux CI) |
+| Opus, wire formats, settings migration, allocator, monitor math (real intervals, gaps, resets, loss per direction, bounded windows, fuzzed for NaN/negatives), device list parsing and selection, chart axes/paths, VB-CABLE package/ZIP/hash checks, guide state machine | `cargo test` (Windows + Linux CI) |
+| Audio settings over REST: validation (400), persistence across a Bridge restart, capabilities report, guide endpoint | `tests/e2e` (`audio_settings_validate_persist_and_report_capabilities`, private data dir) |
+| Slint UI: compile + instantiate, FFI parity with `main.rs`, contrast, EN/PT-BR, callbacks, audio/guide surface | `tests/ui_slint_runtime_test.py` in the `ui-runtime` job (Python 3.12, Xvfb) |
 | Default sink monitor → Opus → UDP | `tests/pulse_downlink.rs` on a private PulseAudio daemon (CI) |
 | Phone datagrams → virtual mic → recorded by `parec` | `tests/pulse_mic_uplink.rs`, `tests/pulse_virtual_mic.rs` on PulseAudio (`test-linux`) and on PipeWire + WirePlumber + pipewire-pulse (`test-linux-pipewire`) |
 | Mic lifecycle: phone stops → silence, new stream, disable/enable, Bridge restart, crashed-Bridge reaping, external removal | same files, both servers |

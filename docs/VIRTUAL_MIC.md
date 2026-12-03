@@ -27,16 +27,21 @@ C+D packs, Hi-Fi Cable or Voicemeeter).
 
 ### Getting it (users)
 
-1. Open <https://vb-cable.com/> (the Bridge's "Get VB-CABLE" button opens
-   the same page) and download the current package. At the time of writing
-   that is `VBCABLE_Driver_Pack46.zip` (Windows XP to 11, 32/64-bit and
-   Arm64).
+1. In the Bridge, General page → *Set up microphone…* opens a six-step
+   guide. *Download VB-CABLE* fetches VB-Audio's current package from the
+   official page <https://vb-audio.com/Cable/> (at the time of writing
+   `VBCABLE_Driver_Pack46.zip`, Windows XP to 11, 32/64-bit and Arm64),
+   checks it (pinned size + SHA-256 for Pack46; for any pack, valid
+   Authenticode by "BUREL VINCENT" on every setup executable) and saves the
+   unmodified ZIP to `Downloads\Cardboard++`. *Open vb-audio.com* is always
+   available as the manual route. See [AUDIO.md](AUDIO.md#setting-up-the-windows-microphone).
 2. Extract **all** files, right-click `VBCABLE_Setup_x64.exe` (or the Arm64
    / 32-bit setup) → *Run as administrator* → *Install Driver*.
 3. Restart Windows (VB-Audio's instructions ask for a reboot after install
    and after uninstall).
 4. In Cardboard++ enable the phone microphone. The Bridge finds the cable by
-   itself; no restart of the Bridge is needed. In Discord, OBS, games etc.
+   itself (the guide's last steps confirm it from endpoint discovery, never
+   from the installer's exit); no restart of the Bridge is needed. In Discord, OBS, games etc.
    choose **"CABLE Output"** as the microphone.
 
 Uninstall: run the same setup again as administrator → *Remove Driver*, then
@@ -145,8 +150,9 @@ phone AudioRecord -> Opus -> UDP 42077 (CBUP) -> Bridge receiver + decoder (48 k
   the stream after discarding queued audio.
 * **Missing cable.** `open` fails with a `MissingDependency` payload
   (product, vendor, official URL). The Bridge shows a "VB-CABLE needed"
-  popup and a note with a "Get VB-CABLE (vb-cable.com)" button on the
-  General page, publishes `virtual_mic_setup_url` on `GET /audio`, and keeps
+  popup and the setup guide on the General page, publishes
+  `virtual_mic_setup_url` on `GET /audio` (and the guide state on
+  `GET /audio/vbcable`), and keeps
   retrying, so installing the cable clears the state without restarting the
   Bridge. Video and PC → phone audio are unaffected.
 
