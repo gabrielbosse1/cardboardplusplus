@@ -440,21 +440,38 @@ fn fill(stream: &mut TcpStream, buf: &mut [u8], stop: &AtomicBool) -> Result<boo
     }
     Ok(true)
 }
-/// Fake phone: an ephemeral UDP socket talking the phone side of the wire
-/// (hello/gyro/rotation/hand/netstats to 42071, JPEG frames to 42072,
-/// beacons to 42070).
+/// Fake phone: ephemeral UDP sockets talking the phone side of the wire.
+/// Like the Android app, telemetry (hello/gyro/rotation/hand/netstats to
+/// 42071) has its own socket, which also receives the bridge's control
+/// datagrams (RTT echo probes, mic control); beacons, JPEG frames and the
+/// video stream use the main socket.
 pub struct Phone {
     sock: UdpSocket,
+    telemetry: UdpSocket,
 }
 impl Phone {
     pub fn new() -> Phone {
-        Phone { sock: UdpSocket::bind("0.0.0.0:0").unwrap() }
+        Phone {
+            sock: UdpSocket::bind("0.0.0.0:0").unwrap(),
+            telemetry: UdpSocket::bind("0.0.0.0:0").unwrap(),
+        }
     }
     pub fn local_port(&self) -> u16 {
         self.sock.local_addr().unwrap().port()
     }
     fn send(&self, port: u16, data: &[u8]) {
-        self.sock.send_to(data, ("127.0.0.1", port)).unwrap();
+        let sock = if port == TELEMETRY_PORT { &self.telemetry } else { &self.sock };
+        sock.send_to(data, ("127.0.0.1", port)).unwrap();
+    }
+    /// Raw datagram to the bridge from the telemetry socket (echo replies).
+    pub fn send_telemetry_raw(&self, data: &[u8]) {
+        self.send(TELEMETRY_PORT, data);
+    }
+    /// Next bridge control datagram (echo probe / mic control) on the
+    /// telemetry socket; None on timeout.
+    pub fn recv_control(&self, buf: &mut [u8], timeout: Duration) -> Option<usize> {
+        self.telemetry.set_read_timeout(Some(timeout)).ok()?;
+        self.telemetry.recv(buf).ok()
     }
     pub fn hello(&self, version: &str) {
         self.send(TELEMETRY_PORT, &hello_packet(version));
