@@ -19,11 +19,19 @@ sent). There are no audio messages: the project does not stream audio.
 | 9 | `BRIDGE_CFG fps kbps codec` | bridge → driver | 42070 UDP | text | e.g. `60 8000 h264_nvenc` | encoder re-init; **no ack, no geometry** | IMPLEMENTED (v1) |
 | 10 | `BRIDGE_PREVIEW 1|0` | bridge → driver | 42070 UDP | text | — | localhost copy toggle | PARTIAL (driver parses it in `Discovery.cpp`; the current bridge never sends it) |
 | 11 | `KEYFRAME_REQ` | phone → driver | 42070 UDP | text | — | arms IDR | IMPLEMENTED |
-| 12 | telemetry 0x10 gyro / 0x11 hand / 0x12 rotation / 0x13 netstats / 0x20 ping | phone → bridge | 42071 UDP | binary LE | 45/15/25/21/1 bytes | bridge ingest; 0x10 (45 B) and 0x12 (25 B) datagrams from any sender are forwarded unparsed to the driver (row 13) | IMPLEMENTED |
+| 12 | telemetry 0x10 gyro / 0x11 hand / 0x12 rotation / 0x13 netstats / 0x20 ping | phone → bridge | 42071 UDP | binary LE | 45/15/25/21/1 bytes | bridge ingest; 0x13 provides passive decoder health, not link capacity; 0x10 (45 B) and 0x12 (25 B) datagrams from any sender are forwarded unparsed to the driver (row 13) | IMPLEMENTED |
 | 13 | sensor forward 0x10/0x12 | bridge → driver | 42074 UDP (127.0.0.1) | binary LE | raw phone datagram, same layouts (`phone.rs` `relay_raw_to_driver`) | head tracking | IMPLEMENTED |
 | 14 | skeleton 0x13 (31 bones × 7 f32) | bridge → driver | 42074 UDP | binary LE | 871 bytes | hand skeleton | IMPLEMENTED |
 | 15 | camera JPEG `[u16 seq BE][jpeg]` | phone → bridge | 42072 UDP | binary | ≤60 KB | hand pipeline | IMPLEMENTED |
 | 16 | MediaPipe `[u32 len][jpeg]` / reply landmarks / `[u32 0xFFFFFFFF][u8 kind][3×f32]` | bridge ↔ python | 42073 TCP | binary LE | — | live retune acks 0x00 | IMPLEMENTED |
+
+The Bridge keeps up to 30 recent 0x13 reports (approximately one minute) for
+its decoder FPS graph and stall count. It ignores duplicate/out-of-order
+reports for that history and hides stale data after six seconds. The phone's
+FPS and stall reports cannot establish available network capacity, one-way
+latency, or packet loss, and do not change the driver bitrate. The old manual
+ten-second bitrate recommendation has been removed. Legacy `link_test_*`
+status fields remain for compatibility and no longer produce recommendations.
 
 ## SHM ring (`BridgeProtocol.h` ↔ protocol.rs, v1)
 

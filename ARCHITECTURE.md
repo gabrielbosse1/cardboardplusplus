@@ -126,8 +126,9 @@ There is no audio channel: no component captures, sends or plays audio.
    `cbpp::ResolveRenderGeometry` and is separate from the stream (encode)
    resolution.
 6. **Not implemented:** `stream.adaptive_bitrate` is a stored preference only;
-   no rate controller consumes it. The bridge's link test only recommends a
-   bitrate tier. Controls-tab bindings are saved to `gesture_bindings.json`
+   no rate controller consumes it. The bridge continuously displays the
+   phone decoder FPS and stall reports in Diagnostics; these are not link
+   capacity measurements and do not change the video bitrate. Controls-tab bindings are saved to `gesture_bindings.json`
    and never reach the driver.
 
 ## 5. Platform split (driver)

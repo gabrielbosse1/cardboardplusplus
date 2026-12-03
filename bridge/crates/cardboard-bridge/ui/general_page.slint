@@ -368,6 +368,55 @@ export component GeneralPage inherits ScrollView {
 
                             Divider {}
 
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text {
+                                    text: I18n.video-health-title;
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: BridgeState.network-fresh
+                                        ? I18n.video-health-current + Math.round(BridgeState.network-fps-latest) + " / "
+                                            + Math.round(BridgeState.network-fps-min) + " / "
+                                            + Math.round(BridgeState.network-fps-max) + " fps"
+                                            + I18n.video-health-stalls + BridgeState.network-stalls
+                                        : I18n.video-health-empty;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                                if BridgeState.network-fresh : Rectangle {
+                                    height: 64px;
+                                    background: Theme.surface-subtle;
+                                    border-radius: Theme.radius-md;
+                                    HorizontalLayout {
+                                        padding: 4px;
+                                        spacing: 2px;
+                                        for fps in BridgeState.network-fps-history : Rectangle {
+                                            horizontal-stretch: 1;
+                                            background: transparent;
+                                            Rectangle {
+                                                x: 0px;
+                                                width: parent.width;
+                                                height: Math.max(1px, Math.min(1, fps / 120) * parent.height);
+                                                y: parent.height - self.height;
+                                                background: Theme.accent;
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: I18n.video-health-note;
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Divider {}
+
                             // Phone address & latest IMU vector sample (monospace technical telemetry)
                             HorizontalLayout {
                                 spacing: 16px;

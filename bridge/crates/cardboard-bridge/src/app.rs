@@ -150,6 +150,7 @@ pub struct AppState {
     pub net_frames_decoded: u32,
     pub net_stalls: u32,
     pub net_decoded_fps: f32,
+    pub network_health: crate::network_health::NetworkHealth,
     pub applied_width: i32,
     pub applied_height: i32,
     pub applied_fps: i32,
@@ -210,6 +211,7 @@ impl Default for AppState {
             net_frames_decoded: 0,
             net_stalls: 0,
             net_decoded_fps: 0.0,
+            network_health: crate::network_health::NetworkHealth::default(),
             applied_width: 2880,
             applied_height: 1620,
             applied_fps: 60,
@@ -303,11 +305,9 @@ impl AppState {
     pub fn note_rotation(&mut self, quat: [f32; 4]) {
         self.head_quat = quat;
     }
-    /// Adaptive-bitrate ladder (Mbps) the link test walks one step at a time.
-    pub const BITRATE_TIERS_MBPS: [i32; 4] = [4, 8, 12, 20];
-    /// Records phone decode health for the verdict in link_test_verdict.
-    /// Never pushes bitrate by itself: only the explicit link test does.
+    /// Record passive phone decode observations without changing the encoder.
     pub fn note_net_stats(&mut self, stats: &crate::net::telemetry::NetStats) {
+        self.network_health.record(stats, Instant::now());
         self.net_frames_decoded = stats.frames_decoded;
         self.net_stalls = stats.stalls;
         self.net_decoded_fps = stats.decoded_fps;
@@ -320,51 +320,6 @@ impl AppState {
         self.applied_height = height;
         self.applied_fps = fps;
         self.applied_bitrate_mbps = bitrate_mbps;
-    }
-    /// Highest tier strictly below `current_mbps`. None at the bottom, in
-    /// which case the verdict keeps the bottom tier.
-    fn next_tier_down(current_mbps: i32) -> Option<i32> {
-        let mut best: Option<i32> = None;
-        for tier in Self::BITRATE_TIERS_MBPS {
-            if tier < current_mbps {
-                best = Some(tier);
-            }
-        }
-        best
-    }
-    /// Lowest tier strictly above `current_mbps`. None at the top, in which
-    /// case the verdict keeps the top tier.
-    fn next_tier_up(current_mbps: i32) -> Option<i32> {
-        for tier in Self::BITRATE_TIERS_MBPS {
-            if tier > current_mbps {
-                return Some(tier);
-            }
-        }
-        None
-    }
-    /// Pure link-test verdict from stall delta + decoded fps vs the applied
-    /// stream fps: new stalls step one tier down, a clean fast link steps one
-    /// up, a slow-but-stall-free link holds. Returns (recommended_mbps, note).
-    /// Called when the core's link test finishes; unit-tested below.
-    pub fn link_test_verdict(
-        stalls_before: u32,
-        stalls_after: u32,
-        decoded_fps: f32,
-        applied_fps: i32,
-        applied_mbps: i32,
-    ) -> (i32, &'static str) {
-        if stalls_after > stalls_before {
-            let rec = Self::next_tier_down(applied_mbps).unwrap_or(Self::BITRATE_TIERS_MBPS[0]);
-            return (rec, "stalls seen during test — recommend lower");
-        }
-        if decoded_fps >= 0.9 * applied_fps.max(1) as f32 {
-            match Self::next_tier_up(applied_mbps) {
-                Some(higher) => (higher, "link clean — can try higher"),
-                None => (applied_mbps, "link clean at top tier"),
-            }
-        } else {
-            (applied_mbps, "no stalls but decode below target — keep current")
-        }
     }
     /// A config push alone proves nothing about the encoder: the driver may
     /// fail to open the requested codec and produce no frames. The active
@@ -428,9 +383,7 @@ macro_rules! debug_log {
 }
 #[cfg(test)]
 mod tests {
-    // State-method tests: ring-log cap, FPS window roll, per-packet tallies,
-    // and the link-test verdict ladder (stalls step down, clean links step
-    // up, top/bottom tiers clamp). Test names read as the spec.
+    // State-method tests: ring-log cap, FPS window roll and per-packet tallies.
     use std::time::Duration;
     use super::*;
     #[test]
@@ -542,41 +495,6 @@ mod tests {
         assert!(
             !s.encoder_active,
             "a stats observation with zero frames keeps the pill off"
-        );
-    }
-    #[test]
-    fn link_test_stalls_recommend_one_tier_down() {
-        assert_eq!(
-            AppState::link_test_verdict(3, 5, 20.0, 60, 20),
-            (12, "stalls seen during test — recommend lower")
-        );
-    }
-    #[test]
-    fn link_test_stalls_at_bottom_recommend_bottom() {
-        assert_eq!(
-            AppState::link_test_verdict(0, 1, 5.0, 60, 4),
-            (4, "stalls seen during test — recommend lower")
-        );
-    }
-    #[test]
-    fn link_test_clean_recommends_one_tier_up() {
-        assert_eq!(
-            AppState::link_test_verdict(2, 2, 59.0, 60, 12),
-            (20, "link clean — can try higher")
-        );
-    }
-    #[test]
-    fn link_test_clean_at_top_stays() {
-        assert_eq!(
-            AppState::link_test_verdict(0, 0, 60.0, 60, 20),
-            (20, "link clean at top tier")
-        );
-    }
-    #[test]
-    fn link_test_low_decode_without_stalls_keeps_current() {
-        assert_eq!(
-            AppState::link_test_verdict(1, 1, 20.0, 60, 12),
-            (12, "no stalls but decode below target — keep current")
         );
     }
 }

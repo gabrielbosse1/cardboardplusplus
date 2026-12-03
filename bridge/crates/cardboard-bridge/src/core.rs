@@ -94,6 +94,7 @@ pub struct StatusSnapshot {
     pub net_frames_decoded: u32,
     pub net_stalls: u32,
     pub net_decoded_fps: f32,
+    pub network_health: crate::network_health::NetworkHealthSnapshot,
     pub applied_bitrate_mbps: i32,
     pub link_test_active: bool,
     pub link_test_result_mbps: i32,
@@ -246,6 +247,7 @@ impl From<&AppState> for StatusSnapshot {
             net_frames_decoded: s.net_frames_decoded,
             net_stalls: s.net_stalls,
             net_decoded_fps: s.net_decoded_fps,
+            network_health: s.network_health.snapshot(std::time::Instant::now()),
             applied_bitrate_mbps: s.applied_bitrate_mbps,
             link_test_active: s.link_test_active,
             link_test_result_mbps: s.link_test_result_mbps,
@@ -842,51 +844,6 @@ impl AppCore {
             bitrate_mbps,
             encoder: choice.as_str().to_string(),
         }
-    }
-    /// Link-test observation window in seconds.
-    pub const LINK_TEST_SECS: u64 = 10;
-    /// Starts a 10s link test at the current bitrate: snapshots stall/fps
-    /// counters, and a background thread later writes the verdict from
-    /// link_test_verdict. No-op while a test runs or when driver/phone are
-    /// down. The hub polls link_test_* fields for progress.
-    pub fn start_link_test(&self) {
-        let baseline = if let Ok(mut s) = self.state.lock() {
-            if s.link_test_active {
-                return;
-            }
-            if !s.driver_connected || !s.phone_connected {
-                s.push_log("link test needs driver + phone connected".into());
-                return;
-            }
-            s.link_test_active = true;
-            s.link_test_result_mbps = 0;
-            s.link_test_note = "testing…".into();
-            let at = s.applied_bitrate_mbps;
-            s.push_log(format!(
-                "link test started ({} s at {} Mbps)…",
-                Self::LINK_TEST_SECS, at
-            ));
-            (s.net_stalls, s.applied_fps, s.applied_bitrate_mbps)
-        } else {
-            return;
-        };
-        let state = self.state.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(Self::LINK_TEST_SECS));
-            if let Ok(mut s) = state.lock() {
-                let (rec, note) = AppState::link_test_verdict(
-                    baseline.0,
-                    s.net_stalls,
-                    s.net_decoded_fps,
-                    baseline.1,
-                    baseline.2,
-                );
-                s.link_test_active = false;
-                s.link_test_result_mbps = rec;
-                s.link_test_note = note.to_string();
-                s.push_log(format!("link test done: {note} → {rec} Mbps (slider updated, Apply to save)"));
-            }
-        });
     }
     /// Toggles the MediaPipe detect path in the camera thread. The phone's
     /// hand-presence hints keep flowing regardless.
