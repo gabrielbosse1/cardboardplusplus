@@ -176,7 +176,11 @@ Locks: `m_encoderMutex` (encoder geometry + re-init), `m_textureMapMutex`
 
 ## 8. Not implemented
 
-- Audio of any kind (capture, streaming, playback).
+- End-to-end audio capture, transport and playback are not implemented.
+  The Bridge contains an independently tested Opus codec and a Linux
+  PulseAudio-compatible virtual input backend, but neither is connected to a
+  phone stream or enabled by the product. PipeWire compatibility and physical
+  audio hardware have not been tested.
 - Automatic adaptive bitrate (see §4.6).
 - Gesture buttons / Controls bindings in the driver: the hand devices publish
   pose and the 31-bone skeleton only (`HandDriver.cpp`).

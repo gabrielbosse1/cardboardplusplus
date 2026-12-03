@@ -108,7 +108,9 @@ Each component is tested against **mocked collaborators**:
 
 42075 is unauthenticated and the driver binds it on all interfaces
 (`ControlServer.cpp`); see `SECURITY.md`. There is no audio port: the
-project does not stream audio in either direction.
+project does not stream audio in either direction. The Bridge has an unused
+bundled Opus codec and a Linux PulseAudio-compatible virtual-source backend;
+these are not yet connected to any stream or user-facing microphone switch.
 
 ### Key Commands
 - `cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1` — bridge unit + integration tests (single-threaded: the e2e fixtures bind fixed machine-wide ports)
