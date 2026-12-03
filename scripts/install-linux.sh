@@ -68,19 +68,19 @@ if [ "$do_deps" -eq 1 ]; then
         apt)
             cbpp_install_packages build-essential cmake pkg-config libavcodec-dev libavformat-dev \
                 libavutil-dev libswscale-dev libvulkan-dev libx11-dev ffmpeg python3 python3-venv \
-                python3-pip curl ca-certificates patchelf ;;
+                python3-pip curl ca-certificates patchelf pulseaudio-utils ;;
         dnf|yum)
             cbpp_install_packages gcc-c++ cmake pkgconf-pkg-config ffmpeg-devel vulkan-devel \
-                libX11-devel python3 python3-pip python3-virtualenv curl ca-certificates patchelf ;;
+                libX11-devel python3 python3-pip python3-virtualenv curl ca-certificates patchelf pulseaudio-utils ;;
         pacman)
             cbpp_install_packages base-devel cmake pkgconf ffmpeg vulkan-headers libx11 \
-                python python-pip curl ca-certificates patchelf ;;
+                python python-pip curl ca-certificates patchelf libpulse ;;
         apk)
             cbpp_install_packages build-base cmake pkgconf ffmpeg-dev vulkan-headers libx11-dev \
-                python3 py3-pip curl ca-certificates patchelf ;;
+                python3 py3-pip curl ca-certificates patchelf pulseaudio-utils ;;
         zypper)
             cbpp_install_packages gcc-c++ cmake pkg-config ffmpeg-devel vulkan-devel libX11-devel \
-                python3 python3-pip curl ca-certificates patchelf ;;
+                python3 python3-pip curl ca-certificates patchelf pulseaudio-utils ;;
         *) cbpp_warn "unsupported package manager ($pm); install build tools, FFmpeg/Vulkan/X11 dev libs and python3 manually" ;;
     esac
 fi

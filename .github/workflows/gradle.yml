@@ -95,6 +95,17 @@ jobs:
       run: |
         echo "$CBPP_DEBUG_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/cbpp-debug.keystore"
         echo "CBPP_DEBUG_KEYSTORE=$RUNNER_TEMP/cbpp-debug.keystore" >> "$GITHUB_ENV"
+    - name: Install PulseAudio and Bridge build dependencies
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev pulseaudio pulseaudio-utils
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Build host audio fixture
+      run: cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test pulse_to_android --no-run
+    - name: Start private PulseAudio
+      run: |
+        runtime="$(mktemp -d)"
+        chmod 700 "$runtime"
+        echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+        XDG_RUNTIME_DIR="$runtime" pulseaudio --daemonize=yes -n --exit-idle-time=-1 --load=module-native-protocol-unix --load=module-null-sink
     - name: Enable hardware acceleration
       run: |
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -107,4 +118,4 @@ jobs:
         arch: x86_64
         disable-animations: true
         emulator-options: -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -noaudio
-        script: ./gradlew :app:connectedDebugAndroidTest
+        script: bash scripts/ci-audio-emulator.sh

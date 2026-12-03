@@ -187,8 +187,14 @@ fn capture_and_send(state: &SharedState, stop: &AtomicBool, socket: &UdpSocket, 
         }
         if failed.load(Ordering::Acquire) { return Err("WASAPI endpoint failed".into()); }
         if check.elapsed() >= Duration::from_secs(1) {
-            let new_name = host.default_output_device().and_then(|d| d.name().ok());
-            if new_name.as_deref() != Some(name.as_str()) { return Ok(()); }
+            // CPAL compares WASAPI endpoint IDs, not display names: two
+            // different endpoints can legitimately have the same name.
+            let current = host.default_output_device();
+            let unchanged = match (device.as_inner(), current.as_ref().map(|d| d.as_inner())) {
+                (cpal::platform::DeviceInner::Wasapi(a), Some(cpal::platform::DeviceInner::Wasapi(b)) => a == b,
+                _ => false,
+            };
+            if !unchanged { return Ok(()); }
             check = std::time::Instant::now();
         }
     }
