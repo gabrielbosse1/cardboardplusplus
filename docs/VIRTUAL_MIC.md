@@ -65,6 +65,10 @@ the SHA-256 matches the pin below, and reports what Windows sees. Findings
 | Installed driver | "VB-Audio Virtual Cable", class MEDIA, `ROOT\MEDIA\0000`, provider VB-Audio Software, version 3.5.2.0, hardware ID `VBAudioVACWDM` |
 | Endpoints created | render "CABLE Input" (the PnP list calls it "Speakers (VB-Audio Virtual Cable)"), render "CABLE In 16ch" (Device Manager: "CABLE In 16 Ch"), capture "CABLE Output"; shared-mode default 48 kHz, 2 ch, 32-bit float |
 | Silent install | `VBCABLE_Setup_x64.exe -i -h` (administrator) exits 0 and the endpoints appear after restarting the audio services, without a reboot on the CI runner |
+| Kernel signature check | `signtool verify /kp` on `vbaudio_cable64_win10.sys` passes against `vbaudio_cable64_win10.cat` (the `.sys`'s own embedded signature is VB-Audio's EV certificate, not Microsoft's) |
+| Silent uninstall | `VBCABLE_Setup_x64.exe -u -h` exits 0 and the endpoints disappear without a reboot -- **only when no application is using the cable**. While one is (e.g. the Bridge with the phone mic on), it exits 1, the endpoints stay, DirectShow stops listing "CABLE Output" and a second `-u -h` run after the Bridge exited still left the endpoints in place two minutes later (VB-Audio asks for a reboot after uninstalling; CI cannot reboot). Turn the phone mic off (or close the Bridge) before uninstalling VB-CABLE |
+| Reinstall | new endpoint IDs; found again by name and interface |
+| Mono "CABLE Input" | with the playback format set to 1 channel, a mono recording of "CABLE Output" is at half level (-6 dB) -- the cable carries a mono input on one side of its stereo output. Keep the default stereo format |
 
 The CI runner has no other audio devices, so Windows makes the cable its
 default playback and recording device there; that says nothing about a
