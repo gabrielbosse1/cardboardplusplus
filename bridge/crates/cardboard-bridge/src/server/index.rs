@@ -34,5 +34,17 @@ POST /settings/preset {\"name\":\"potato|balanced|quality\"} (authoritative).
 GET  /settings/profile   export the driver's portable profile document.
 POST /settings/profile   import a profile document ({\"profile\":{...}}).
 
+GET  /audio    persisted audio settings + live audio state:
+       {\"settings\":{\"playback_enabled\":true,\"phone_mic_enabled\":false,
+        \"quality\":\"auto\",\"bandwidth_management\":true,\"network_monitor\":true},
+        \"audio_stream_active\":bool,\"mic_stream_active\":bool,
+        \"phone_mic_state\":0-6,\"virtual_mic_name\":\"...\"}
+POST /audio    merge audio settings (missing fields keep current values):
+       curl -X POST 127.0.0.1:8567/audio -H \"Content-Type: application/json\" \\
+            -d '{\"playback_enabled\":true,\"phone_mic_enabled\":false,\"quality\":\"auto\"}'
+GET  /network_metrics  continuous network monitor snapshot:
+       per-direction bitrate (now/avg/peak), RTT, jitter, loss, underruns,
+       headroom lower bound + confidence, chart histories.
+
 Port: set CARDBOARD_BRIDGE_PORT to override (default 8567).
 ";

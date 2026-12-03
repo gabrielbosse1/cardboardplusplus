@@ -32,6 +32,9 @@ pub fn handle(mut request: Request, core: &AppCore) {
         (Method::Post, "/settings/profile") => settings_import_v2(&mut request, core),
         (Method::Get, "/debug") => ok_json(&debug_payload()),
         (Method::Post, "/debug") => set_debug(&mut request),
+        (Method::Get, "/audio") => ok_json(&audio_payload(core)),
+        (Method::Post, "/audio") => audio_set(&mut request, core),
+        (Method::Get, "/network_metrics") => ok_json(&core.status().net_metrics),
         _ => text(StatusCode(404), NOT_FOUND_BODY),
     };
     let _ = request.respond(response);
@@ -137,6 +140,56 @@ fn debug_payload() -> serde_json::Value {
         "debug": crate::app::debug_enabled(),
         "hint": "POST /debug {\"enabled\":true} to toggle verbose logging",
     })
+}
+/// GET /audio shape: persisted audio settings plus the live subsystem state
+/// (downlink/uplink activity, phone mic state, virtual microphone name).
+fn audio_payload(core: &AppCore) -> serde_json::Value {
+    let s = core.status();
+    let settings = core.audio_settings();
+    serde_json::json!({
+        "settings": settings,
+        "audio_stream_active": s.audio_stream_active,
+        "mic_stream_active": s.mic_stream_active,
+        "phone_mic_state": s.phone_mic_state,
+        "phone_mic_detail": s.phone_mic_detail,
+        "virtual_mic_name": s.virtual_mic_name,
+    })
+}
+/// POST /audio handler: merges a partial audio settings object
+/// ({"playback_enabled":bool,"phone_mic_enabled":bool,"quality":"auto|low|
+/// medium|high","bandwidth_management":bool,"network_monitor":bool}),
+/// persists it, and coordinates the phone. 400 on non-JSON or save failure.
+fn audio_set(request: &mut Request, core: &AppCore) -> Response<std::io::Cursor<Vec<u8>>> {
+    use serde::Deserialize;
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct AudioPayload {
+        playback_enabled: Option<bool>,
+        phone_mic_enabled: Option<bool>,
+        quality: Option<String>,
+        bandwidth_management: Option<bool>,
+        network_monitor: Option<bool>,
+    }
+    let body = read_body_bytes(request);
+    let parsed: AudioPayload = match serde_json::from_slice(&body) {
+        Ok(p) => p,
+        Err(_) => {
+            return json(
+                StatusCode(400),
+                &serde_json::json!({"error": "body must be JSON like {\"playback_enabled\":true,\"quality\":\"auto\"}"}),
+            );
+        }
+    };
+    match core.update_audio_settings(crate::audio_settings::AudioPatch {
+        playback_enabled: parsed.playback_enabled,
+        phone_mic_enabled: parsed.phone_mic_enabled,
+        quality: parsed.quality,
+        bandwidth_management: parsed.bandwidth_management,
+        network_monitor: parsed.network_monitor,
+    }) {
+        Ok(settings) => ok_json(&serde_json::json!({"ok": true, "settings": settings})),
+        Err(e) => json(StatusCode(500), &serde_json::json!({"error": e})),
+    }
 }
 /// POST /debug handler: flips verbose logging at runtime from
 /// {"enabled":bool}. Takes effect immediately for all debug_log! calls.

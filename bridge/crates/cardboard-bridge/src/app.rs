@@ -154,9 +154,40 @@ pub struct AppState {
     pub applied_height: i32,
     pub applied_fps: i32,
     pub applied_bitrate_mbps: i32,
-    pub link_test_active: bool,
-    pub link_test_result_mbps: i32,
-    pub link_test_note: String,
+    /// True once one net-stats report arrived (the first only sets a baseline).
+    pub net_stalls_seen: bool,
+    /// Bitrate the user last applied; the bandwidth allocator's ceiling.
+    pub user_bitrate_mbps: i32,
+    // ---- Audio subsystem (see audio/ and audio_settings.rs) ----
+    /// PC -> phone downlink (default OS playback device). Default: enabled.
+    pub audio_playback_enabled: bool,
+    /// Downlink Opus target bitrate derived from the quality preset.
+    pub audio_bitrate_bps: u32,
+    /// Phone -> PC microphone (opt-in; permission requested only when enabled).
+    pub phone_mic_enabled: bool,
+    /// Shared audio/video bandwidth allocator.
+    pub bandwidth_management: bool,
+    /// Continuous background network monitor.
+    pub network_monitor: bool,
+    /// Live: the downlink is capturing and sending right now.
+    pub audio_stream_active: bool,
+    /// Live: the uplink is decoding and feeding the virtual microphone.
+    pub mic_stream_active: bool,
+    /// Phone-reported mic state (see MicState codes in net/telemetry.rs).
+    pub phone_mic_state: u8,
+    /// Extra phone-reported mic detail (error text, "denied via settings", …).
+    pub phone_mic_detail: String,
+    /// Which OS recording device the decoded phone audio feeds, empty when none.
+    pub virtual_mic_name: String,
+    /// Cumulative phone audio playback totals from tag 0x15.
+    pub phone_audio: Option<crate::net_monitor::PhoneAudioTotals>,
+    /// Latest accepted phone telemetry socket address (echo + control target).
+    pub phone_addr: Option<std::net::SocketAddr>,
+    /// Continuous network monitor state + its latest snapshot.
+    pub net_monitor: crate::net_monitor::NetMonitor,
+    pub net_metrics: crate::net_monitor::NetMetricsSnapshot,
+    /// Popup-worthy events waiting for the UI (see alerts.rs).
+    pub alerts: crate::alerts::AlertQueue,
     pub hand_enabled: bool,
     pub hand_overlay: bool,
     pub hand_min_detection: i32,
@@ -214,9 +245,23 @@ impl Default for AppState {
             applied_height: 1620,
             applied_fps: 60,
             applied_bitrate_mbps: 20,
-            link_test_active: false,
-            link_test_result_mbps: 0,
-            link_test_note: String::new(),
+            user_bitrate_mbps: 20,
+            net_stalls_seen: false,
+            audio_playback_enabled: true,
+            audio_bitrate_bps: crate::audio::Quality::default().downlink_bitrate(),
+            phone_mic_enabled: false,
+            bandwidth_management: true,
+            network_monitor: true,
+            audio_stream_active: false,
+            mic_stream_active: false,
+            phone_mic_state: 0,
+            phone_mic_detail: String::new(),
+            virtual_mic_name: String::new(),
+            phone_audio: None,
+            phone_addr: None,
+            net_monitor: crate::net_monitor::NetMonitor::default(),
+            net_metrics: crate::net_monitor::NetMetricsSnapshot::default(),
+            alerts: crate::alerts::AlertQueue::default(),
             hand_enabled: true,
             hand_overlay: true,
             hand_min_detection: 50,
@@ -303,15 +348,68 @@ impl AppState {
     pub fn note_rotation(&mut self, quat: [f32; 4]) {
         self.head_quat = quat;
     }
-    /// Adaptive-bitrate ladder (Mbps) the link test walks one step at a time.
-    pub const BITRATE_TIERS_MBPS: [i32; 4] = [4, 8, 12, 20];
-    /// Records phone decode health for the verdict in link_test_verdict.
-    /// Never pushes bitrate by itself: only the explicit link test does.
+    /// Records phone decode health without changing the encoder. Never
+    /// pushes bitrate by itself: only the bandwidth allocator does.
     pub fn note_net_stats(&mut self, stats: &crate::net::telemetry::NetStats) {
+        // The phone counts a stall when no frame decoded for 3 s: that is an
+        // unexpected video interruption worth surfacing (deduplicated).
+        if stats.stalls > self.net_stalls && self.phone_connected && self.net_stalls_seen {
+            self.alerts.raise(
+                crate::alerts::AlertKind::VideoStreamReset,
+                format!("phone decoder stalled ({} total)", stats.stalls),
+            );
+        }
+        self.net_stalls_seen = true;
         self.net_frames_decoded = stats.frames_decoded;
         self.net_stalls = stats.stalls;
         self.net_decoded_fps = stats.decoded_fps;
         self.packets_total += 1;
+    }
+    /// Folds the phone's mic-permission/capture state (tag 0x14) in and raises
+    /// popup alerts exactly on the transitions that need user action. Same
+    /// state reports are no-ops (UDP retries must not re-alert).
+    pub fn note_mic_status(&mut self, state: u8, aec: bool, ns: bool, agc: bool, detail: &str) {
+        let previous = self.phone_mic_state;
+        self.phone_mic_state = state;
+        self.phone_mic_detail = if detail.is_empty() {
+            format!("aec={} ns={} agc={}", aec as u8, ns as u8, agc as u8)
+        } else {
+            detail.to_string()
+        };
+        use crate::alerts::AlertKind;
+        if previous != state {
+            match state {
+                crate::net::telemetry::MIC_STATE_REQUESTING => {
+                    self.alerts.raise(AlertKind::MicPermissionRequired, String::new());
+                }
+                crate::net::telemetry::MIC_STATE_DENIED => {
+                    self.alerts.raise(AlertKind::MicPermissionDenied, String::new());
+                }
+                crate::net::telemetry::MIC_STATE_BLOCKED => {
+                    self.alerts.raise(AlertKind::MicPermissionBlocked, String::new());
+                }
+                crate::net::telemetry::MIC_STATE_ERROR => {
+                    self.alerts.raise(
+                        AlertKind::AudioInitFailed,
+                        format!("phone microphone capture failed {detail}").trim().to_string(),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    /// Folds the phone's cumulative audio playback totals (tag 0x15) in; the
+    /// network monitor derives underrun rates from deltas.
+    pub fn note_phone_audio(&mut self, totals: crate::net_monitor::PhoneAudioTotals) {
+        self.phone_audio = Some(totals);
+    }
+    /// Records one echo RTT observation into the network monitor.
+    pub fn note_rtt(&mut self, now: Instant, ms: f32) {
+        self.net_monitor.record_rtt(now, ms);
+    }
+    /// Raises a popup-worthy alert (deduplicated in alerts::AlertQueue).
+    pub fn alert(&mut self, kind: crate::alerts::AlertKind, detail: String) {
+        self.alerts.raise(kind, detail);
     }
     /// Remembers the last settings pushed to the driver so partial REST/UI
     /// updates can merge against them. Called by core.apply_settings.
@@ -320,51 +418,7 @@ impl AppState {
         self.applied_height = height;
         self.applied_fps = fps;
         self.applied_bitrate_mbps = bitrate_mbps;
-    }
-    /// Highest tier strictly below `current_mbps`. None at the bottom, in
-    /// which case the verdict keeps the bottom tier.
-    fn next_tier_down(current_mbps: i32) -> Option<i32> {
-        let mut best: Option<i32> = None;
-        for tier in Self::BITRATE_TIERS_MBPS {
-            if tier < current_mbps {
-                best = Some(tier);
-            }
-        }
-        best
-    }
-    /// Lowest tier strictly above `current_mbps`. None at the top, in which
-    /// case the verdict keeps the top tier.
-    fn next_tier_up(current_mbps: i32) -> Option<i32> {
-        for tier in Self::BITRATE_TIERS_MBPS {
-            if tier > current_mbps {
-                return Some(tier);
-            }
-        }
-        None
-    }
-    /// Pure link-test verdict from stall delta + decoded fps vs the applied
-    /// stream fps: new stalls step one tier down, a clean fast link steps one
-    /// up, a slow-but-stall-free link holds. Returns (recommended_mbps, note).
-    /// Called when the core's link test finishes; unit-tested below.
-    pub fn link_test_verdict(
-        stalls_before: u32,
-        stalls_after: u32,
-        decoded_fps: f32,
-        applied_fps: i32,
-        applied_mbps: i32,
-    ) -> (i32, &'static str) {
-        if stalls_after > stalls_before {
-            let rec = Self::next_tier_down(applied_mbps).unwrap_or(Self::BITRATE_TIERS_MBPS[0]);
-            return (rec, "stalls seen during test — recommend lower");
-        }
-        if decoded_fps >= 0.9 * applied_fps.max(1) as f32 {
-            match Self::next_tier_up(applied_mbps) {
-                Some(higher) => (higher, "link clean — can try higher"),
-                None => (applied_mbps, "link clean at top tier"),
-            }
-        } else {
-            (applied_mbps, "no stalls but decode below target — keep current")
-        }
+        self.user_bitrate_mbps = bitrate_mbps;
     }
     /// A config push alone proves nothing about the encoder: the driver may
     /// fail to open the requested codec and produce no frames. The active
@@ -429,8 +483,8 @@ macro_rules! debug_log {
 #[cfg(test)]
 mod tests {
     // State-method tests: ring-log cap, FPS window roll, per-packet tallies,
-    // and the link-test verdict ladder (stalls step down, clean links step
-    // up, top/bottom tiers clamp). Test names read as the spec.
+    // phone telemetry bookkeeping and alert raising. Test names read as the
+    // spec.
     use std::time::Duration;
     use super::*;
     #[test]
@@ -542,41 +596,6 @@ mod tests {
         assert!(
             !s.encoder_active,
             "a stats observation with zero frames keeps the pill off"
-        );
-    }
-    #[test]
-    fn link_test_stalls_recommend_one_tier_down() {
-        assert_eq!(
-            AppState::link_test_verdict(3, 5, 20.0, 60, 20),
-            (12, "stalls seen during test — recommend lower")
-        );
-    }
-    #[test]
-    fn link_test_stalls_at_bottom_recommend_bottom() {
-        assert_eq!(
-            AppState::link_test_verdict(0, 1, 5.0, 60, 4),
-            (4, "stalls seen during test — recommend lower")
-        );
-    }
-    #[test]
-    fn link_test_clean_recommends_one_tier_up() {
-        assert_eq!(
-            AppState::link_test_verdict(2, 2, 59.0, 60, 12),
-            (20, "link clean — can try higher")
-        );
-    }
-    #[test]
-    fn link_test_clean_at_top_stays() {
-        assert_eq!(
-            AppState::link_test_verdict(0, 0, 60.0, 60, 20),
-            (20, "link clean at top tier")
-        );
-    }
-    #[test]
-    fn link_test_low_decode_without_stalls_keeps_current() {
-        assert_eq!(
-            AppState::link_test_verdict(1, 1, 20.0, 60, 12),
-            (12, "no stalls but decode below target — keep current")
         );
     }
 }

@@ -99,7 +99,7 @@ export global BridgeState {
     in-out property <int> sel-alt-thresh: 70;
     in-out property <int> gesture-generation: 0;
 
-    // Stream staged settings & link test.
+    // Stream staged settings.
     in-out property <int> video-width: 2880;
     in-out property <int> video-height: 1620;
     in-out property <int> fps: 60;
@@ -114,8 +114,6 @@ export global BridgeState {
     in-out property <int> encoder-index: 0;
     in-out property <float> net-decoded-fps: 0.0;
     in-out property <int> net-stalls: 0;
-    in-out property <bool> link-test-active: false;
-    in-out property <string> link-test-note: "";
     in-out property <string> phone-ip: "0.0.0.0";
     in-out property <string> log-text: "";
     // Bridge commit number (BRIDGE_BUILD_COUNT) or "dev"; set by main.rs.
@@ -151,7 +149,6 @@ export global BridgeState {
     callback open-steamvr();
     callback dismiss-steamvr-running();
     callback reopen-wizard(int);
-    callback test-link();
     callback hand-toggled(bool);
     callback overlay-toggled(bool);
     callback apply-hand-model(int, int, int);
@@ -200,4 +197,56 @@ export global BridgeState {
         restart-modal-open = false;
         dismiss-restart-modal();
     }
+
+    // ---- Audio subsystem (audio_settings.rs is the persisted truth) ----
+    in-out property <bool> audio-playback-enabled: true;
+    in-out property <string> audio-quality: "auto";
+    in-out property <bool> phone-mic-enabled: false;
+    in-out property <bool> audio-stream-active: false;
+    in-out property <bool> mic-stream-active: false;
+    in-out property <int> phone-mic-state: 0;
+    in-out property <string> phone-mic-note: "";
+    in-out property <string> virtual-mic-name: "";
+    in-out property <bool> bandwidth-management: true;
+    in-out property <bool> network-monitor: true;
+    callback audio-playback-toggled(bool);
+    callback phone-mic-toggled(bool);
+    callback audio-quality-set(string);
+    callback bandwidth-toggled(bool);
+    callback monitor-toggled(bool);
+
+    // Continuous network monitor (1 Hz poller; bounded histories).
+    in-out property <bool> net-metrics-fresh: false;
+    in-out property <[float]> hist-total-tx: [];
+    in-out property <[float]> hist-total-rx: [];
+    in-out property <[float]> hist-tx-audio: [];
+    in-out property <[float]> hist-rx-mic: [];
+    in-out property <[float]> hist-rx-camera: [];
+    in-out property <[float]> hist-video: [];
+    in-out property <[float]> hist-rtt: [];
+    // Chart scale (peak of each series, kept >= 0.001 in Rust) so sparklines
+    // never divide by zero and keep a stable axis within a session.
+    in-out property <float> scale-tx: 1.0;
+    in-out property <float> scale-rx: 1.0;
+    in-out property <float> scale-video: 1.0;
+    in-out property <float> scale-tx-audio: 1.0;
+    in-out property <float> scale-rx-mic: 1.0;
+    in-out property <float> scale-rx-camera: 1.0;
+    in-out property <float> scale-rtt: 1.0;
+    in-out property <string> net-tx-now: "—";
+    in-out property <string> net-rx-now: "—";
+    in-out property <string> net-rtt-now: "—";
+    in-out property <string> net-jitter-now: "—";
+    in-out property <string> net-loss-now: "—";
+    in-out property <string> net-underruns-now: "—";
+    in-out property <string> net-headroom: "—";
+    in-out property <string> net-headroom-note: "";
+    in-out property <bool> net-congested: false;
+
+    // Important-event popup (a separate Slint window, driven from Rust).
+    in-out property <bool> alert-open: false;
+    in-out property <string> alert-kind: "";
+    in-out property <string> alert-severity: "warning";
+    in-out property <string> alert-detail: "";
+    callback dismiss-alert();
 }

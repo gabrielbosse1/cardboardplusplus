@@ -21,6 +21,11 @@ zune-jpeg = "0.5"
 zune-core = "0.5"
 anyhow = "1"
 
+[target.'cfg(windows)'.dependencies]
+# Opening an input stream on the WASAPI render endpoint enables loopback
+# capture of the default output (0.15.3 added WASAPI loopback support).
+cpal = "0.15.3"
+
 [build-dependencies]
 slint-build = { workspace = true }
 embed-resource = "3"

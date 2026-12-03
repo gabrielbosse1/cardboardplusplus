@@ -19,6 +19,9 @@ const RESPAWN_INTERVAL: Duration = Duration::from_secs(5);
 /// MediaPipe + preview decode. The receive thread never decodes; the detect
 /// thread decodes on demand so the UDP drain is never blocked by CPU work.
 type DetectJob = (u16, Arc<Vec<u8>>);
+/// Total camera uplink bytes received; the network monitor derives the
+/// camera bitrate from deltas. Cumulative by design (see audio/stats.rs).
+pub static RX_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Starts the camera pipeline (UDP 42072): a non-blocking receive thread plus
 /// a detect thread connected by a 2-deep latest-wins channel. `client` is the
 /// optional pre-connected MediaPipe sidecar; when None the detect thread
@@ -122,6 +125,7 @@ fn camera_loop(
         loop {
             match sock.recv(&mut buf) {
                 Ok(n) if n > SEQ_HEADER_LEN => {
+                    RX_BYTES.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
                     latest.clear();
                     latest.extend_from_slice(&buf[..n]);
                     got_one = true;
