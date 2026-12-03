@@ -37,7 +37,8 @@ pub struct LinuxVirtualMic {
 }
 
 fn pactl(args: &[&str]) -> io::Result<Output> {
-    let result = Command::new("pactl").args(args).output()?;
+    // C locale: detect() and the module parsing read English labels.
+    let result = Command::new("pactl").args(args).env("LC_ALL", "C").output()?;
     if result.status.success() { return Ok(result); }
     Err(io::Error::new(io::ErrorKind::Other,
         format!("pactl {} failed: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&result.stderr).trim())))

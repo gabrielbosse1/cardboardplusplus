@@ -36,7 +36,8 @@ POST /settings/profile   import a profile document ({\"profile\":{...}}).
 
 GET  /audio    persisted audio settings + live audio state:
        {\"settings\":{\"playback_enabled\":true,\"phone_mic_enabled\":false,
-        \"quality\":\"auto\",\"bandwidth_management\":true,\"network_monitor\":true},
+        \"quality\":\"auto\",\"bandwidth_management\":true,\"network_monitor\":true,
+        \"capture_endpoint\":\"\"},
         \"audio_stream_active\":bool,\"mic_stream_active\":bool,
         \"phone_mic_state\":0-6,\"virtual_mic_name\":\"...\",
         \"virtual_mic_setup_url\":\"\" (official download page of a missing
@@ -44,6 +45,16 @@ GET  /audio    persisted audio settings + live audio state:
 POST /audio    merge audio settings (missing fields keep current values):
        curl -X POST 127.0.0.1:8567/audio -H \"Content-Type: application/json\" \\
             -d '{\"playback_enabled\":true,\"phone_mic_enabled\":false,\"quality\":\"auto\"}'
+       quality: auto (64 kbps) | low (32) | medium (96) | high (128); anything
+       else is refused with 400. capture_endpoint: an id from
+       /audio/capabilities outputs, or \"\" for the system default output.
+GET  /audio/capabilities  live audio capabilities: codecs, rates, channels,
+       quality presets, output devices (stable ids, default flag), current
+       selection + whether it is present, capture status, mic backend.
+GET  /audio/vbcable       VB-CABLE setup state (Windows tutorial).
+POST /audio/vbcable       {\"action\":\"download|cancel|open_installer|open_folder|
+       open_website|open_sound_settings|install_finished|restart_later|
+       start_over\"} (explicit user actions; nothing runs automatically).
 GET  /network_metrics  continuous network monitor snapshot:
        per-direction bitrate (now/avg/peak), RTT, jitter, loss, underruns,
        headroom lower bound + confidence, chart histories.

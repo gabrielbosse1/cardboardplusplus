@@ -1,0 +1,176 @@
+import { Theme } from "tokens.slint";
+import { ChoiceItem } from "state.slint";
+
+// Themed single-choice dropdown for backend-enumerated options (devices,
+// presets). The selected entry is whatever the backend reports
+// (`current-index`); picking an item only emits `picked` — the caller sends
+// it to the backend and the next state push moves the selection, so the
+// control never shows a choice the backend did not accept.
+// Disabled items (e.g. a selected device that vanished) are shown greyed
+// and cannot be picked. Keyboard: Space/Enter opens, Up/Down moves the
+// highlight while closed and picks immediately, Escape closes.
+export component Dropdown inherits Rectangle {
+    in property <[ChoiceItem]> items;
+    in property <int> current-index: -1;
+    in property <bool> enabled: true;
+    in property <string> accessible-name: "";
+    in property <string> placeholder: "—";
+    // Label shown for an item; override to translate ids or add details.
+    pure callback item-text(ChoiceItem) -> string;
+    item-text(it) => { return it.detail == "" ? it.label : it.label + " — " + it.detail; }
+    callback picked(ChoiceItem);
+
+    property <bool> active: root.enabled && root.items.length > 0;
+
+    min-width: 160px;
+    height: 30px;
+    border-radius: Theme.radius-md;
+    background: !root.active ? Theme.control-disabled : (ta.has-hover ? Theme.control-hover : Theme.control-bg);
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus ? Theme.focus-ring : (root.active ? Theme.border-strong : Theme.border);
+    accessible-role: combobox;
+    accessible-label: root.accessible-name;
+    accessible-value: root.current-index >= 0 && root.current-index < root.items.length
+        ? root.item-text(root.items[root.current-index]) : root.placeholder;
+    accessible-enabled: root.active;
+
+    // Next/previous enabled item (skips one disabled entry), no wrapping.
+    function pick-next() {
+        if (root.current-index + 1 < root.items.length && root.items[root.current-index + 1].enabled) {
+            root.picked(root.items[root.current-index + 1]);
+        } else if (root.current-index + 2 < root.items.length && root.items[root.current-index + 2].enabled) {
+            root.picked(root.items[root.current-index + 2]);
+        }
+    }
+    function pick-previous() {
+        if (root.current-index - 1 >= 0 && root.items[root.current-index - 1].enabled) {
+            root.picked(root.items[root.current-index - 1]);
+        } else if (root.current-index - 2 >= 0 && root.items[root.current-index - 2].enabled) {
+            root.picked(root.items[root.current-index - 2]);
+        }
+    }
+
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        enabled: root.active;
+        key-pressed(event) => {
+            if (!root.active) { return reject; }
+            if (event.text == " " || event.text == "\n") {
+                pop.show();
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.pick-next();
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.pick-previous();
+                return accept;
+            }
+            return reject;
+        }
+        ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.active;
+            mouse-cursor: root.active ? MouseCursor.pointer : MouseCursor.default;
+            clicked => {
+                fs.focus();
+                pop.show();
+            }
+        }
+    }
+
+    Text {
+        x: 8px;
+        width: parent.width - 30px;
+        height: 100%;
+        text: root.current-index >= 0 && root.current-index < root.items.length
+            ? root.item-text(root.items[root.current-index]) : root.placeholder;
+        color: !root.active ? Theme.text-disabled
+             : (root.current-index >= 0 && root.current-index < root.items.length && !root.items[root.current-index].enabled) ? Theme.warn
+             : Theme.text-primary;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Image {
+        source: @image-url("icons/chevron-down.svg");
+        width: 12px;
+        height: 12px;
+        x: parent.width - 18px;
+        y: (parent.height - self.height) / 2;
+        colorize: root.active ? Theme.text-secondary : Theme.text-disabled;
+    }
+
+    pop := PopupWindow {
+        x: 0px;
+        y: parent.height + 2px;
+        width: Math.max(parent.width, 220px);
+        height: Math.min(list.preferred-height + 8px, 280px);
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.popover-bg;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            border-radius: Theme.radius-md;
+            clip: true;
+
+            Flickable {
+                width: 100%;
+                height: 100%;
+                viewport-height: list.preferred-height + 8px;
+                list := VerticalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+                    for it[i] in root.items : Rectangle {
+                        height: 28px;
+                        border-radius: Theme.radius-sm;
+                        background: it.enabled && item-ta.has-hover ? Theme.control-hover
+                                  : i == root.current-index ? Theme.accent-subtle : transparent;
+                        accessible-role: list-item;
+                        accessible-label: root.item-text(it);
+                        accessible-enabled: it.enabled;
+
+                        item-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            enabled: it.enabled;
+                            mouse-cursor: it.enabled ? MouseCursor.pointer : MouseCursor.not-allowed;
+                            clicked => {
+                                pop.close();
+                                if (i != root.current-index) {
+                                    root.picked(it);
+                                }
+                            }
+                        }
+
+                        Text {
+                            x: 8px;
+                            width: parent.width - 32px;
+                            height: 100%;
+                            text: root.item-text(it);
+                            color: it.enabled ? Theme.text-primary : Theme.text-disabled;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if i == root.current-index : Image {
+                            source: @image-url("icons/check.svg");
+                            width: 13px;
+                            height: 13px;
+                            x: parent.width - 20px;
+                            y: (parent.height - self.height) / 2;
+                            colorize: Theme.accent;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

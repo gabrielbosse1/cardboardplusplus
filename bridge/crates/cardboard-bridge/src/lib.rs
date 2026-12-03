@@ -14,3 +14,4 @@ pub mod hand_slots;
 pub mod net;
 pub mod net_monitor;
 pub mod ovr_bones;
+pub mod ui_model;

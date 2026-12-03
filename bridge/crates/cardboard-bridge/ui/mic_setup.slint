@@ -1,0 +1,349 @@
+import { BridgeState } from "state.slint";
+import { Theme } from "tokens.slint";
+import { AudioText } from "i18n_audio.slint";
+import { ActionButton, InlineBanner } from "widgets.slint";
+
+// Body paragraph.
+component Para inherits Text {
+    color: Theme.text-secondary;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+// Monospace fact line (file path, signer, device name).
+component Fact inherits Text {
+    color: Theme.text-muted;
+    font-size: 11px;
+    font-family: Theme.font-mono;
+    wrap: word-wrap;
+}
+
+// Step indicator: numbered dots; done steps can be revisited (read-only).
+component StepDots inherits HorizontalLayout {
+    in property <int> current;
+    in property <int> viewing;
+    callback view(int);
+    spacing: 6px;
+    alignment: start;
+    for i in 6 : Rectangle {
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        background: i + 1 == root.viewing ? Theme.accent : i + 1 < root.current ? Theme.ok-subtle : Theme.surface-subtle;
+        border-width: 1px;
+        border-color: i + 1 <= root.current ? Theme.accent : Theme.border;
+        accessible-role: button;
+        accessible-label: AudioText.step-prefix + (i + 1) + ": " + AudioText.step-name(i + 1);
+        accessible-enabled: i + 1 <= root.current;
+        Text {
+            text: i + 1;
+            color: i + 1 == root.viewing ? Theme.on-accent : Theme.text-secondary;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: i + 1 <= root.current;
+            mouse-cursor: i + 1 <= root.current ? MouseCursor.pointer : MouseCursor.default;
+            clicked => { root.view(i + 1); }
+        }
+    }
+}
+
+// Determinate (0..1) or indeterminate (-1) progress bar.
+component Progress inherits Rectangle {
+    in property <float> value: -1;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.surface-subtle;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-value: root.value >= 0 ? Math.round(root.value * 100) + "%" : "";
+    Rectangle {
+        x: root.value >= 0 ? 0px : (parent.width * 0.7) * (Math.mod(animation-tick() / 1ms, 1400) / 1400);
+        width: root.value >= 0 ? parent.width * root.value : parent.width * 0.3;
+        height: 100%;
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+}
+
+// VB-CABLE guide (Windows) / virtual-mic guidance (Linux), as a modal over
+// the hub. The step shown follows the backend state (vbcable_setup.rs);
+// earlier steps can be re-read but actions only appear on the live step.
+// Every action is an explicit click that goes to the backend.
+export component MicSetupModal inherits Rectangle {
+    property <bool> windows: BridgeState.mic-backend == "vb-cable";
+    property <int> viewing: BridgeState.vbc-step;
+    property <bool> live: root.viewing == BridgeState.vbc-step || (BridgeState.vbc-state == "device_detected" && root.viewing == 6);
+    property <string> st: BridgeState.vbc-state;
+
+    changed st => { root.viewing = BridgeState.vbc-step; }
+
+    background: Theme.scrim;
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { BridgeState.vbc-open = false; }
+    }
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                BridgeState.vbc-open = false;
+                return accept;
+            }
+            reject
+        }
+    }
+
+    dialog := Rectangle {
+        width: Math.min(560px, root.width - 48px);
+        height: Math.min(inner.preferred-height, root.height - 48px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius-lg;
+        clip: true;
+        accessible-role: groupbox;
+        accessible-label: AudioText.guide-title;
+
+        TouchArea { width: 100%; height: 100%; }
+
+        inner := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.windows ? AudioText.guide-title : AudioText.linux-title;
+                    color: Theme.text-primary;
+                    font-size: 18px;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                ActionButton {
+                    text: AudioText.close;
+                    clicked => { BridgeState.vbc-open = false; }
+                }
+            }
+
+            // ---------------- Linux / other platforms ----------------
+            if !root.windows : VerticalLayout {
+                spacing: 12px;
+                if BridgeState.mic-backend == "pulse" && BridgeState.mic-backend-available : VerticalLayout {
+                    spacing: 8px;
+                    Para { text: AudioText.linux-ready; }
+                    Fact { text: BridgeState.virtual-mic-name != "" ? BridgeState.virtual-mic-name : "Cardboard++ Microphone"; }
+                    if BridgeState.mic-backend-detail != "" : Fact { text: BridgeState.mic-backend-detail; }
+                }
+                if BridgeState.mic-backend == "pulse" && !BridgeState.mic-backend-available : VerticalLayout {
+                    spacing: 8px;
+                    Para { text: AudioText.linux-missing; }
+                    if BridgeState.mic-backend-detail != "" : InlineBanner { text: BridgeState.mic-backend-detail; tone: "warn"; }
+                }
+                if BridgeState.mic-backend == "" : Para { text: AudioText.unsupported-body; }
+            }
+
+            // ---------------- Windows: VB-CABLE, 6 steps ----------------
+            if root.windows : VerticalLayout {
+                spacing: 12px;
+                StepDots {
+                    current: BridgeState.vbc-state == "device_detected" ? 6 : BridgeState.vbc-step;
+                    viewing: root.viewing;
+                    view(n) => { root.viewing = n; }
+                }
+                Text {
+                    text: AudioText.step-prefix + root.viewing + AudioText.of + "6 — " + AudioText.step-name(root.viewing);
+                    color: Theme.text-primary;
+                    font-size: 14px;
+                    font-weight: 600;
+                }
+
+                // 1. What it is, what will happen, licence.
+                if root.viewing == 1 : VerticalLayout {
+                    spacing: 10px;
+                    Para { text: AudioText.s1-body; }
+                    Para { text: AudioText.s1-terms; }
+                    Fact { text: AudioText.s1-donate; }
+                    if root.live && BridgeState.vbc-detail != "" : InlineBanner {
+                        text: BridgeState.vbc-detail;
+                        tone: "warn";
+                    }
+                    if root.live : HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        ActionButton {
+                            text: AudioText.download-btn;
+                            primary: true;
+                            clicked => { BridgeState.vbc-action("download"); }
+                        }
+                        ActionButton {
+                            text: AudioText.website-btn;
+                            clicked => { BridgeState.vbc-action("open_website"); }
+                        }
+                    }
+                }
+
+                // 2. Download and verification.
+                if root.viewing == 2 : VerticalLayout {
+                    spacing: 10px;
+                    if !root.live : Para { text: AudioText.s1-terms; }
+                    if root.live && BridgeState.vbc-state == "downloading" : VerticalLayout {
+                        spacing: 6px;
+                        Para { text: AudioText.s2-downloading; }
+                        Progress { value: BridgeState.vbc-progress; }
+                        Fact { text: BridgeState.vbc-progress-text; }
+                        HorizontalLayout {
+                            alignment: start;
+                            ActionButton {
+                                text: AudioText.cancel-btn;
+                                clicked => { BridgeState.vbc-action("cancel"); }
+                            }
+                        }
+                    }
+                    if root.live && BridgeState.vbc-state == "downloaded" : VerticalLayout {
+                        spacing: 6px;
+                        Para { text: AudioText.s2-verifying; }
+                        Progress { value: -1; }
+                    }
+                    if root.live && BridgeState.vbc-state == "download_failed" : VerticalLayout {
+                        spacing: 8px;
+                        Para { text: AudioText.s2-failed; }
+                        if BridgeState.vbc-detail != "" : InlineBanner { text: BridgeState.vbc-detail; tone: "err"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            ActionButton {
+                                text: AudioText.retry-btn;
+                                primary: true;
+                                clicked => { BridgeState.vbc-action("download"); }
+                            }
+                            ActionButton {
+                                text: AudioText.website-btn;
+                                clicked => { BridgeState.vbc-action("open_website"); }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Install (by the user, as administrator).
+                if root.viewing == 3 : VerticalLayout {
+                    spacing: 10px;
+                    Para { text: AudioText.s3-body; }
+                    if BridgeState.vbc-download-path != "" : Fact { text: AudioText.file-prefix + BridgeState.vbc-download-path; }
+                    if BridgeState.vbc-verification != "" : Fact { text: AudioText.verified-prefix + BridgeState.vbc-verification; }
+                    if BridgeState.vbc-signer != "" : Fact { text: AudioText.signer-prefix + BridgeState.vbc-signer; }
+                    if root.live && BridgeState.vbc-detail != "" : InlineBanner { text: BridgeState.vbc-detail; tone: "warn"; }
+                    if root.live && BridgeState.vbc-state == "installation_started" : Para { text: AudioText.s3-started; }
+                    if root.live : HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        ActionButton {
+                            text: AudioText.open-installer-btn;
+                            primary: BridgeState.vbc-state == "installer_available";
+                            clicked => { BridgeState.vbc-action("open_installer"); }
+                        }
+                        ActionButton {
+                            text: AudioText.open-folder-btn;
+                            clicked => { BridgeState.vbc-action("open_folder"); }
+                        }
+                        if BridgeState.vbc-state == "installation_started" : ActionButton {
+                            text: AudioText.install-done-btn;
+                            primary: true;
+                            clicked => { BridgeState.vbc-action("install_finished"); }
+                        }
+                    }
+                }
+
+                // 4. Restart (the user's decision; never automatic).
+                if root.viewing == 4 : VerticalLayout {
+                    spacing: 10px;
+                    Para { text: AudioText.s4-body; }
+                    if root.live && BridgeState.vbc-state == "waiting_for_restart" : Para { text: AudioText.s4-waiting; }
+                    if root.live && BridgeState.vbc-state == "error" && BridgeState.vbc-detail != "" : InlineBanner { text: BridgeState.vbc-detail; tone: "err"; }
+                    if root.live : HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        if BridgeState.vbc-state == "restart_required" : ActionButton {
+                            text: AudioText.restart-later-btn;
+                            clicked => { BridgeState.vbc-action("restart_later"); }
+                        }
+                        if BridgeState.vbc-state == "error" : ActionButton {
+                            text: AudioText.start-over-btn;
+                            primary: true;
+                            clicked => { BridgeState.vbc-action("start_over"); }
+                        }
+                        if BridgeState.vbc-state == "error" : ActionButton {
+                            text: AudioText.sound-settings-btn;
+                            clicked => { BridgeState.vbc-action("open_sound_settings"); }
+                        }
+                    }
+                }
+
+                // 5. Device check (endpoint detection is the only success signal).
+                if root.viewing == 5 : VerticalLayout {
+                    spacing: 10px;
+                    if BridgeState.vbc-state == "device_detected" || BridgeState.vbc-state == "ready" : Para {
+                        text: AudioText.s5-detected + BridgeState.vbc-capture-name;
+                        color: Theme.ok;
+                    }
+                    if BridgeState.vbc-state == "unavailable" : VerticalLayout {
+                        spacing: 8px;
+                        Para { text: AudioText.s5-unavailable; }
+                        if BridgeState.vbc-detail != "" : Fact { text: BridgeState.vbc-detail; }
+                        HorizontalLayout {
+                            alignment: start;
+                            ActionButton {
+                                text: AudioText.sound-settings-btn;
+                                primary: true;
+                                clicked => { BridgeState.vbc-action("open_sound_settings"); }
+                            }
+                        }
+                    }
+                    if BridgeState.vbc-state == "device_detected" : HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            text: AudioText.next;
+                            primary: true;
+                            clicked => { root.viewing = 6; }
+                        }
+                    }
+                }
+
+                // 6. Use it.
+                if root.viewing == 6 : VerticalLayout {
+                    spacing: 10px;
+                    if BridgeState.vbc-capture-name != "" : Para {
+                        text: AudioText.s5-detected + BridgeState.vbc-capture-name;
+                        color: Theme.ok;
+                    }
+                    Para { text: AudioText.s6-body; }
+                    Fact { text: AudioText.s1-donate; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        ActionButton {
+                            text: AudioText.close;
+                            primary: true;
+                            clicked => { BridgeState.vbc-open = false; }
+                        }
+                        ActionButton {
+                            text: AudioText.website-btn;
+                            clicked => { BridgeState.vbc-action("open_website"); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

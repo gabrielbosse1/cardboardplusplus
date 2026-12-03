@@ -7,13 +7,14 @@
 //!
 //! Defaults are the product contract: PC audio to the phone ON, phone
 //! microphone OFF (and permission never requested until enabled), Opus,
-//! shared bandwidth management ON, continuous network monitor ON.
+//! shared bandwidth management ON, continuous network monitor ON, PC audio
+//! captured from the system default output device.
 use serde::{Deserialize, Serialize};
 use std::io;
 
 pub const SETTINGS_FILE: &str = "audio_settings.json";
 /// Schema version; a larger version than known leaves defaults untouched.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -30,6 +31,11 @@ pub struct AudioSettings {
     pub bandwidth_management: bool,
     /// Continuous background network monitor.
     pub network_monitor: bool,
+    /// Output device whose mix is sent to the phone, by the stable ID the
+    /// device list reports (PulseAudio sink name / Windows endpoint ID).
+    /// Empty = follow the system default output (schema v3; v2 files load
+    /// with the default).
+    pub capture_endpoint: String,
 }
 
 /// Partial settings change from the UI or REST; None fields keep the
@@ -41,6 +47,24 @@ pub struct AudioPatch {
     pub quality: Option<String>,
     pub bandwidth_management: Option<bool>,
     pub network_monitor: Option<bool>,
+    pub capture_endpoint: Option<String>,
+}
+
+/// Why a settings change was refused. `Invalid` = the request named a
+/// value the backend does not support (nothing saved); `Save` = the file
+/// could not be written (nothing applied).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateError {
+    Invalid(String),
+    Save(String),
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(m) | Self::Save(m) => f.write_str(m),
+        }
+    }
 }
 
 impl Default for AudioSettings {
@@ -52,17 +76,18 @@ impl Default for AudioSettings {
             quality: "auto".into(),
             bandwidth_management: true,
             network_monitor: true,
+            capture_endpoint: String::new(),
         }
     }
 }
 
 impl AudioSettings {
-    /// Normalized quality preset (`crate::audio::Quality`); unknown persisted
-    /// values fall back to Auto.
+    /// Normalized quality preset (`crate::audio::Quality`). A persisted
+    /// value this build does not know (hand edit, newer version) loads as
+    /// Auto; user input is validated before it is saved.
     pub fn quality(&self) -> crate::audio::Quality {
-        crate::audio::Quality::from_str(&self.quality)
+        crate::audio::Quality::parse(&self.quality).unwrap_or_default()
     }
-
 
     /// Loads settings from the user data dir. Any load failure returns the
     /// defaults (with the corrupt file preserved for diagnosis) so a broken
@@ -114,6 +139,23 @@ mod tests {
         assert_eq!(s.quality, "auto");
         assert!(s.bandwidth_management);
         assert!(s.network_monitor);
+        assert!(s.capture_endpoint.is_empty(), "PC audio follows the system default output");
+    }
+
+    #[test]
+    fn v2_schema_keeps_choices_and_defaults_the_endpoint() {
+        let dir = tmpdir("v2");
+        std::fs::write(
+            dir.join(SETTINGS_FILE),
+            br#"{"version":2,"playback_enabled":true,"phone_mic_enabled":true,"quality":"high","bandwidth_management":false,"network_monitor":true}"#,
+        )
+        .unwrap();
+        let (s, note) = AudioSettings::load(&dir);
+        assert!(note.is_none());
+        assert!(s.phone_mic_enabled);
+        assert_eq!(s.quality(), crate::audio::Quality::High);
+        assert!(!s.bandwidth_management);
+        assert_eq!(s.capture_endpoint, "");
     }
 
     #[test]
@@ -160,6 +202,7 @@ mod tests {
         let mut s = AudioSettings::default();
         s.phone_mic_enabled = true;
         s.quality = "high".into();
+        s.capture_endpoint = "alsa_output.usb-headset.analog-stereo".into();
         s.save(&dir).unwrap();
         assert!(!dir.join(format!("{SETTINGS_FILE}.tmp")).exists(), "no temp file left behind");
         let (loaded, _) = AudioSettings::load(&dir);

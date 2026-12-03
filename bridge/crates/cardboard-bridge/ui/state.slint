@@ -9,6 +9,37 @@ export struct SettingsOptionModel {
     current: bool,
 }
 
+// One entry of a backend-enumerated finite choice (device, quality preset).
+// `enabled: false` entries are shown but cannot be picked (e.g. a selected
+// device that is no longer present).
+export struct ChoiceItem {
+    id: string,
+    label: string,
+    detail: string,
+    enabled: bool,
+}
+
+// One line of a time chart. `commands` is an SVG path in a 120 x 100
+// viewbox built in Rust (gaps = new "M" segments, never zeros); `key` names
+// the legend entry (translated in Slint); `values` = one read-out per bin.
+export struct ChartSeries {
+    key: string,
+    tone: int,
+    commands: string,
+    latest: string,
+    values: [string],
+}
+
+// One time chart: 120 one-second bins ending now on a 0..max axis with
+// "nice" tick labels already formatted with their unit.
+export struct ChartData {
+    key: string,
+    y-max-label: string,
+    y-mid-label: string,
+    series: [ChartSeries],
+    empty: bool,
+}
+
 export struct SettingsRowModel {
     id: string,
     label: string,
@@ -201,6 +232,24 @@ export global BridgeState {
     // ---- Audio subsystem (audio_settings.rs is the persisted truth) ----
     in-out property <bool> audio-playback-enabled: true;
     in-out property <string> audio-quality: "auto";
+    // Quality presets from the backend (id = persisted key).
+    in-out property <[ChoiceItem]> audio-quality-options: [];
+    in-out property <int> audio-quality-index: -1;
+    // Output devices the PC audio can be captured from (live enumeration;
+    // first entry = follow the system default). A selection that vanished
+    // stays listed, disabled, so it is explained rather than hidden.
+    in-out property <[ChoiceItem]> audio-outputs: [];
+    in-out property <int> audio-output-index: -1;
+    in-out property <bool> audio-output-missing: false;
+    in-out property <string> audio-outputs-error: "";
+    // What the downlink is doing right now.
+    in-out property <string> audio-capture-name: "";
+    in-out property <string> audio-capture-error: "";
+    in-out property <string> audio-capture-backend: "";
+    in-out property <int> audio-bitrate-applied-kbps: 0;
+    // Result of the last settings change, after the backend answered.
+    in-out property <string> audio-feedback: "";
+    in-out property <bool> audio-feedback-error: false;
     in-out property <bool> phone-mic-enabled: false;
     in-out property <bool> audio-stream-active: false;
     in-out property <bool> mic-stream-active: false;
@@ -211,32 +260,42 @@ export global BridgeState {
     // Windows); empty when nothing is missing.
     in-out property <string> virtual-mic-setup-url: "";
     callback open-virtual-mic-setup();
+    // Virtual-microphone backend: "pulse" | "vb-cable" | "" (unsupported).
+    in-out property <string> mic-backend: "";
+    in-out property <bool> mic-backend-available: false;
+    in-out property <string> mic-backend-detail: "";
     in-out property <bool> bandwidth-management: true;
     in-out property <bool> network-monitor: true;
     callback audio-playback-toggled(bool);
     callback phone-mic-toggled(bool);
     callback audio-quality-set(string);
+    callback audio-output-set(string);
     callback bandwidth-toggled(bool);
     callback monitor-toggled(bool);
+    // Diagnostics (pre-formatted in Rust; "—" = no data).
+    in-out property <string> diag-uplink-loss: "—";
+    in-out property <string> diag-downlink-loss: "—";
+    in-out property <string> diag-restarts: "—";
+    in-out property <string> diag-mic-dropped: "—";
+    in-out property <string> diag-codec: "";
+
+    // ---- VB-CABLE setup tutorial (Windows; vbcable_setup.rs) ----
+    in-out property <string> vbc-state: "not_required";
+    in-out property <int> vbc-step: 1;
+    in-out property <string> vbc-detail: "";
+    // 0..1 while the size is known, -1 otherwise.
+    in-out property <float> vbc-progress: -1;
+    in-out property <string> vbc-progress-text: "";
+    in-out property <string> vbc-download-path: "";
+    in-out property <string> vbc-verification: "";
+    in-out property <string> vbc-signer: "";
+    in-out property <string> vbc-capture-name: "";
+    in-out property <bool> vbc-open: false;
+    callback vbc-action(string);
 
     // Continuous network monitor (1 Hz poller; bounded histories).
     in-out property <bool> net-metrics-fresh: false;
-    in-out property <[float]> hist-total-tx: [];
-    in-out property <[float]> hist-total-rx: [];
-    in-out property <[float]> hist-tx-audio: [];
-    in-out property <[float]> hist-rx-mic: [];
-    in-out property <[float]> hist-rx-camera: [];
-    in-out property <[float]> hist-video: [];
-    in-out property <[float]> hist-rtt: [];
-    // Chart scale (peak of each series, kept >= 0.001 in Rust) so sparklines
-    // never divide by zero and keep a stable axis within a session.
-    in-out property <float> scale-tx: 1.0;
-    in-out property <float> scale-rx: 1.0;
-    in-out property <float> scale-video: 1.0;
-    in-out property <float> scale-tx-audio: 1.0;
-    in-out property <float> scale-rx-mic: 1.0;
-    in-out property <float> scale-rx-camera: 1.0;
-    in-out property <float> scale-rtt: 1.0;
+    in-out property <[ChartData]> net-charts: [];
     in-out property <string> net-tx-now: "—";
     in-out property <string> net-rx-now: "—";
     in-out property <string> net-rtt-now: "—";

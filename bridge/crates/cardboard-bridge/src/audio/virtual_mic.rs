@@ -228,13 +228,13 @@ mod tests {
         let err = MissingDependency {
             product: "VB-CABLE",
             vendor: "VB-Audio Software",
-            url: "https://vb-cable.com/",
+            url: crate::audio::vbcable_download::OFFICIAL_PAGE,
             detail: "not installed".into(),
         }
         .into_io_error();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
         assert_eq!(err.to_string(), "not installed");
-        assert_eq!(missing_dependency(&err).map(|m| m.url), Some("https://vb-cable.com/"));
+        assert_eq!(missing_dependency(&err).map(|m| m.url), Some(crate::audio::vbcable_download::OFFICIAL_PAGE));
         assert!(missing_dependency(&io::Error::new(io::ErrorKind::NotFound, "plain")).is_none());
         assert!(missing_dependency(&io::Error::from(io::ErrorKind::NotFound)).is_none());
     }

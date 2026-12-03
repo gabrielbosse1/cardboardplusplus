@@ -2,7 +2,7 @@
 //! phone microphone is delivered through.
 //!
 //! VB-CABLE is a product of VB-Audio Software (Vincent Burel), distributed as
-//! donationware from <https://vb-cable.com/>. Cardboard++ does not ship,
+//! donationware from <https://vb-audio.com/Cable/>. Cardboard++ does not ship,
 //! modify or rebrand it: the user installs VB-Audio's own package, and the
 //! bridge plays the decoded phone microphone into the cable's playback side
 //! ("CABLE Input") like any media player would. Applications record the
@@ -33,7 +33,7 @@ pub const PRODUCT: &str = "VB-CABLE";
 pub const VENDOR: &str = "VB-Audio Software";
 /// Official product/download page (VB-Audio's distribution terms ask
 /// integrators to point here).
-pub const DOWNLOAD_URL: &str = "https://vb-cable.com/";
+pub const DOWNLOAD_URL: &str = crate::audio::vbcable_download::OFFICIAL_PAGE;
 /// `PKEY_DeviceInterface_FriendlyName` of both cable endpoints.
 pub const ADAPTER_NAME: &str = "VB-Audio Virtual Cable";
 /// `PKEY_Device_DeviceDesc` of the playback pin the bridge renders into.
@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(identify(&others), Err(DiscoveryError::NotInstalled));
         assert_eq!(identify(&[]), Err(DiscoveryError::NotInstalled));
         let msg = DiscoveryError::NotInstalled.to_string();
-        assert!(msg.contains("https://vb-cable.com/") && msg.contains("VB-Audio") && msg.contains("donationware"), "{msg}");
+        assert!(msg.contains(DOWNLOAD_URL) && msg.contains("VB-Audio") && msg.contains("donationware"), "{msg}");
     }
 
     #[test]

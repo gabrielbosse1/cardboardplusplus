@@ -34,6 +34,9 @@ pub fn handle(mut request: Request, core: &AppCore) {
         (Method::Post, "/debug") => set_debug(&mut request),
         (Method::Get, "/audio") => ok_json(&audio_payload(core)),
         (Method::Post, "/audio") => audio_set(&mut request, core),
+        (Method::Get, "/audio/capabilities") => ok_json(&core.audio_capabilities()),
+        (Method::Get, "/audio/vbcable") => ok_json(&core.vbcable_view()),
+        (Method::Post, "/audio/vbcable") => vbcable_action(&mut request, core),
         (Method::Get, "/network_metrics") => ok_json(&core.status().net_metrics),
         _ => text(StatusCode(404), NOT_FOUND_BODY),
     };
@@ -158,8 +161,11 @@ fn audio_payload(core: &AppCore) -> serde_json::Value {
 }
 /// POST /audio handler: merges a partial audio settings object
 /// ({"playback_enabled":bool,"phone_mic_enabled":bool,"quality":"auto|low|
-/// medium|high","bandwidth_management":bool,"network_monitor":bool}),
-/// persists it, and coordinates the phone. 400 on non-JSON or save failure.
+/// medium|high","bandwidth_management":bool,"network_monitor":bool,
+/// "capture_endpoint":"<output device id>|\"\" for the system default"}),
+/// persists it, and coordinates the phone. 400 on non-JSON or an
+/// unsupported value (unknown quality, unlisted device), 500 when the file
+/// cannot be saved.
 fn audio_set(request: &mut Request, core: &AppCore) -> Response<std::io::Cursor<Vec<u8>>> {
     use serde::Deserialize;
     #[derive(Deserialize, Default)]
@@ -170,6 +176,7 @@ fn audio_set(request: &mut Request, core: &AppCore) -> Response<std::io::Cursor<
         quality: Option<String>,
         bandwidth_management: Option<bool>,
         network_monitor: Option<bool>,
+        capture_endpoint: Option<String>,
     }
     let body = read_body_bytes(request);
     let parsed: AudioPayload = match serde_json::from_slice(&body) {
@@ -187,9 +194,29 @@ fn audio_set(request: &mut Request, core: &AppCore) -> Response<std::io::Cursor<
         quality: parsed.quality,
         bandwidth_management: parsed.bandwidth_management,
         network_monitor: parsed.network_monitor,
+        capture_endpoint: parsed.capture_endpoint,
     }) {
         Ok(settings) => ok_json(&serde_json::json!({"ok": true, "settings": settings})),
-        Err(e) => json(StatusCode(500), &serde_json::json!({"error": e})),
+        Err(e @ crate::audio_settings::UpdateError::Invalid(_)) => json(StatusCode(400), &serde_json::json!({"error": e.to_string()})),
+        Err(e) => json(StatusCode(500), &serde_json::json!({"error": e.to_string()})),
+    }
+}
+/// POST /audio/vbcable {"action": "download|cancel|open_installer|
+/// open_folder|open_website|open_sound_settings|install_finished|
+/// restart_later|start_over"}: one explicit VB-CABLE tutorial action.
+/// Answers with the resulting setup view; 400 when the action is refused.
+fn vbcable_action(request: &mut Request, core: &AppCore) -> Response<std::io::Cursor<Vec<u8>>> {
+    #[derive(serde::Deserialize)]
+    struct Body {
+        action: String,
+    }
+    let body = read_body_bytes(request);
+    let Ok(parsed) = serde_json::from_slice::<Body>(&body) else {
+        return json(StatusCode(400), &serde_json::json!({"error": "body must be JSON like {\"action\":\"download\"}"}));
+    };
+    match core.vbcable_action(&parsed.action) {
+        Ok(()) => ok_json(&serde_json::json!({"ok": true, "setup": core.vbcable_view()})),
+        Err(e) => json(StatusCode(400), &serde_json::json!({"error": e, "setup": core.vbcable_view()})),
     }
 }
 /// POST /debug handler: flips verbose logging at runtime from

@@ -1,0 +1,270 @@
+import { BridgeState, ChoiceItem } from "state.slint";
+import { Theme } from "tokens.slint";
+import { I18n } from "i18n.slint";
+import { AudioText } from "i18n_audio.slint";
+import { Divider, SectionHeader, StateTag, InlineBanner, ActionButton, TelemetryCell, ToggleRow } from "widgets.slint";
+import { Dropdown } from "dropdown.slint";
+import { TimeChart } from "charts.slint";
+
+// Label + description on the left, a control on the right: the same shape
+// as ToggleRow so every audio setting lines up.
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> description;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: Theme.text-primary;
+            font-size: 13px;
+            font-weight: 500;
+        }
+        Text {
+            text: root.description;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        width: 260px;
+        @children
+    }
+}
+
+// Small status line: coloured dot + text.
+component StatusLine inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> tone: "muted"; // "ok" | "warn" | "err" | "muted"
+    spacing: 8px;
+    Rectangle {
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        y: (parent.height - self.height) / 2;
+        background: root.tone == "ok" ? Theme.ok : root.tone == "warn" ? Theme.warn : root.tone == "err" ? Theme.err : Theme.text-muted;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Theme.text-secondary;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}
+
+// Audio settings + live network monitor for the General tab. Every value
+// comes from the backend (BridgeState is pushed from Rust at 1 Hz and after
+// each change); controls only send requests.
+export component AudioSection inherits VerticalLayout {
+    spacing: 12px;
+
+    SectionHeader {
+        title: I18n.section-audio;
+        subtitle: I18n.audio-desc;
+    }
+
+    ToggleRow {
+        label: I18n.audio-playback-label;
+        description: I18n.audio-playback-desc;
+        checked <=> BridgeState.audio-playback-enabled;
+        toggled(b) => { BridgeState.audio-playback-toggled(b); }
+    }
+
+    SettingRow {
+        label: AudioText.output-label;
+        description: AudioText.output-desc;
+        Dropdown {
+            accessible-name: AudioText.output-label;
+            items: BridgeState.audio-outputs;
+            current-index: BridgeState.audio-output-index;
+            enabled: BridgeState.audio-playback-enabled;
+            item-text(it) => {
+                if (it.id == "") {
+                    return it.detail == "" ? AudioText.output-default : AudioText.output-default + " (" + it.detail + ")";
+                }
+                if (!it.enabled) {
+                    return AudioText.output-missing;
+                }
+                return it.label;
+            }
+            picked(it) => { BridgeState.audio-output-set(it.id); }
+        }
+    }
+
+    if BridgeState.audio-output-missing : InlineBanner {
+        text: AudioText.output-missing-note;
+        tone: "warn";
+    }
+    if BridgeState.audio-outputs-error != "" : InlineBanner {
+        text: AudioText.outputs-error-prefix + BridgeState.audio-outputs-error;
+        tone: "err";
+    }
+    if BridgeState.audio-playback-enabled && BridgeState.audio-capture-name != "" : StatusLine {
+        text: AudioText.capturing-prefix + BridgeState.audio-capture-name;
+        tone: BridgeState.audio-stream-active ? "ok" : "muted";
+    }
+    if BridgeState.audio-playback-enabled && BridgeState.audio-capture-error != "" && !BridgeState.audio-output-missing : StatusLine {
+        text: AudioText.capture-error-prefix + BridgeState.audio-capture-error;
+        tone: "warn";
+    }
+
+    SettingRow {
+        label: AudioText.quality-label;
+        description: AudioText.quality-desc;
+        Dropdown {
+            accessible-name: AudioText.quality-label;
+            items: BridgeState.audio-quality-options;
+            current-index: BridgeState.audio-quality-index;
+            item-text(it) => { return it.label; }
+            picked(it) => { BridgeState.audio-quality-set(it.id); }
+        }
+    }
+
+    // Outcome of the last change, as reported by the backend.
+    if BridgeState.audio-feedback != "" : HorizontalLayout {
+        alignment: end;
+        StateTag {
+            text: BridgeState.audio-feedback-error ? BridgeState.audio-feedback : AudioText.saved;
+            tone: BridgeState.audio-feedback-error ? "err" : "ok";
+        }
+    }
+
+    ToggleRow {
+        label: I18n.phone-mic-label;
+        description: I18n.phone-mic-desc;
+        checked <=> BridgeState.phone-mic-enabled;
+        toggled(b) => { BridgeState.phone-mic-toggled(b); }
+    }
+
+    // Virtual-microphone backend: shown whether or not the mic is on, so
+    // a missing component is visible before the user needs it.
+    HorizontalLayout {
+        spacing: 12px;
+        StatusLine {
+            horizontal-stretch: 1;
+            text: AudioText.mic-backend-label + ": "
+                + (BridgeState.mic-backend == "" ? AudioText.mic-unsupported
+                   : BridgeState.mic-backend-available
+                     ? (BridgeState.mic-backend == "pulse" ? AudioText.mic-ready-pulse : AudioText.mic-ready-vbc)
+                       + (BridgeState.mic-backend-detail != "" ? " — " + BridgeState.mic-backend-detail : "")
+                     : AudioText.mic-missing + (BridgeState.mic-backend-detail != "" ? " — " + BridgeState.mic-backend-detail : ""));
+            tone: BridgeState.mic-backend == "" ? "muted" : BridgeState.mic-backend-available ? "ok" : "warn";
+        }
+        if BridgeState.mic-backend != "" : ActionButton {
+            text: BridgeState.mic-backend-available ? AudioText.mic-guide-btn : AudioText.mic-setup-btn;
+            primary: !BridgeState.mic-backend-available;
+            clicked => { BridgeState.open-virtual-mic-setup(); }
+        }
+    }
+
+    // Phone mic live state (only meaningful while enabled).
+    if BridgeState.phone-mic-enabled : VerticalLayout {
+        spacing: 2px;
+        StatusLine {
+            text: BridgeState.phone-mic-state == 3 ? I18n.phone-mic-active
+                : BridgeState.phone-mic-state == 2 ? I18n.phone-mic-granted
+                : BridgeState.phone-mic-state == 1 ? I18n.phone-mic-waiting
+                : BridgeState.phone-mic-state == 4 ? I18n.phone-mic-denied
+                : BridgeState.phone-mic-state == 5 ? I18n.phone-mic-blocked
+                : BridgeState.phone-mic-state == 6 ? I18n.phone-mic-error
+                : I18n.phone-mic-idle;
+            tone: BridgeState.phone-mic-state == 3 ? "ok" : BridgeState.phone-mic-state >= 4 ? "err" : "warn";
+        }
+        if BridgeState.virtual-mic-name != "" : Text {
+            text: I18n.virtual-mic-prefix + BridgeState.virtual-mic-name;
+            color: Theme.text-muted;
+            font-size: 11px;
+            font-family: Theme.font-mono;
+            overflow: elide;
+        }
+    }
+
+    ToggleRow {
+        label: I18n.bandwidth-label;
+        description: I18n.bandwidth-desc;
+        checked <=> BridgeState.bandwidth-management;
+        toggled(b) => { BridgeState.bandwidth-toggled(b); }
+    }
+
+    ToggleRow {
+        label: I18n.monitor-label;
+        description: I18n.monitor-desc;
+        checked <=> BridgeState.network-monitor;
+        toggled(b) => { BridgeState.monitor-toggled(b); }
+    }
+
+    Divider {}
+
+    // Continuous network monitor: measured rates, RTT, loss and headroom.
+    SectionHeader {
+        title: I18n.section-network;
+        if BridgeState.net-congested : StateTag {
+            text: I18n.net-congested-tag;
+            tone: "warn";
+        }
+    }
+
+    if !BridgeState.net-metrics-fresh : Text {
+        text: I18n.net-no-data;
+        color: Theme.text-muted;
+        font-size: 12px;
+    }
+
+    if BridgeState.net-metrics-fresh : VerticalLayout {
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            TelemetryCell { label: I18n.net-tx-label; value: BridgeState.net-tx-now; tone: "normal"; }
+            TelemetryCell { label: I18n.net-rx-label; value: BridgeState.net-rx-now; tone: "normal"; }
+            TelemetryCell { label: I18n.net-rtt-label; value: BridgeState.net-rtt-now; tone: BridgeState.net-congested ? "warn" : "normal"; }
+            TelemetryCell { label: I18n.net-jitter-label; value: BridgeState.net-jitter-now; tone: "normal"; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            TelemetryCell { label: I18n.net-loss-label; value: BridgeState.net-loss-now; tone: BridgeState.net-congested ? "warn" : "normal"; }
+            TelemetryCell { label: I18n.net-underruns-label; value: BridgeState.net-underruns-now; tone: BridgeState.net-congested ? "warn" : "normal"; }
+            TelemetryCell { label: I18n.net-headroom-label; value: BridgeState.net-headroom; tone: BridgeState.net-congested ? "err" : "normal"; }
+        }
+        Text {
+            text: BridgeState.net-headroom-note + " · " + AudioText.chart-gap-note;
+            color: Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+
+    // Charts stay visible (with gaps) even when the latest sample is stale.
+    for c in BridgeState.net-charts : TimeChart {
+        data: c;
+    }
+
+    // Audio diagnostics (measured over the monitor window).
+    VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: AudioText.diag-title;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            TelemetryCell { label: AudioText.diag-uplink-loss; value: BridgeState.diag-uplink-loss; tone: "normal"; }
+            TelemetryCell { label: AudioText.diag-downlink-loss; value: BridgeState.diag-downlink-loss; tone: "normal"; }
+            TelemetryCell { label: AudioText.diag-restarts; value: BridgeState.diag-restarts; tone: "normal"; }
+            TelemetryCell { label: AudioText.diag-mic-dropped; value: BridgeState.diag-mic-dropped; tone: "normal"; }
+        }
+        if BridgeState.diag-codec != "" : Text {
+            text: BridgeState.diag-codec;
+            color: Theme.text-muted;
+            font-size: 11px;
+            font-family: Theme.font-mono;
+            wrap: word-wrap;
+        }
+    }
+}

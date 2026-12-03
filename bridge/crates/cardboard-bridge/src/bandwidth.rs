@@ -142,7 +142,7 @@ fn next_tier_up(current: i32) -> Option<i32> {
 /// Wire reservation the downlink audio currently occupies (video is the
 /// variable load; audio must keep flowing even at the bottom tier).
 pub fn audio_reservation_kbps(metrics: &NetMetricsSnapshot) -> u64 {
-    (metrics.tx_audio_kbps.max(0.0) as u64).max(crate::audio::Quality::default().downlink_wire_bps() / 1000)
+    (metrics.tx_audio_kbps.unwrap_or(0.0).max(0.0) as u64).max(crate::audio::Quality::default().downlink_wire_bps() / 1000)
 }
 
 #[cfg(test)]

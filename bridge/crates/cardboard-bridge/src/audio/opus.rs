@@ -12,6 +12,7 @@ pub const MAX_PACKET_BYTES: usize = 1275;
 const OPUS_APPLICATION_AUDIO: i32 = 2049;
 const OPUS_APPLICATION_VOIP: i32 = 2048;
 const OPUS_SET_BITRATE_REQUEST: i32 = 4002;
+const OPUS_GET_BITRATE_REQUEST: i32 = 4003;
 const OPUS_SET_COMPLEXITY_REQUEST: i32 = 4010;
 
 extern "C" {
@@ -56,6 +57,21 @@ impl Encoder {
             check(opus_encoder_ctl(encoder.ptr.as_ptr(), OPUS_SET_COMPLEXITY_REQUEST, 5_i32))?;
         }
         Ok(encoder)
+    }
+
+    /// Changes the target bitrate of the running encoder (same bounds as
+    /// `new`); takes effect from the next frame, without a stream restart.
+    pub fn set_bitrate(&mut self, bitrate: u32) -> Result<(), CodecError> {
+        if !(6_000..=256_000).contains(&bitrate) { return Err(CodecError(-1)); }
+        unsafe { check(opus_encoder_ctl(self.ptr.as_ptr(), OPUS_SET_BITRATE_REQUEST, bitrate as i32))?; }
+        Ok(())
+    }
+
+    /// The bitrate libopus reports it is targeting.
+    pub fn bitrate(&self) -> Result<u32, CodecError> {
+        let mut value: i32 = 0;
+        unsafe { check(opus_encoder_ctl(self.ptr.as_ptr(), OPUS_GET_BITRATE_REQUEST, &mut value as *mut i32))?; }
+        Ok(value.max(0) as u32)
     }
 
     pub fn encode(&mut self, samples: &[f32]) -> Result<Vec<u8>, CodecError> {
@@ -117,6 +133,23 @@ mod tests {
             assert!(decoder.decode(Some(&[])).is_err());
             assert!(decoder.decode(Some(&vec![0; MAX_PACKET_BYTES + 1])).is_err());
         }
+    }
+    #[test]
+    fn bitrate_changes_apply_to_the_running_encoder() {
+        let mut encoder = Encoder::new(Channels::Stereo, 128_000).unwrap();
+        assert_eq!(encoder.bitrate().unwrap(), 128_000);
+        let noise = |seed: usize| -> Vec<f32> {
+            (0..SAMPLES_PER_FRAME * 2).map(|i| ((((i + seed) * 7919) % 1000) as f32 / 1000.0 - 0.5) * 0.8).collect()
+        };
+        let bytes = |enc: &mut Encoder| -> usize { (0..25).map(|f| enc.encode(&noise(f * 31)).unwrap().len()).sum() };
+        let high = bytes(&mut encoder);
+        encoder.set_bitrate(32_000).unwrap();
+        assert_eq!(encoder.bitrate().unwrap(), 32_000);
+        let low = bytes(&mut encoder);
+        assert!(low * 2 < high, "32 kbps must produce far smaller packets than 128 kbps ({low} vs {high})");
+        assert!(encoder.set_bitrate(1_000).is_err());
+        assert!(encoder.set_bitrate(1_000_000).is_err());
+        assert_eq!(encoder.bitrate().unwrap(), 32_000, "a rejected change keeps the previous bitrate");
     }
     #[test]
     fn invalid_input_is_rejected_and_reinitialization_is_safe() {

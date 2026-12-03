@@ -163,6 +163,16 @@ pub struct AppState {
     pub audio_playback_enabled: bool,
     /// Downlink Opus target bitrate derived from the quality preset.
     pub audio_bitrate_bps: u32,
+    /// Persisted capture device selection (stable ID; empty = default).
+    pub audio_capture_endpoint: String,
+    /// What the downlink is capturing right now (written by the downlink).
+    pub audio_capture: crate::audio::devices::CaptureStatus,
+    /// Latest output-device enumeration (device monitor thread).
+    pub audio_outputs: Vec<crate::audio::devices::OutputDevice>,
+    pub audio_outputs_error: String,
+    /// Virtual-microphone backend availability, refreshed by the device
+    /// monitor whether or not the microphone is enabled.
+    pub mic_backend: MicBackendStatus,
     /// Phone -> PC microphone (opt-in; permission requested only when enabled).
     pub phone_mic_enabled: bool,
     /// Shared audio/video bandwidth allocator.
@@ -252,6 +262,11 @@ impl Default for AppState {
             net_stalls_seen: false,
             audio_playback_enabled: true,
             audio_bitrate_bps: crate::audio::Quality::default().downlink_bitrate(),
+            audio_capture_endpoint: String::new(),
+            audio_capture: Default::default(),
+            audio_outputs: Vec::new(),
+            audio_outputs_error: String::new(),
+            mic_backend: MicBackendStatus::default(),
             phone_mic_enabled: false,
             bandwidth_management: true,
             network_monitor: true,
@@ -634,4 +649,17 @@ mod tests {
             "a stats observation with zero frames keeps the pill off"
         );
     }
+}
+
+/// Which virtual-microphone backend this platform uses and whether it can
+/// be used right now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct MicBackendStatus {
+    /// "pulse" (PulseAudio / PipeWire-Pulse), "vb-cable", or "" before the
+    /// first check / on unsupported platforms.
+    pub backend: &'static str,
+    pub available: bool,
+    /// Server name ("PulseAudio (on PipeWire 1.0.5)") or capture endpoint
+    /// name when available; the reason when not.
+    pub detail: String,
 }

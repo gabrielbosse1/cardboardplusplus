@@ -337,7 +337,8 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     {
         let core = std::sync::Arc::clone(core);
         let setup_core = core.clone();
-        ui.global::<BridgeState>().on_open_virtual_mic_setup(move || open_virtual_mic_setup(&setup_core));
+        let weak = ui.as_weak();
+        ui.global::<BridgeState>().on_open_virtual_mic_setup(move || open_virtual_mic_setup(&setup_core, &weak));
         ui.global::<BridgeState>().on_phone_mic_toggled(move |enabled| {
             // Opt-in only: this is the sole path that ever asks the phone to
             // request the RECORD_AUDIO permission (a bridge control datagram;
@@ -352,12 +353,39 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     }
     {
         let core = std::sync::Arc::clone(core);
+        let weak = ui.as_weak();
         ui.global::<BridgeState>().on_audio_quality_set(move |quality| {
-            if let Err(e) = core.update_audio_settings(audio_settings::AudioPatch {
+            let result = core.update_audio_settings(audio_settings::AudioPatch {
                 quality: Some(quality.to_string()),
                 ..Default::default()
-            }) {
-                core.push_log(format!("audio: {e}"));
+            });
+            report_audio_change(&core, &weak, result);
+        });
+    }
+    {
+        // Capture device: the id comes from the backend's own enumeration;
+        // the backend re-validates it against the live list before saving.
+        let core = std::sync::Arc::clone(core);
+        let weak = ui.as_weak();
+        ui.global::<BridgeState>().on_audio_output_set(move |id| {
+            let result = core.update_audio_settings(audio_settings::AudioPatch {
+                capture_endpoint: Some(id.to_string()),
+                ..Default::default()
+            });
+            report_audio_change(&core, &weak, result);
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        let weak = ui.as_weak();
+        ui.global::<BridgeState>().on_vbc_action(move |action| {
+            let result = core.vbcable_action(action.as_str());
+            if let Some(ui) = weak.upgrade() {
+                let state = ui.global::<BridgeState>();
+                push_vbcable_state(&core, &state);
+                if let Err(e) = result {
+                    state.set_vbc_detail(e.into());
+                }
             }
         });
     }
@@ -610,6 +638,7 @@ fn seed_staged_ui(ui: &MainWindow, core: &AppCore) {
     state.set_phone_mic_enabled(audio.phone_mic_enabled);
     state.set_bandwidth_management(audio.bandwidth_management);
     state.set_network_monitor(audio.network_monitor);
+    push_audio_state(core, &state);
     // Controls tab: persisted gesture store → UI (loaded state = applied).
     let (input_mode, mirror) = core.gesture_seed();
     state.set_input_mode(input_mode);
@@ -645,16 +674,35 @@ fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
 }
 
 /// Copies audio subsystem state into the hub at 1 Hz: switch positions (the
-/// single source of truth is the persisted settings), live stream flags,
-/// phone mic state, and the network-monitor snapshot. History models are
-/// rebuilt each tick; they are capped (120 samples) so this stays cheap.
+/// single source of truth is the persisted settings), device choices,
+/// capture/backend status, the VB-CABLE tutorial state and the network
+/// charts. Models are rebuilt each tick; all are small and bounded.
 fn push_audio_state(core: &AppCore, state: &BridgeState) {
+    use cardboard_bridge::ui_model;
     let audio = core.audio_settings();
     state.set_audio_playback_enabled(audio.playback_enabled);
     state.set_audio_quality(audio.quality.as_str().into());
     state.set_phone_mic_enabled(audio.phone_mic_enabled);
     state.set_bandwidth_management(audio.bandwidth_management);
     state.set_network_monitor(audio.network_monitor);
+    let (qualities, q_idx) = ui_model::quality_choices(audio.quality.as_str());
+    state.set_audio_quality_options(choice_model(qualities));
+    state.set_audio_quality_index(q_idx);
+
+    let dev = core.audio_ui();
+    let (outputs, o_idx, missing) = ui_model::output_choices(&dev.outputs, &dev.capture_endpoint);
+    state.set_audio_outputs(choice_model(outputs));
+    state.set_audio_output_index(o_idx);
+    state.set_audio_output_missing(missing);
+    state.set_audio_outputs_error(dev.outputs_error.clone().into());
+    state.set_audio_capture_name(ui_model::capture_line(&dev.capture).into());
+    state.set_audio_capture_error(dev.capture.error.clone().into());
+    state.set_audio_capture_backend(dev.capture.backend.into());
+    state.set_audio_bitrate_applied_kbps((dev.capture.bitrate_applied_bps / 1000) as i32);
+    state.set_mic_backend(dev.mic_backend.backend.into());
+    state.set_mic_backend_available(dev.mic_backend.available);
+    state.set_mic_backend_detail(dev.mic_backend.detail.clone().into());
+
     let snap = core.status();
     state.set_audio_stream_active(snap.audio_stream_active);
     state.set_mic_stream_active(snap.mic_stream_active);
@@ -662,56 +710,127 @@ fn push_audio_state(core: &AppCore, state: &BridgeState) {
     state.set_phone_mic_note(snap.phone_mic_detail.clone().into());
     state.set_virtual_mic_name(snap.virtual_mic_name.clone().into());
     state.set_virtual_mic_setup_url(snap.virtual_mic_setup_url.clone().into());
+    push_vbcable_state(core, state);
+
     let m = &snap.net_metrics;
     state.set_net_metrics_fresh(m.fresh);
     state.set_net_congested(m.congested);
-    state.set_net_tx_now(format!("{:.0} kbps", m.total_tx_kbps).into());
-    state.set_net_rx_now(format!("{:.0} kbps", m.total_rx_kbps).into());
-    state.set_net_rtt_now(fmt_opt_ms(m.rtt_ms).into());
-    state.set_net_jitter_now(fmt_opt_ms(m.rtt_jitter_ms).into());
-    state.set_net_loss_now(format!("{:.1}%", m.loss_pct).into());
-    state.set_net_underruns_now(format!("{:.1}", m.underruns_per_min).into());
-    match m.headroom_estimate_mbps {
-        Some(v) => {
-            state.set_net_headroom(
-                if v <= 0.0 { "0 Mbps".into() } else { format!("≥ {:.1} Mbps", v).into() },
-            );
-            state.set_net_headroom_note(
-                format!("{} ({})", m.headroom_basis, m.headroom_confidence).into(),
-            );
-        }
-        None => {
-            state.set_net_headroom("—".into());
-            state.set_net_headroom_note(
-                format!("{} ({})", m.headroom_basis, m.headroom_confidence).into(),
-            );
-        }
-    }
-    let feed = |values: &[f32]| ModelRc::new(VecModel::from(values.to_vec()));
-    state.set_hist_total_tx(feed(&m.hist_total_tx));
-    state.set_hist_total_rx(feed(&m.hist_total_rx));
-    state.set_hist_tx_audio(feed(&m.hist_tx_audio));
-    state.set_hist_rx_mic(feed(&m.hist_rx_mic));
-    state.set_hist_rx_camera(feed(&m.hist_rx_camera));
-    state.set_hist_video(feed(&m.hist_video));
-    state.set_hist_rtt(feed(&m.hist_rtt));
-    // Chart scales: peak of each series (>= 0.001 to keep the bars defined).
-    let scale = |values: &[f32]| values.iter().copied().fold(0.0f32, f32::max).max(0.001);
-    state.set_scale_tx(scale(&m.hist_total_tx));
-    state.set_scale_rx(scale(&m.hist_total_rx));
-    state.set_scale_video(scale(&m.hist_video));
-    state.set_scale_tx_audio(scale(&m.hist_tx_audio));
-    state.set_scale_rx_mic(scale(&m.hist_rx_mic));
-    state.set_scale_rx_camera(scale(&m.hist_rx_camera));
-    state.set_scale_rtt(scale(&m.hist_rtt));
+    state.set_net_tx_now(ui_model::fmt_rate(m.total_tx_kbps).into());
+    state.set_net_rx_now(ui_model::fmt_rate(m.total_rx_kbps).into());
+    state.set_net_rtt_now(ui_model::fmt_ms(m.rtt_ms).into());
+    state.set_net_jitter_now(ui_model::fmt_ms(m.rtt_jitter_ms).into());
+    state.set_net_loss_now(ui_model::fmt_pct(m.uplink_loss_pct.into_iter().chain(m.downlink_loss_pct).reduce(f32::max)).into());
+    state.set_net_underruns_now(m.underruns_per_min_known.map_or_else(|| "—".to_string(), |v| format!("{v:.1}")).into());
+    state.set_net_headroom(match m.headroom_estimate_mbps {
+        Some(v) if v <= 0.0 => "0 Mbps".into(),
+        Some(v) => format!("≥ {v:.1} Mbps").into(),
+        None => "—".into(),
+    });
+    state.set_net_headroom_note(format!("{} ({})", m.headroom_basis, m.headroom_confidence).into());
+    state.set_diag_uplink_loss(ui_model::fmt_pct(m.uplink_loss_pct).into());
+    state.set_diag_downlink_loss(ui_model::fmt_pct(m.downlink_loss_pct).into());
+    state.set_diag_restarts(m.audio_restarts_window.to_string().into());
+    state.set_diag_mic_dropped(m.mic_frames_dropped_window.to_string().into());
+    state.set_diag_codec(
+        format!(
+            "PC→phone: Opus 48 kHz stereo {} kbps · phone→PC: Opus 24 kbps mono · {} s window",
+            audio.quality.downlink_bitrate() / 1000,
+            m.window_secs
+        )
+        .into(),
+    );
+    let charts: Vec<ChartData> = ui_model::network_charts(m)
+        .into_iter()
+        .map(|c| ChartData {
+            key: c.key.into(),
+            y_max_label: c.y_max_label.into(),
+            y_mid_label: c.y_mid_label.into(),
+            empty: c.empty,
+            series: ModelRc::new(VecModel::from(
+                c.series
+                    .into_iter()
+                    .map(|s| ChartSeries {
+                        key: s.key.into(),
+                        tone: s.tone,
+                        commands: s.commands.into(),
+                        latest: s.latest.into(),
+                        values: ModelRc::new(VecModel::from(
+                            s.values.into_iter().map(slint::SharedString::from).collect::<Vec<_>>(),
+                        )),
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+        })
+        .collect();
+    state.set_net_charts(ModelRc::new(VecModel::from(charts)));
 }
 
-fn fmt_opt_ms(v: Option<f32>) -> String {
-    match v {
-        Some(v) => format!("{:.0} ms", v),
-        None => "—".to_string(),
-    }
+fn choice_model(list: Vec<cardboard_bridge::ui_model::Choice>) -> ModelRc<ChoiceItem> {
+    ModelRc::new(VecModel::from(
+        list.into_iter()
+            .map(|c| ChoiceItem { id: c.id.into(), label: c.label.into(), detail: c.detail.into(), enabled: c.enabled })
+            .collect::<Vec<_>>(),
+    ))
 }
+
+/// Copies the VB-CABLE tutorial state (vbcable_setup.rs is the truth).
+fn push_vbcable_state(core: &AppCore, state: &BridgeState) {
+    let v = core.vbcable_view();
+    state.set_vbc_state(v.state.into());
+    state.set_vbc_step(i32::from(v.step));
+    state.set_vbc_detail(v.detail.into());
+    let mb = |b: u64| b as f64 / 1_048_576.0;
+    match v.progress_total {
+        Some(total) if total > 0 => {
+            state.set_vbc_progress((v.progress_bytes as f64 / total as f64).clamp(0.0, 1.0) as f32);
+            state.set_vbc_progress_text(format!("{:.2} / {:.2} MB", mb(v.progress_bytes), mb(total)).into());
+        }
+        _ => {
+            state.set_vbc_progress(-1.0);
+            state.set_vbc_progress_text(if v.progress_bytes > 0 { format!("{:.2} MB", mb(v.progress_bytes)).into() } else { "".into() });
+        }
+    }
+    state.set_vbc_download_path(v.download_path.into());
+    state.set_vbc_verification(v.verification.into());
+    state.set_vbc_signer(v.signer.into());
+    state.set_vbc_capture_name(v.capture_name.into());
+}
+
+/// Shows the result of an audio settings change once the backend answered:
+/// a refusal is shown next to the control (and the controls are re-synced
+/// to the persisted truth); success is confirmed briefly.
+fn report_audio_change(
+    core: &AppCore,
+    weak: &slint::Weak<MainWindow>,
+    result: Result<audio_settings::AudioSettings, audio_settings::UpdateError>,
+) {
+    let Some(ui) = weak.upgrade() else { return };
+    let state = ui.global::<BridgeState>();
+    match result {
+        Ok(_) => {
+            state.set_audio_feedback("saved".into());
+            state.set_audio_feedback_error(false);
+            // The confirmation fades after a few seconds; an error stays
+            // until the next change.
+            let weak = weak.clone();
+            Timer::single_shot(Duration::from_secs(4), move || {
+                if let Some(ui) = weak.upgrade() {
+                    let state = ui.global::<BridgeState>();
+                    if !state.get_audio_feedback_error() {
+                        state.set_audio_feedback("".into());
+                    }
+                }
+            });
+        }
+        Err(e) => {
+            core.push_log(format!("audio: {e}"));
+            state.set_audio_feedback(e.to_string().into());
+            state.set_audio_feedback_error(true);
+        }
+    }
+    push_audio_state(core, &state);
+}
+
 /// One fast-poll tick: copies the whole status snapshot into the hub UI and
 /// swaps in fresh preview/camera frames when the core has them.
 fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>) {
@@ -878,22 +997,15 @@ thread_local! {
         std::cell::RefCell::new(None);
 }
 
-/// Opens the official download page of a missing virtual-microphone
-/// component (VB-CABLE on Windows) in the user's browser. The URL comes from
-/// the backend's constant, never from the network.
-fn open_virtual_mic_setup(core: &AppCore) {
-    let url = core.status().virtual_mic_setup_url;
-    if !url.starts_with("https://") {
-        return;
-    }
-    #[cfg(windows)]
-    let opened = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url.as_str()]).spawn();
-    #[cfg(not(windows))]
-    let opened = std::process::Command::new("xdg-open").arg(url.as_str()).spawn();
-    match opened {
-        Ok(_) => core.push_log(format!("audio: opened {url}")),
-        Err(e) => core.push_log(format!("audio: could not open {url}: {e}")),
-    }
+/// Opens the in-app microphone setup guide (VB-CABLE tutorial on Windows,
+/// PulseAudio/PipeWire guidance on Linux) in the main window. Nothing is
+/// downloaded or installed until the user acts inside the guide.
+fn open_virtual_mic_setup(core: &AppCore, weak: &slint::Weak<MainWindow>) {
+    let Some(ui) = weak.upgrade() else { return };
+    let state = ui.global::<BridgeState>();
+    push_audio_state(core, &state);
+    state.set_vbc_open(true);
+    let _ = ui.show();
 }
 
 /// Warnings auto-hide after this long; errors stay until dismissed.
@@ -908,7 +1020,16 @@ fn start_alert_popup(core: Arc<AppCore>, main_weak: slint::Weak<MainWindow>) {
     let popup = AlertPopup::new().expect("failed to build the alert popup");
     {
         let core = core.clone();
-        popup.global::<BridgeState>().on_open_virtual_mic_setup(move || open_virtual_mic_setup(&core));
+        let main_weak = main_weak.clone();
+        let weak = popup.as_weak();
+        popup.global::<BridgeState>().on_open_virtual_mic_setup(move || {
+            // Same path as the dismiss button, so the alert bookkeeping
+            // stays consistent, then the guide opens in the main window.
+            if let Some(p) = weak.upgrade() {
+                p.global::<BridgeState>().invoke_dismiss_alert();
+            }
+            open_virtual_mic_setup(&core, &main_weak);
+        });
     }
     {
         let main_weak = main_weak.clone();

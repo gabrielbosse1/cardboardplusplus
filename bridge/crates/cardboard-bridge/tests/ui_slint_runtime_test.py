@@ -296,6 +296,41 @@ def main():
     check("icons/link.svg" in combined_slint, "link.svg not referenced by any .slint file")
     check("icons/unlink.svg" in combined_slint, "unlink.svg not referenced by any .slint file")
 
+    # 12. Audio section + microphone guide surface: backend-driven choices,
+    #     charts, VB-CABLE tutorial state/actions, EN + PT-BR strings.
+    for prop in (
+        "audio_outputs", "audio_output_index", "audio_output_missing", "audio_outputs_error",
+        "audio_quality_options", "audio_quality_index", "audio_capture_name", "audio_feedback",
+        "mic_backend", "mic_backend_available", "net_charts", "vbc_state", "vbc_step",
+        "vbc_progress", "vbc_open", "diag_uplink_loss",
+    ):
+        check(prop in bs_attrs, f"BridgeState missing audio property `{prop}`")
+    for cb in ("audio_output_set", "audio_quality_set", "vbc_action", "open_virtual_mic_setup"):
+        check(cb in bs_attrs, f"BridgeState missing audio callback `{cb}`")
+        check(re.search(rf"\.on_{cb}\s*\(", rs_src) is not None, f"main.rs missing on_{cb} handler")
+    picked = []
+    bs.vbc_action = lambda a: picked.append(("vbc", a))
+    bs.audio_output_set = lambda i: picked.append(("out", i))
+    bs.vbc_action("download")
+    bs.audio_output_set("")
+    check(picked == [("vbc", "download"), ("out", "")], f"audio callback dispatch mismatch: {picked}")
+    bs.mic_backend = "vb-cable"
+    bs.vbc_state = "installer_available"
+    bs.vbc_step = 3
+    bs.vbc_open = True
+    check(bs.vbc_open is True and bs.vbc_step == 3, "vbc-* property roundtrip failed")
+    bs.vbc_open = False
+    at = win.AudioText
+    bs.language = "en"
+    en_title = at.guide_title
+    bs.language = "pt-BR"
+    check(at.guide_title != en_title and at.pt, "AudioText must switch to PT-BR")
+    check("VB-CABLE" in at.s1_body and "CABLE Output" in at.s1_body, "product/device names must stay untranslated")
+    bs.language = "en"
+    for name in ("dropdown.slint", "charts.slint", "audio_section.slint", "mic_setup.slint", "i18n_audio.slint"):
+        check((UI_DIR / name).exists(), f"missing UI module {name}")
+    check("Sparkline" not in combined_slint, "the unlabelled bar sparkline should be gone (charts have axes)")
+
     if failures:
         for f in failures:
             print("FAIL:", f, file=sys.stderr)

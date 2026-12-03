@@ -204,6 +204,31 @@ jobs:
     - name: Real PipeWire audio integration (capture, virtual mic, recorder, lifecycle)
       run: dbus-run-session -- bash scripts/ci-pipewire.sh
 
+  ui-runtime:
+    # Loads the real .slint UI through Slint's Python API (the same 1.17.1
+    # release as the Rust crate) under a virtual X server and runs
+    # tests/ui_slint_runtime_test.py: compile + instantiate every window,
+    # BridgeState FFI parity with main.rs, WCAG contrast in both themes,
+    # EN/PT-BR switching, callback round-trips, 1000-line module cap.
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install Xvfb and Slint for Python
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends xvfb xauth libfontconfig1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libegl1 libgl1
+        python -m pip install --pre "slint==1.17.1b2"
+
+    - name: Slint runtime and regression checks
+      env:
+        SLINT_BACKEND: winit-software
+      run: xvfb-run -a python bridge/crates/cardboard-bridge/tests/ui_slint_runtime_test.py
+
   windows-vbcable:
     # The Windows phone microphone on a real VB-CABLE installation (VB-Audio
     # Software, donationware, https://vb-cable.com/; VB-Audio's unmodified

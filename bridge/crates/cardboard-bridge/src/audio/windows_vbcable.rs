@@ -1,6 +1,6 @@
 //! Windows phone microphone: WASAPI shared-mode playback into VB-CABLE.
 //!
-//! VB-CABLE (VB-Audio Software, donationware, <https://vb-cable.com/>) is a
+//! VB-CABLE (VB-Audio Software, donationware, <https://vb-audio.com/Cable/>) is a
 //! signed virtual audio driver the user installs from VB-Audio's own
 //! package. Whatever is played into its "CABLE Input" playback device comes
 //! out of its "CABLE Output" recording device, which any application can
