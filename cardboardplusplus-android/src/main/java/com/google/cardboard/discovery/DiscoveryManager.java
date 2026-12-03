@@ -36,6 +36,8 @@ public class DiscoveryManager {
   // setting, so transient misses (e.g. while the PC reboots) never lose the
   // user's PC address. Cleared on any ACK.
   private volatile boolean forceBroadcast = false;
+  public InetAddress getLastDriverAddress() { return lastDriverAddr; }
+
   // Stores settings for PC-IP resolution; called from VrActivity.onCreate on the UI thread.
   public DiscoveryManager(AppSettings appSettings) {
     this.appSettings = appSettings;
@@ -111,6 +113,7 @@ public class DiscoveryManager {
   // Halts broadcasting and joins the worker; called from VrActivity.onPause on the UI thread.
   public void stopDiscovery() {
     broadcasting = false;
+    lastDriverAddr = null;
     Thread t = discoveryThread;
     discoveryThread = null;
     liveSocket = null;

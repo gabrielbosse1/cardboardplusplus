@@ -50,4 +50,13 @@
     <string name="debug_off"
             description="Toast shown when debug logging is disabled. [CHAR_LIMIT=30]">
             Debug logging OFF</string>
+    <string name="mic_permission_denied"
+            description="Toast when the user denies the microphone permission. [CHAR_LIMIT=120]">
+            Microphone denied — video and PC audio keep working. Re-enable the phone mic on the PC to ask again.</string>
+    <string name="mic_permission_blocked"
+            description="Toast when the microphone permission is permanently denied. [CHAR_LIMIT=120]">
+            Microphone blocked — allow it in Android Settings › Apps › Cardboard++ › Permissions.</string>
+    <string name="mic_capture_failed"
+            description="Toast when microphone capture fails to start. [CHAR_LIMIT=80]">
+            Microphone unavailable — retrying.</string>
 </resources>
