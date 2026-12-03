@@ -18,26 +18,32 @@ jobs:
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
 
+    - name: Dependency state (cargo metadata --locked)
+      # The committed Cargo.lock must already describe the dependency graph
+      # (the Linux job reports any delta); every build below runs --locked.
+      shell: pwsh
+      run: cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 --locked > $null
+
     - name: Sidecar rebind guard
       # Own step, before the suite: cargo stops the whole invocation at the
       # first failing test binary, so a failing e2e would otherwise prevent
       # this guard from ever running.
       shell: pwsh
-      run: cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
+      run: cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
 
     - name: Run bridge tests
       shell: pwsh
       run: |
         # --test-threads=1: the e2e fixtures bind fixed machine-wide wire ports
         # (the suites serialize through harness::serial regardless).
-        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
+        cargo test --locked --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
         exit $LASTEXITCODE
     - name: Bridge tests (second back-to-back run)
       # The fixed wire ports must rebind immediately after a full suite exit;
       # this step is the standing proof (no manual pkill between runs).
       shell: pwsh
       run: |
-        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
+        cargo test --locked --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
         exit $LASTEXITCODE
     - name: Bridge failure annotations
       # Fatal lines live at the END of the log (warnings precede them and
@@ -78,40 +84,140 @@ jobs:
 
     - name: Install Slint system deps
       # Slint's fontconfig backend needs pkg-config + fontconfig headers.
-      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev
+      # PulseAudio + its utilities back the real audio integration tests
+      # (default-sink monitor capture, virtual microphone, parec recorder).
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev pulseaudio pulseaudio-utils
 
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
+
+    - name: Dependency state (cargo metadata --locked)
+      # Fails when the committed Cargo.lock does not match the manifests and
+      # reports the exact lockfile delta (gzip+base64 in warning
+      # annotations) so it can be committed from a host without a resolver.
+      run: |
+        if cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 --locked > /dev/null 2> meta.err; then
+          echo "Cargo.lock matches the dependency graph"
+        else
+          head -5 meta.err | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+          cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 > /dev/null
+          git diff -- bridge/Cargo.lock | gzip -9c | base64 -w0 > lock.b64
+          split -b 60000 -d lock.b64 lockpart.
+          for f in lockpart.*; do echo "::warning title=Cargo.lock delta ${f#lockpart.}::$(cat "$f")"; done
+          exit 1
+        fi
 
     - name: Sidecar rebind guard
       # Own step, before the suite: cargo stops the whole invocation at the
       # first failing test binary, so a failing e2e would otherwise prevent
       # this guard from ever running.
-      run: cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
+      run: cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
 
     - name: cargo check (short-format diagnostics)
       run: |
-        cargo check --manifest-path bridge/Cargo.toml --all-targets --message-format=short 2> check.log || true
+        cargo check --locked --manifest-path bridge/Cargo.toml --all-targets --message-format=short 2> check.log || true
         sed 's/\x1b\[[0-9;]*m//g' check.log | grep -E "^[^ ].*error" | head -30 | while IFS= read -r line; do echo "::error::$line"; done
         if grep -qE "error(\[|:)" check.log; then exit 1; fi
+
+    - name: Real PulseAudio audio integration (capture, virtual mic, recorder)
+      # A private PulseAudio daemon with a null sink (the "speakers") and an
+      # unrelated default source (the user's existing mic). Proves: product
+      # downlink captures the default sink monitor and sends decodable Opus;
+      # the product mic receiver feeds a real OS source that parec records;
+      # the user's default input is never changed; nothing leaks.
+      run: |
+        set -euo pipefail
+        export XDG_RUNTIME_DIR="$(mktemp -d)"
+        chmod 700 "$XDG_RUNTIME_DIR"
+        trap 'pulseaudio --kill || true; rm -rf "$XDG_RUNTIME_DIR"' EXIT
+        pulseaudio --daemonize=yes -n --exit-idle-time=-1 \
+          --load=module-native-protocol-unix --load=module-null-sink
+        pactl load-module module-null-source source_name=cbpp_existing_microphone
+        pactl set-default-source cbpp_existing_microphone
+        CBPP_TEST_PULSE=1 cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge \
+          --test pulse_virtual_mic --test pulse_downlink --test pulse_mic_uplink -- --test-threads=1 2>&1 | tee pulse-test.log
+        status=${PIPESTATUS[0]}
+        if [ "$status" -ne 0 ]; then
+          grep -a -m 12 -E 'panicked at|assertion|error\[E|error:|FAILED' pulse-test.log | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+        fi
+        exit $status
 
     - name: Run bridge tests
       run: |
         # --test-threads=1: the e2e fixtures bind fixed wire-contract ports,
         # so the suite is serialized by design (see harness::serial).
-        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
+        cargo test --locked --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
         exit ${PIPESTATUS[0]}
     - name: Bridge tests (second back-to-back run)
       # The fixed wire ports must rebind immediately after a full suite exit;
       # this step is the standing proof (no manual pkill between runs).
       run: |
-        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
+        cargo test --locked --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
         exit ${PIPESTATUS[0]}
     - name: Bridge failure annotations
       if: failure()
       run: |
         grep -a -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true
         while IFS= read -r line; do echo "::error::${line:0:220}"; done < <(grep -a -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true)
+
+  virtual-mic-driver:
+    # The Windows phone-microphone endpoint: KMDF + ACX virtual capture
+    # driver (third_party/acxmic, MIT). Compiled, stamped, catalogued and
+    # INF-verified on every PR; the package is UNSIGNED -- production
+    # signing (attestation via the Partner Center) is an external step
+    # documented in docs/audio.md and third_party/acxmic/docs/SIGNING.md.
+    runs-on: windows-2022
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Detect Windows Driver Kit
+      id: wdk
+      shell: pwsh
+      run: |
+        $kit = "${env:ProgramFiles(x86)}\Windows Kits\10"
+        $versions = Get-ChildItem "$kit\Include" -Directory -ErrorAction SilentlyContinue |
+          Where-Object { Test-Path "$($_.FullName)\km\wdm.h" } | ForEach-Object Name
+        "Installed WDK include sets: $($versions -join ', ')"
+        if ($versions -contains '10.0.26100.0') { "present=true" >> $env:GITHUB_OUTPUT } else { "present=false" >> $env:GITHUB_OUTPUT }
+
+    - name: Install Windows Driver Kit 10.0.26100
+      if: steps.wdk.outputs.present != 'true'
+      shell: pwsh
+      run: |
+        winget install --id Microsoft.WindowsWDK.10.0.26100 -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+        if (-not (Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\Include\10.0.26100.0\km\wdm.h")) {
+          echo "::error::WDK 10.0.26100 kernel headers still missing after install"
+          exit 1
+        }
+
+    - name: Build CbppPhoneMic driver package (unsigned)
+      shell: cmd
+      run: |
+        call third_party\acxmic\build.cmd > driver-build.log 2>&1
+        set RC=%ERRORLEVEL%
+        type driver-build.log
+        if not "%RC%"=="0" (
+          for /f "usebackq delims=" %%l in (`findstr /i /r "error fatal" driver-build.log`) do echo ::error::%%l
+          exit /b %RC%
+        )
+
+    - name: Verify package contents
+      shell: pwsh
+      run: |
+        foreach ($f in 'padmic.sys','padmic.inf','padmic.cat') {
+          if (-not (Test-Path "third_party/acxmic/out/$f")) { echo "::error::missing $f"; exit 1 }
+        }
+        Select-String -Path third_party/acxmic/out/padmic.inf -Pattern 'CbppPhoneMic|Cardboard' | Select-Object -First 5
+
+    - name: Upload unsigned driver package
+      uses: actions/upload-artifact@v4
+      with:
+        name: cbpp-phone-mic-driver-unsigned
+        path: |
+          third_party/acxmic/out/padmic.sys
+          third_party/acxmic/out/padmic.inf
+          third_party/acxmic/out/padmic.cat
+          third_party/acxmic/out/padmic.pdb
 
   installer:
     # Web Setup.exe compiles offline (payload downloads at install time),
