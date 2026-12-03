@@ -11,7 +11,7 @@
 # Output: installer\stage\ (recreated each run) and installer\dist\bridge-files.zip.
 # Side effects: downloads the embedded CPython zip from python.org,
 #   get-pip.py from bootstrap.pypa.io and the requirements from PyPI.
-# Dependencies: Rust stable, curl.exe, network access.
+# Dependencies: Rust stable, CMake, C/C++ compiler, curl.exe, network access.
 # OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
 # Idempotent: yes.
 param([switch]$Release, [switch]$SkipPython)
@@ -28,6 +28,7 @@ if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -F
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $root "bridge\target\$cfg\cardboard-bridge-svc.exe") -Destination $stage -Force
 Copy-Item -LiteralPath (Join-Path $crate "mediapipe_server.py") -Destination $stage -Force
+Copy-Item -LiteralPath (Join-Path $root "NOTICE") -Destination $stage -Force
 New-Item -ItemType Directory -Path (Join-Path $stage "models") -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $crate "models\hand_landmarker.task") -Destination (Join-Path $stage "models") -Force
 $pyDir = Join-Path $stage "python"

@@ -5,7 +5,7 @@
 #   desktop app. BRIDGE_BUILD_COUNT is baked by bridge-core/build.rs.
 # Side effects: Cargo target dir. Fails when cargo fails (exit code check;
 #   cargo's stderr progress output is not treated as failure).
-# Dependencies: Rust stable toolchain.
+# Dependencies: Rust stable toolchain, CMake and a C/C++ compiler.
 # OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
 # Idempotent: yes (incremental build).
 param([switch]$Release)

@@ -13,7 +13,7 @@
 #   CBPP_DRIVER_SO points at one) a driver bundle in driver/ for the in-app
 #   Install button, all under ${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus/.
 # Side effects: cargo build output in bridge/target/; .desktop entry + icons.
-# Dependencies: bash, coreutils; cargo (Rust stable) unless --no-build.
+# Dependencies: bash, coreutils; cargo, CMake and C/C++ compiler unless --no-build.
 # Idempotent: yes (overwrites the installed copies).
 # OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
 # All installs are per-user (no root) unless noted.
@@ -64,6 +64,7 @@ chmod +x "${bin_dir}/cardboard-bridge-svc"
 cbpp_log "installed ${bin_dir}/cardboard-bridge-svc"
 
 cp "${here}/bridge/crates/cardboard-bridge/mediapipe_server.py" "${data_dir}/mediapipe_server.py"
+cp "${here}/NOTICE" "${data_dir}/NOTICE"
 cp "${here}/bridge/crates/cardboard-bridge/models/hand_landmarker.task" "${data_dir}/models/hand_landmarker.task"
 cbpp_log "staged MediaPipe sidecar + model in ${data_dir}"
 
