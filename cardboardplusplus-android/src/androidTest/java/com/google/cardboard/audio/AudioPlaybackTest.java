@@ -18,6 +18,22 @@ public class AudioPlaybackTest {
   // 20 ms 48 kHz stereo sine frame produced by the Bridge's bundled Opus
   // encoder. This tests the product receiver, JNI decoder and real AudioTrack.
   private static final String FRAME = "/LTrb/wwOgNm7SlSLs6OgD8P71+sVgAuZ8+gIaH89qSoipaFPAdJ84mvc1C/HMCpk3prReNxSuBhcVV374665HmmOYa6943txghTP0cTEJeUaZw4Kvsuctel+DPghWfQg3Z+Gyik88Mh2Y26VwsBz0xljSZVozjLgAAAAAH54HhgfzffhIMzO0Q59IlrxUQ59FCT+T//VeqRKviv9F2lzkdSpPCZxqo47uj1QMFt/za8NkAg1NsuOGRgNeaLs3wVEKrDv4xd/w4o0nzOuyabpGdYLp01VoPLKySljqJBxV7IWpBXHyVUibaTj1BmCf/EfpE2pbfX1S19B+tt";
+  @Test public void externalBridgeCaptureReachesAudioTrack() throws Exception {
+    String enabled = InstrumentationRegistry.getArguments().getString("cbppExternalAudio", "0");
+    org.junit.Assume.assumeTrue("1".equals(enabled));
+    System.loadLibrary("cardboard_jni");
+    Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+    InetAddress host = InetAddress.getByName("10.0.2.2");
+    AudioReceiver receiver = new AudioReceiver(context, () -> host);
+    receiver.start();
+    try {
+      long deadline = android.os.SystemClock.elapsedRealtime() + 20000;
+      while (android.os.SystemClock.elapsedRealtime() < deadline && receiver.getNonzeroSamples() < 100) {
+        Thread.sleep(100);
+      }
+      assertTrue("Bridge sink capture did not reach AudioTrack", receiver.getNonzeroSamples() >= 100);
+    } finally { receiver.stop(); }
+  }
   @Test public void opusDatagramsReachAudioTrack() throws Exception {
     System.loadLibrary("cardboard_jni");
     Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
