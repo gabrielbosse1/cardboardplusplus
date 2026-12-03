@@ -2,7 +2,8 @@
 # install-steamvr-linux.sh: SteamVR integration for an installed driver.
 #
 # Locates SteamVR (native, Flatpak, Snap), registers the installed driver
-# slot with vrpathreg, enables it and clears SteamVR's safe-mode block in
+# slot with vrpathreg (skipped for Flatpak, whose runtime scans its own
+# drivers/ dir), enables it and clears SteamVR's safe-mode block in
 # steamvr.vrsettings, and with --start launches SteamVR.
 #
 # Options: --start (launch SteamVR via the Steam client, falling back to
@@ -37,11 +38,7 @@ if [ -z "$openvr" ]; then
 fi
 cbpp_log "SteamVR runtime: $openvr"
 
-registered="$(cbpp_registered_driver_dir || true)"
-case "$registered" in
-    /*/drivers/cardboardplusplus) dest_root="$registered" ;;
-    *) dest_root="$(cbpp_default_driver_dir)" ;;
-esac
+dest_root="$(cbpp_target_driver_dir)"
 if [ ! -f "${dest_root}/driver.vrdrivermanifest" ]; then
     cbpp_warn "driver not installed at ${dest_root}; run scripts/install-driver-linux.sh first"
 fi

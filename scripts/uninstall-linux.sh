@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # uninstall-linux.sh: removes the per-user Cardboard++ Linux install.
 #
-# Deregisters and deletes both known driver slots (the default
-# ~/.local/share/SteamVR/drivers/cardboardplusplus and
-# ~/.local/share/CardboardPlusPlus/drivers/cardboardplusplus; a slot registered
-# anywhere else is left in place), removes the bridge
-# binary, desktop entry and icons. System packages installed via --deps are
-# left alone (other software may use them).
+# Deregisters and deletes the known driver slots: the default
+# ~/.local/share/SteamVR/drivers/cardboardplusplus, the Flatpak SteamVR runtime
+# slot, any old Flatpak data-dir slot, and
+# ~/.local/share/CardboardPlusPlus/drivers/cardboardplusplus. A slot registered
+# anywhere else is left in place. Removes the bridge binary, desktop entry and
+# icons. System packages installed via --deps are left alone.
 #
 # Options: --purge-data (also delete the MediaPipe venv and the wizard marker
 #   setup.done in ${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus/).
@@ -37,9 +37,20 @@ done
 # Deregister from SteamVR BEFORE deleting the directory: removing the slot
 # first leaves a dangling vrpathreg entry pointing at a nonexistent path
 # (SteamVR logs a warning on every start until it is cleaned up).
-for dir in "$(cbpp_default_driver_dir)" "${HOME}/.local/share/CardboardPlusPlus/drivers/cardboardplusplus"; do
+slots=("$(cbpp_default_driver_dir)" "${HOME}/.local/share/CardboardPlusPlus/drivers/cardboardplusplus")
+if fp="$(cbpp_flatpak_home 2>/dev/null)"; then
+    slots+=("${fp}/.local/share/SteamVR/drivers/${CBPP_DRIVER}")
+fi
+for dir in "${slots[@]}"; do
     [ -d "$dir" ] || continue
-    reg="$(cbpp_find_vrpathreg || true)"
+    # Flatpak runtime slots are auto-scanned, never in the host registry:
+    # running the sandbox's vrpathreg from the host would edit the wrong file.
+    in_flatpak=0
+    if [ -n "${fp:-}" ]; then
+        case "$dir" in "$fp"/*) in_flatpak=1 ;; esac
+    fi
+    reg=""
+    [ "$in_flatpak" -eq 1 ] || reg="$(cbpp_find_vrpathreg || true)"
     if [ -n "$reg" ]; then
         "$reg" removedriver "$dir" >/dev/null 2>&1 || true
         cbpp_log "deregistered driver: $dir"

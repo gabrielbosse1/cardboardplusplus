@@ -339,11 +339,22 @@ with:
 "$OPENVR_DIR/bin/vrpathreg.sh" show | grep -i cardboard
 ```
 
-**Flatpak Steam** runs SteamVR inside a sandbox that virtualizes `$HOME`, so the
-driver slot is `~/.var/app/com.valvesoftware.Steam/.local/share/SteamVR/drivers/cardboardplusplus`
-instead (the installer detects this and uses it automatically); the same
-applies to the `steamvr.vrsettings` location, and SteamVR is launched through
-`flatpak run com.valvesoftware.Steam`.
+**Flatpak Steam** runs SteamVR inside a sandbox that virtualizes `$HOME`. The
+installer detects the Flatpak SteamVR runtime and installs into that runtime's
+own `drivers/` directory, for example
+`~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/SteamVR/drivers/cardboardplusplus`
+(the `.steam/steam` variant is handled too). SteamVR always scans this
+directory, so no `vrpathreg` entry is needed: a host-side slot or a host
+`vrpathreg` entry is invisible to the sandboxed runtime and the driver never
+loads. `steamvr.vrsettings` is edited under the matching Steam data root
+(`~/.var/app/com.valvesoftware.Steam/.local/share/Steam/config/` in the example),
+and SteamVR is launched through `flatpak run com.valvesoftware.Steam`.
+Because the slot lives inside the SteamVR runtime, rerun the driver installer
+after a SteamVR update replaces that folder.
+
+If both native and Flatpak Steam are installed, the first SteamVR runtime found
+wins. To install for a specific one, set `OPENVR_DIR` to its `SteamVR` directory
+before running the installer (for Flatpak, use the path under `~/.var/app/`).
 
 To replay the first-run wizard, delete `setup.done` from the data directory.
 

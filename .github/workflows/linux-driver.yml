@@ -30,8 +30,9 @@ jobs:
 
     - name: Check Linux installer scripts
       run: |
-        for f in scripts/lib/linux-common.sh scripts/*.sh; do bash -n "$f"; done
+        for f in scripts/lib/linux-common.sh scripts/*.sh scripts/tests/*.sh; do bash -n "$f"; done
         bash scripts/install-linux.sh --help
+        bash scripts/tests/test-flatpak-paths.sh
 
     - name: Download DirectXShaderCompiler (dxc) for Linux
       run: |

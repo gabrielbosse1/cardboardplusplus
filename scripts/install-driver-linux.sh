@@ -3,14 +3,16 @@
 #
 # Linux counterpart of scripts/install-driver.ps1. Copies the driver .so,
 # its non-system runtime libraries (ldd + patchelf rpath), the manifest and
-# resources into the driver slot, registers it with vrpathreg, enables it in
+# resources into the driver slot, registers it with vrpathreg (skipped for
+# Flatpak, whose runtime scans its own drivers/ dir), enables it in
 # steamvr.vrsettings and refreshes the desktop launcher entry. It does NOT
 # install the bridge binary (scripts/install-bridge-linux.sh does).
 #
 # Inputs: CBPP_DRIVER_SO (default driver_cardboardplusplus/build/
 #   libdriver_cardboardplusplus.so from scripts/compile-driver-linux.sh);
 #   CBPP_ALLOW_STOP_STEAMVR=1 to let it stop a running SteamVR first.
-# Output: driver slot = the vrpathreg-registered cardboardplusplus dir if one
+# Output: driver slot = <Flatpak SteamVR>/drivers/cardboardplusplus when SteamVR
+#   runs in Flatpak, else the vrpathreg-registered cardboardplusplus dir if one
 #   exists, else ~/.local/share/SteamVR/drivers/cardboardplusplus/.
 # Side effects: previous .so kept as driver_cardboardplusplus.so.bak.<time>;
 #   vrpathreg registration; steamvr.vrsettings edit; .desktop entry + icons.
@@ -37,11 +39,7 @@ if [ "${CBPP_ALLOW_STOP_STEAMVR:-0}" = "1" ]; then
     cbpp_stop_steamvr || cbpp_fail "could not stop SteamVR with CBPP_ALLOW_STOP_STEAMVR=1"
 fi
 
-registered="$(cbpp_registered_driver_dir || true)"
-case "$registered" in
-    /*/drivers/cardboardplusplus) dest_root="$registered" ;;
-    *) dest_root="$(cbpp_default_driver_dir)" ;;
-esac
+dest_root="$(cbpp_target_driver_dir)"
 dest_bin="${dest_root}/bin/linux64"
 dest_res="${dest_root}/resources"
 mkdir -p "$dest_bin" "$dest_res"
