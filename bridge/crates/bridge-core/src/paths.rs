@@ -307,20 +307,6 @@ pub fn register_driver(dir: &str) -> bool {
         }
     }
 }
-/// Removes every external driver named cardboardplusplus from the OpenVR
-/// registry. Used by uninstall and by clean reinstalls. No-op without vrpathreg.
-pub fn unregister_driver() -> bool {
-    #[cfg(windows)]
-    {
-        true
-    }
-    #[cfg(not(windows))]
-    {
-        if vrpathreg_prefix().is_none() { return false; }
-        run_vrpathreg(&["removedriverswithname", "cardboardplusplus"])
-            .is_some_and(|o| o.status.success())
-    }
-}
 /// Persisted application-wide UI preferences (theme and display language).
 /// Stored under `<user_data_dir>/ui_preferences.json` so selection survives
 /// restarts across both the setup wizard and the main hub window.
