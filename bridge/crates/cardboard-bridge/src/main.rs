@@ -207,7 +207,7 @@ fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
     Box::leak(Box::new(ui));
 }
 /// Connects every hub callback to the core: wizard reopen, driver install,
-/// stream settings apply, link test, hand-tracking toggles, model retune, and
+/// stream settings apply, hand-tracking toggles, model retune, and
 /// persisted theme/language preferences. One closure per callback.
 fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &WizardHandle) {
     // Restart-required modal: record the dismissal (Slint already hid it) so
@@ -320,12 +320,6 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
                     core.settings_set_text("stream.bitrate_kbps", &(bitrate * 1000).to_string());
                 }
             });
-    }
-    {
-        let core = std::sync::Arc::clone(core);
-        ui.global::<BridgeState>().on_test_link(move || {
-            core.start_link_test();
-        });
     }
     {
         let core = std::sync::Arc::clone(core);
@@ -556,12 +550,11 @@ fn seed_staged_ui(ui: &MainWindow, core: &AppCore) {
 /// a 1s slow loop for the log view plus driver presence. Both leaked timers.
 fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
     let fast = Timer::default();
-    let mut last_test_result = 0i32;
     {
         let weak = weak.clone();
         let fast_core = core.clone();
         fast.start(TimerMode::Repeated, Duration::from_millis(50), move || {
-            poll_stats(&fast_core, &weak, &mut last_test_result);
+            poll_stats(&fast_core, &weak);
         });
     }
     Box::leak(Box::new(fast));
@@ -575,14 +568,21 @@ fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
             ui.global::<BridgeState>()
                 .set_log_text(slow_core.logs(200).join("\n").into());
             push_settings_snapshot(&slow_core, &ui.global::<BridgeState>());
+            let health = slow_core.status().network_health;
+            let state = ui.global::<BridgeState>();
+            state.set_network_fresh(health.fresh);
+            state.set_network_fps_latest(health.fps_latest.unwrap_or(0.0));
+            state.set_network_fps_min(health.fps_min.unwrap_or(0.0));
+            state.set_network_fps_max(health.fps_max.unwrap_or(0.0));
+            state.set_network_stalls(health.stalls_in_window.min(i32::MAX as u64) as i32);
+            state.set_network_fps_history(slint::ModelRc::new(slint::VecModel::from(health.fps_history)));
         });
     }
     Box::leak(Box::new(slow));
 }
 /// One fast-poll tick: copies the whole status snapshot into the hub UI and
-/// swaps in fresh preview/camera frames when the core has them. A finished
-/// link test also pushes its Mbps into the bitrate field once.
-fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>, last_test_result: &mut i32) {
+/// swaps in fresh preview/camera frames when the core has them.
+fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>) {
     let Some(ui) = weak.upgrade() else { return };
     let global = ui.global::<BridgeState>();
     let snap = push_status_snapshot(core, &global);
@@ -631,15 +631,6 @@ fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>, last_test_res
     global.set_mag_x(format!("{:.2}", snap.latest_mag_x).into());
     global.set_mag_y(format!("{:.2}", snap.latest_mag_y).into());
     global.set_mag_z(format!("{:.2}", snap.latest_mag_z).into());
-    global.set_link_test_active(snap.link_test_active);
-    global.set_link_test_note(snap.link_test_note.clone().into());
-    if snap.link_test_result_mbps != 0 && snap.link_test_result_mbps != *last_test_result {
-        *last_test_result = snap.link_test_result_mbps;
-        global.set_bitrate(snap.link_test_result_mbps);
-    }
-    if snap.link_test_result_mbps == 0 {
-        *last_test_result = 0;
-    }
     if !snap.driver_connected && !snap.encoder_active {
         global.set_preview_has_frame(false);
     }

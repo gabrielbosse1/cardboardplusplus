@@ -122,8 +122,6 @@ export global I18n {
         ? "Ainda não implementado: o valor é salvo, mas a taxa de bits fica fixa."
         : "Not implemented yet: the value is saved but the bitrate stays fixed.";
     out property <string> decoder-cap-label: root.pt ? "Limite do decodificador do celular" : "Phone hardware decoder limit";
-    out property <string> test-link-btn: root.pt ? "Testar conexão (10 s)" : "Test link (10 s)";
-    out property <string> testing-link-btn: root.pt ? "Testando conexão…" : "Testing link…";
     out property <string> apply-stream-btn: root.pt ? "Aplicar transmissão" : "Apply stream";
 
     out property <string> section-optics: root.pt ? "Visor e Óptica" : "Headset & Optics";
@@ -292,6 +290,13 @@ export global I18n {
     out property <string> import-profile-btn: root.pt ? "Importar perfil" : "Import profile";
     out property <string> reset-defaults-btn: root.pt ? "Restaurar padrões" : "Reset defaults";
 
+    out property <string> video-health-title: root.pt ? "Vídeo · decodificação no celular" : "Video · phone decode health";
+    out property <string> video-health-empty: root.pt ? "Aguardando relatórios do celular…" : "Waiting for phone reports…";
+    out property <string> video-health-current: root.pt ? "Atual / mínimo / máximo (60 s): " : "Current / low / peak (60 s): ";
+    out property <string> video-health-stalls: root.pt ? " · interrupções: " : " · stalls: ";
+    out property <string> video-health-note: root.pt
+        ? "Relatórios passivos a cada 2 s; o gráfico usa escala de 0–120 fps. FPS não mede capacidade Wi-Fi, perda de pacotes ou latência."
+        : "Passive reports every 2 s; graph scale is 0–120 fps. FPS does not measure Wi-Fi capacity, packet loss or latency.";
     out property <string> section-diagnostics: root.pt ? "Diagnóstico e Registros" : "Diagnostics & Logs";
     out property <string> log-level-label: root.pt ? "Nível de registro do driver" : "Driver log verbosity";
     out property <string> log-level-desc: root.pt

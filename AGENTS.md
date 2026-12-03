@@ -529,7 +529,7 @@ Binary packets:
 | `0x10` | Gyro | 45B | u64 timestamp LE + 9×f32 LE (ang_vel[3] + accel[3] + mag[3]); mag used for bridge diagnostics only (driver tracks via 0x12) |
 | `0x11` | Hand | 15B | u64 timestamp LE + u8 hands + u8 landmarks + f32 confidence LE |
 | `0x12` | Rotation | 25B | u64 timestamp LE + 4×f32 LE quat [w,x,y,z]; the real head-tracking path (phone fuses game rotation vector; bridge forwards Bridge→driver on UDP 42074 as `0x12`) |
-| `0x13` | NetStats | 21B | u64 timestamp LE + u32 frames_decoded LE + u32 stalls LE + f32 decoded_fps LE (sent ~every 2s; feeds the status readout and the manual link test's bitrate recommendation; there is no automatic adaptive bitrate) |
+| `0x13` | NetStats | 21B | u64 timestamp LE + u32 frames_decoded LE + u32 stalls LE + f32 decoded_fps LE (sent ~every 2s; feeds a bounded passive decoder-health history in Diagnostics; it is not a link-capacity measurement and does not control bitrate) |
 | `0x20` | Ping | 1B | bare tag byte |
 | text | Hello | variable | `"CARDBOARD_PHONE_HELLO vN"` |
 

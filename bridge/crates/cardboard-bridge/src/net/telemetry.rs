@@ -25,8 +25,8 @@ pub struct RotationSample {
     pub timestamp_ms: u64,
     pub quat: [f32; 4],
 }
-/// Phone decode health (tag 0x13, ~every 2s). Drives the adaptive-bitrate
-/// decision: rising `stalls` means the driver should lower the bitrate.
+/// Phone decode health (tag 0x13, ~every 2s). This is decoder telemetry,
+/// not a direct measurement of available bandwidth or packet loss.
 #[derive(Debug, Clone, Copy, Default)]
 #[allow(dead_code)]
 pub struct NetStats {

@@ -92,6 +92,7 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
             TelemetryPacket::Hello(version) => {
                 let new_ip = src.ip().to_string();
                 if s.phone_ip != new_ip {
+                    s.network_health.clear();
                     s.phone_ip = new_ip;
                     s.push_log(format!("phone hello from {src}"));
                 } else if !s.phone_connected {
@@ -110,6 +111,7 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
             TelemetryPacket::Gyro(sample) => {
                 let ip = src.ip().to_string();
                 if s.phone_ip != ip {
+                    s.network_health.clear();
                     s.phone_ip = ip;
                     s.push_log(format!("phone IP updated to {src} (gyro)"));
                 }
@@ -128,6 +130,7 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
             TelemetryPacket::Rotation(sample) => {
                 let ip = src.ip().to_string();
                 if s.phone_ip != ip {
+                    s.network_health.clear();
                     s.phone_ip = ip;
                     s.push_log(format!("phone IP updated to {src} (rotation)"));
                 }
@@ -172,6 +175,7 @@ fn mark_phone_gone_if_stale(state: &SharedState, last_seen: Option<Instant>) {
         if let Ok(mut s) = state.lock() {
             if s.phone_connected {
                 s.push_log("phone timed out".into());
+                s.network_health.clear();
             }
             s.phone_connected = false;
         }
@@ -364,6 +368,24 @@ mod tests {
         assert!(s.phone_connected);
         assert_eq!(s.net_frames_decoded, 120);
         assert_eq!(s.net_decoded_fps, 60.0);
+    }
+    #[test]
+    fn health_history_is_cleared_on_phone_change_and_timeout() {
+        use crate::net::telemetry::NetStats;
+        let state = fresh_state();
+        apply_packet(&state, TelemetryPacket::Hello("1".into()), fake_src());
+        apply_packet(&state, TelemetryPacket::NetStats(NetStats {
+            timestamp_ms: 1, decoded_fps: 60.0, ..Default::default()
+        }), fake_src());
+        assert!(state.lock().unwrap().network_health.snapshot(Instant::now()).fresh);
+        let other = "192.168.1.101:12345".parse().unwrap();
+        apply_packet(&state, TelemetryPacket::Hello("1".into()), other);
+        assert!(!state.lock().unwrap().network_health.snapshot(Instant::now()).fresh);
+        apply_packet(&state, TelemetryPacket::NetStats(NetStats {
+            timestamp_ms: 2, decoded_fps: 30.0, ..Default::default()
+        }), other);
+        mark_phone_gone_if_stale(&state, None);
+        assert!(!state.lock().unwrap().network_health.snapshot(Instant::now()).fresh);
     }
     #[test]
     fn net_stats_from_unknown_phone_is_ignored() {
