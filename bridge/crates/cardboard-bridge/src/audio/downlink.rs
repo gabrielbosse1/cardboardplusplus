@@ -25,7 +25,7 @@ impl Drop for AudioDownlink { fn drop(&mut self) { self.stop(); } }
 fn log(state: &SharedState, message: String) { if let Ok(mut s) = state.lock() { s.push_log(message); } }
 fn phone(state: &SharedState) -> Option<IpAddr> {
     let s = state.lock().ok()?;
-    if !s.phone_connected { return None; }
+    if !s.phone_connected || !s.audio_playback_enabled { return None; }
     s.phone_ip.parse().ok()
 }
 
@@ -106,7 +106,92 @@ fn capture_and_send(state: &SharedState, stop: &AtomicBool, socket: &UdpSocket, 
     result
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn capture_and_send(_state: &SharedState, _stop: &AtomicBool, _socket: &UdpSocket, _target: IpAddr) -> Result<(), String> {
     Err("system audio capture is not implemented on this platform".into())
+}
+
+
+#[cfg(target_os = "windows")]
+fn capture_and_send(state: &SharedState, stop: &AtomicBool, socket: &UdpSocket, target: IpAddr) -> Result<(), String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+    use std::collections::VecDeque;
+    let host = cpal::default_host();
+    let device = host.default_output_device().ok_or("no default output endpoint")?;
+    let name = device.name().map_err(|e| e.to_string())?;
+    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let channels = supported.channels() as usize;
+    let rate = supported.sample_rate().0;
+    if channels == 0 || rate < 8000 || rate > 384000 { return Err("unsupported endpoint format".into()); }
+    let config: cpal::StreamConfig = supported.clone().into();
+    let (tx, rx) = sync_channel::<Vec<f32>>(4);
+    let failed = Arc::new(AtomicBool::new(false));
+    // Capture callbacks never block. On overload they drop their chunk instead
+    // of queuing stale audio. Device mix format is negotiated by WASAPI.
+    macro_rules! stream_for {
+        ($t:ty, $convert:expr) => {{
+            let tx = tx.clone();
+            let failed = failed.clone();
+            device.build_input_stream(&config,
+                move |data: &[$t], _| {
+                    if data.len() > 65536 { return; }
+                    let convert = $convert;
+                    let samples = data.iter().map(|x| convert(*x)).collect();
+                    let _ = tx.try_send(samples);
+                },
+                move |_| { failed.store(true, Ordering::Release); }, None)
+                .map_err(|e| e.to_string())?
+        }};
+    }
+    let stream = match supported.sample_format() {
+        cpal::SampleFormat::F32 => stream_for!(f32, |x: f32| x),
+        cpal::SampleFormat::I16 => stream_for!(i16, |x: i16| x as f32 / 32768.0),
+        cpal::SampleFormat::U16 => stream_for!(u16, |x: u16| (x as f32 - 32768.0) / 32768.0),
+        cpal::SampleFormat::I32 => stream_for!(i32, |x: i32| x as f32 / 2147483648.0),
+        cpal::SampleFormat::F64 => stream_for!(f64, |x: f64| x as f32),
+        other => return Err(format!("unsupported WASAPI mix format {other:?}")),
+    };
+    stream.play().map_err(|e| e.to_string())?;
+    let mut encoder = Encoder::new(Channels::Stereo, 64_000).map_err(|e| format!("Opus init: {e:?}"))?;
+    let id = stream_id(); let mut seq = 0u32;
+    let mut input = VecDeque::<[f32; 2]>::new();
+    let mut out = Vec::with_capacity(SAMPLES_PER_FRAME * 2);
+    let mut phase = 0.0f64;
+    let step = rate as f64 / 48_000.0;
+    let mut check = std::time::Instant::now();
+    log(state, format!("audio: WASAPI loopback on {name} ({rate} Hz, {channels} channels)"));
+    while !stop.load(Ordering::Acquire) && phone(state) == Some(target) {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(samples) => {
+                for frame in samples.chunks_exact(channels) {
+                    let l = frame[0];
+                    let r = if channels > 1 { frame[1] } else { l };
+                    input.push_back([l, r]);
+                }
+                while input.len() >= 2 {
+                    while phase >= 1.0 && input.len() > 1 { input.pop_front(); phase -= 1.0; }
+                    if phase >= 1.0 || input.len() < 2 { break; }
+                    let a = input[0]; let b = input[1]; let frac = phase as f32;
+                    out.push(a[0] + (b[0] - a[0]) * frac);
+                    out.push(a[1] + (b[1] - a[1]) * frac);
+                    if out.len() == SAMPLES_PER_FRAME * 2 {
+                        send_frame(socket, target, &mut encoder, id, seq, &out);
+                        seq = seq.wrapping_add(1); out.clear();
+                    }
+                    phase += step;
+                }
+            },
+            Err(RecvTimeoutError::Timeout) => {},
+            Err(RecvTimeoutError::Disconnected) => return Err("WASAPI capture ended".into()),
+        }
+        if failed.load(Ordering::Acquire) { return Err("WASAPI endpoint failed".into()); }
+        if check.elapsed() >= Duration::from_secs(1) {
+            let new_name = host.default_output_device().and_then(|d| d.name().ok());
+            if new_name.as_deref() != Some(name.as_str()) { return Ok(()); }
+            check = std::time::Instant::now();
+        }
+    }
+    drop(stream);
+    Ok(())
 }

@@ -197,6 +197,7 @@ fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
         .set_theme_name(prefs.theme.as_str().into());
     ui.global::<BridgeState>()
         .set_language(prefs.language.as_str().into());
+    ui.global::<BridgeState>().set_audio_playback_enabled(core.audio_playback_enabled());
     wire_callbacks(core, &ui, reopen);
     start_state_poller(core.clone(), ui.as_weak());
     ui.window().on_close_requested(|| {
@@ -210,6 +211,18 @@ fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
 /// stream settings apply, hand-tracking toggles, model retune, and
 /// persisted theme/language preferences. One closure per callback.
 fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &WizardHandle) {
+    {
+        let core = Arc::clone(core);
+        let ui_weak = ui.as_weak();
+        ui.global::<BridgeState>().on_set_audio_playback(move |enabled| {
+            match core.set_audio_playback_enabled(enabled) {
+                Ok(()) => if let Some(ui) = ui_weak.upgrade() {
+                    ui.global::<BridgeState>().set_audio_playback_enabled(enabled);
+                },
+                Err(err) => core.push_log(format!("audio settings could not be saved: {err}")),
+            }
+        });
+    }
     // Restart-required modal: record the dismissal (Slint already hid it) so
     // the current pending episode stays quiet. SteamVR launch is wired for
     // the main window as well as the wizard (the preview's "Launch SteamVR"

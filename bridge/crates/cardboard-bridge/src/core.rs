@@ -539,6 +539,16 @@ fn log_ffmpeg_version(state: &SharedState) {
 /// UI-independent bridge owner: holds shared state plus the preview frame
 /// slot, the ffmpeg decode child, and the MediaPipe client/child. All net
 /// loops and installers run from here; main.rs only renders snapshots.
+fn audio_settings_path() -> std::path::PathBuf {
+    bridge_core::paths::user_data_dir().join("audio_settings.json")
+}
+fn load_audio_playback_setting() -> bool {
+    std::fs::read(audio_settings_path()).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|doc| doc.get("playback_enabled").and_then(|v| v.as_bool()))
+        .unwrap_or(true)
+}
+
 #[derive(Clone)]
 pub struct AppCore {
     state: SharedState,
@@ -575,6 +585,7 @@ impl AppCore {
         {
             let mut s = state.lock().expect("state lock");
             s.gestures = crate::gestures::GestureStore::load();
+            s.audio_playback_enabled = load_audio_playback_setting();
             s.push_log(format!("bridge build {}", bridge_core::driver_install::BUILD_COUNT));
             s.push_log(format!(
                 "driver discovery: sending BRIDGE_HELLO on udp {DRIVER_DISCOVERY_PORT} (waits for BRIDGE_ACK protocol support)"
@@ -647,6 +658,18 @@ impl AppCore {
         core
     }
     /// Thread-safe log append for background workers that only hold &self.
+    pub fn audio_playback_enabled(&self) -> bool {
+        self.state.lock().map(|s| s.audio_playback_enabled).unwrap_or(true)
+    }
+    pub fn set_audio_playback_enabled(&self, enabled: bool) -> std::io::Result<()> {
+        let path = audio_settings_path();
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+        // Write a separate document rather than rewriting existing driver or
+        // UI settings; disabling takes effect only after persistence succeeds.
+        std::fs::write(path, serde_json::json!({"playback_enabled": enabled}).to_string())?;
+        if let Ok(mut s) = self.state.lock() { s.audio_playback_enabled = enabled; }
+        Ok(())
+    }
     pub fn push_log(&self, line: String) {
         if let Ok(mut s) = self.state.lock() {
             s.push_log(line);
