@@ -8,14 +8,17 @@
 //!   via the PulseAudio monitor of the default sink, which is also the path
 //!   PipeWire exposes through its PulseAudio replacement (pipewire-pulse).
 //!   Bare-ALSA-only systems are not supported.
-//! - Virtual microphone (phone -> PC): PulseAudio `module-pipe-source` on
-//!   Linux; the bundled KMDF+ACX driver (`third_party/acxmic`) on Windows.
+//! - Virtual microphone (phone -> PC): one backend per platform behind the
+//!   `virtual_mic::VirtualMicBackend` contract -- `module-pipe-source` on
+//!   Linux (PulseAudio or pipewire-pulse) and the bundled KMDF+ACX driver
+//!   (`third_party/acxmic`, CbppPhoneMic) on Windows.
 pub mod downlink;
 #[cfg(target_os = "linux")]
 pub mod linux_virtual_mic;
 pub mod opus;
 pub mod stats;
 pub mod uplink;
+pub mod virtual_mic;
 #[cfg(target_os = "windows")]
 pub mod windows_vad;
 

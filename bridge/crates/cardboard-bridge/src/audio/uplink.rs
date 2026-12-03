@@ -16,6 +16,7 @@
 //! back-pressure the network loop.
 use crate::app::SharedState;
 use crate::audio::opus::{Channels, Decoder, SAMPLES_PER_FRAME};
+use crate::audio::virtual_mic::{self, VirtualMicBackend, WriteOutcome};
 use std::collections::{HashMap, VecDeque};
 use std::net::UdpSocket;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -223,57 +224,20 @@ impl Default for MicSession {
     fn default() -> Self { Self::new() }
 }
 
-/// The OS sink decoded mic audio is written into. Linux owns a
-/// `LinuxVirtualMic` (PulseAudio/PipeWire pipe source); Windows writes to the
-/// bundled KMDF+ACX virtual microphone driver through its control device.
-enum MicSink {
-    #[cfg(target_os = "linux")]
-    Linux(crate::audio::linux_virtual_mic::LinuxVirtualMic),
-    #[cfg(target_os = "windows")]
-    Windows(crate::audio::windows_vad::WindowsVad),
+/// The OS virtual microphone decoded audio is written into; see
+/// `virtual_mic` for the backend contract and the per-platform backends.
+type MicSink = Box<dyn VirtualMicBackend>;
+
+fn open_sink() -> Result<(MicSink, String), String> {
+    let sink = virtual_mic::open().map_err(|e| format!("virtual microphone: {e}"))?;
+    let name = format!("{} via {}", sink.endpoint_name(), sink.backend());
+    Ok((sink, name))
 }
 
-impl MicSink {
-    fn create() -> Result<(Self, String), String> {
-        #[cfg(target_os = "linux")]
-        {
-            let mic = crate::audio::linux_virtual_mic::LinuxVirtualMic::create()
-                .map_err(|e| format!("virtual microphone: {e}"))?;
-            let name = format!("PulseAudio source {}", mic.source_name());
-            return Ok((Self::Linux(mic), name));
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let vad = crate::audio::windows_vad::WindowsVad::open()
-                .map_err(|e| format!("virtual microphone driver: {e}"))?;
-            let name = format!("Cardboard++ Phone Microphone ({})", vad.endpoint_name());
-            Ok((Self::Windows(vad), name))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            Err("no virtual microphone on this platform".into())
-        }
-    }
-
-    /// Nonblocking 20 ms write (48 kHz mono s16le). Ok(false) = sink full.
-    fn write_frame(&mut self, pcm: &[u8]) -> std::io::Result<bool> {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Linux(m) => m.write_frame(pcm),
-            #[cfg(target_os = "windows")]
-            Self::Windows(v) => v.write_frame(pcm),
-        }
-    }
-
-    fn reset(&mut self) {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Linux(_) => {}
-            #[cfg(target_os = "windows")]
-            Self::Windows(v) => { let _ = v.reset(); }
-        }
-    }
-}
+/// How often a live sink is probed for removal underneath the bridge
+/// (driver uninstalled, audio server restarted) when writes alone would not
+/// notice, e.g. while no recorder is attached.
+const SINK_HEALTH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
@@ -306,8 +270,10 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
     let mut sink_failed_note = String::new();
     let mut last_sink_attempt = std::time::Instant::now() - std::time::Duration::from_secs(10);
     let mut buf = vec![0u8; HEADER_LEN + MAX_OPUS_BYTES];
-    let silence = vec![0u8; SAMPLES_PER_FRAME * 2];
+    let mut pcm = Vec::with_capacity(SAMPLES_PER_FRAME * 4);
+    let mut silence: Vec<u8> = Vec::new();
     let mut next_silence = std::time::Instant::now();
+    let mut last_health = std::time::Instant::now();
     while !stop.load(Ordering::Acquire) {
         // ---- receive ----
         match sock.recv_from(&mut buf) {
@@ -332,8 +298,10 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
                                     if session.restarts != restarts_before || decoder.is_none() {
                                         decoder = Decoder::new(Channels::Mono).ok();
                                         if decoder.is_none() { s.failures.fetch_add(1, Ordering::Relaxed); }
+                                        // New stream id: nothing from the old one may still play.
+                                        if let Some(k) = sink.as_mut() { let _ = k.discard_queued(); }
                                     }
-                                    decode_and_write(&state, &mut decoder, &mut sink, Some(&payload));
+                                    decode_and_write(&state, &mut decoder, &mut sink, &mut pcm, Some(&payload));
                                 }
                             } else {
                                 // Opt-in guard: count the packet, decode nothing.
@@ -350,8 +318,8 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
         // ---- gap concealment ----
         if state.lock().map(|st| st.phone_mic_enabled).unwrap_or(false) {
             match session.poll(now_ms()) {
-                Poll::Decode(p) => decode_and_write(&state, &mut decoder, &mut sink, Some(&p)),
-                Poll::Conceal => decode_and_write(&state, &mut decoder, &mut sink, None),
+                Poll::Decode(p) => decode_and_write(&state, &mut decoder, &mut sink, &mut pcm, Some(&p)),
+                Poll::Conceal => decode_and_write(&state, &mut decoder, &mut sink, &mut pcm, None),
                 Poll::Nothing => {}
             }
         }
@@ -366,6 +334,8 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
             if let Some(sink_slot) = sink.as_mut() {
                 let now = std::time::Instant::now();
                 if now >= next_silence {
+                    let bytes = sink_slot.format().frame_bytes();
+                    if silence.len() != bytes { silence = vec![0u8; bytes]; }
                     if sink_slot.write_frame(&silence).is_err() {
                         sink = None;
                         if let Ok(mut st) = state.lock() { st.virtual_mic_name.clear(); }
@@ -376,8 +346,28 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
                 if let Ok(mut st) = state.lock() { st.mic_stream_active = false; }
             }
         }
+        let lost = match sink.as_mut() {
+            Some(k) if last_health.elapsed() >= SINK_HEALTH_INTERVAL => {
+                last_health = std::time::Instant::now();
+                k.check_alive().err()
+            }
+            _ => None,
+        };
+        if let Some(e) = lost {
+            sink = None;
+            crate::audio::stats::UPLINK.failures.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut st) = state.lock() {
+                st.virtual_mic_name.clear();
+                st.mic_stream_active = false;
+                st.push_log(format!("audio: virtual microphone lost ({e}); reopening"));
+            }
+        }
         if !enabled {
-            if sink.take().is_some() {
+            if let Some(mut k) = sink.take() {
+                // Disable: flush before releasing so the last words cannot
+                // be replayed to a recorder that is still attached.
+                let _ = k.discard_queued();
+                drop(k);
                 if let Ok(mut st) = state.lock() {
                     st.virtual_mic_name.clear();
                     st.mic_stream_active = false;
@@ -385,7 +375,7 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
             }
         } else if sink.is_none() && last_sink_attempt.elapsed() >= std::time::Duration::from_secs(2) {
             last_sink_attempt = std::time::Instant::now();
-            match MicSink::create() {
+            match open_sink() {
                 Ok((s, name)) => {
                     sink_failed_note.clear();
                     if let Ok(mut st) = state.lock() {
@@ -407,20 +397,22 @@ fn run(state: SharedState, stop: Arc<AtomicBool>) {
             }
         }
     }
-    if let Some(mut s) = sink { s.reset(); }
+    if let Some(mut s) = sink { let _ = s.discard_queued(); }
     if let Ok(mut st) = state.lock() {
         st.mic_stream_active = false;
         st.virtual_mic_name.clear();
     }
 }
 
-/// Decodes one Opus frame (or PLC when `payload` is None) and writes s16le
-/// mono PCM into the sink. Decoder failures rebuild the decoder once; the
-/// network loop never panics on malformed input.
+/// Decodes one Opus frame (or PLC when `payload` is None) and writes it to
+/// the sink in the sink's PCM layout. Decoder failures rebuild the decoder
+/// once; the network loop never panics on malformed input. `pcm` is the
+/// output buffer, reused across frames.
 fn decode_and_write(
     state: &SharedState,
     decoder: &mut Option<Decoder>,
     sink: &mut Option<MicSink>,
+    pcm: &mut Vec<u8>,
     payload: Option<&[u8]>,
 ) {
     let s = &crate::audio::stats::UPLINK;
@@ -438,18 +430,17 @@ fn decode_and_write(
         // the virtual device framing stays intact.
         return;
     }
-    let mut pcm = vec![0u8; SAMPLES_PER_FRAME * 2];
-    for (i, v) in decoded.iter().enumerate() {
-        let sample = (v.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
-        pcm[i * 2..i * 2 + 2].copy_from_slice(&sample.to_le_bytes());
-    }
     let Some(sink_slot) = sink.as_mut() else { return };
-    match sink_slot.write_frame(&pcm) {
-        Ok(true) => {
+    if virtual_mic::encode_frame(&decoded, sink_slot.format(), pcm).is_err() {
+        s.failures.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    match sink_slot.write_frame(pcm) {
+        Ok(WriteOutcome::Accepted) => {
             s.payload_bytes.fetch_add(pcm.len() as u64, Ordering::Relaxed);
             if let Ok(mut st) = state.lock() { st.mic_stream_active = true; }
         }
-        Ok(false) => { s.frames_dropped.fetch_add(1, Ordering::Relaxed); }
+        Ok(WriteOutcome::Dropped) => { s.frames_dropped.fetch_add(1, Ordering::Relaxed); }
         Err(_) => {
             // Sink died (server restart, device removal): recreate on the
             // next lifecycle pass.

@@ -229,6 +229,13 @@ jobs:
         echo "::notice title=Virtual mic package::padmic.sys PE machine $machine, native subsystem"
         Select-String -Path third_party/acxmic/out/padmic.inf -Pattern 'ROOT\\CbppPhoneMic|DriverVer|DeviceDesc *=' | Select-Object -First 4 | ForEach-Object { echo "::notice title=Virtual mic INF::$($_.Line.Trim())" }
 
+    - name: CbppPhoneMic integration surface and signature status
+      # The same inspection the candidate releases get, for comparison.
+      run: |
+        python -m pip install pefile==2023.2.7
+        python scripts/inspect-driver-binaries.py "CbppPhoneMic build" third_party/acxmic/out
+        pwsh -File scripts/ci-driver-signatures.ps1 -Label "CbppPhoneMic signature" -Path third_party/acxmic/out
+
     - name: Upload unsigned driver package
       uses: actions/upload-artifact@v4
       with:
@@ -238,6 +245,80 @@ jobs:
           third_party/acxmic/out/padmic.inf
           third_party/acxmic/out/padmic.cat
           third_party/acxmic/out/padmic.pdb
+
+  test-linux-pipewire:
+    # The same real-server tests on PipeWire (pipewire + WirePlumber +
+    # pipewire-pulse) instead of PulseAudio: a separate implementation of
+    # module-pipe-source, default-device policy and teardown, so a PulseAudio
+    # pass does not prove it. scripts/ci-pipewire.sh asserts the server really
+    # is PipeWire, that the stand-in default microphone never changes and
+    # that no cbpp source survives the suite.
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0 # BRIDGE_BUILD_COUNT comes from rev-list --count
+
+    - name: Install PipeWire stack and Slint system deps
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev \
+          pipewire pipewire-bin pipewire-pulse wireplumber pulseaudio-utils dbus dbus-bin
+
+    - name: Set up Rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Build the audio integration tests
+      run: cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test pulse_virtual_mic --test pulse_downlink --test pulse_mic_uplink --no-run
+
+    - name: Real PipeWire audio integration (capture, virtual mic, recorder, lifecycle)
+      run: dbus-run-session -- bash scripts/ci-pipewire.sh
+
+  virtual-mic-candidates:
+    # Evidence for the virtual-microphone backend decision (docs/VIRTUAL_MIC.md),
+    # taken from the candidates' published release binaries, not their
+    # READMEs: real Authenticode/kernel-policy status and the user-mode
+    # integration surface each driver actually exports. Pinned releases;
+    # sha256 of every downloaded file is reported for provenance.
+    runs-on: windows-2022
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Download pinned candidate releases
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        gh release download 25.7.14 -R VirtualDrivers/Virtual-Audio-Driver -D cand/vad-zip
+        Get-ChildItem cand/vad-zip -Filter *.zip | ForEach-Object { Expand-Archive $_.FullName -DestinationPath cand/vad }
+        gh release download v1.0.17 -R Nactro-Development/DeckX-Virtual-Audio-Driver -D cand/deckx `
+          -p VirtualAudioDriver.sys -p virtualaudiodriver.cat -p VirtualAudioDriver.inf -p DeckX_Driver.cer
+        Get-ChildItem cand/vad-zip, cand/deckx -File | ForEach-Object {
+          echo "::notice title=Candidate provenance::$($_.Directory.Name)/$($_.Name) $($_.Length) bytes sha256 $((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())"
+        }
+        $listing = (Get-ChildItem cand/vad -Recurse -File | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ', '
+        echo "::notice title=Candidate provenance::VAD 25.7.14 zip contents: $listing"
+
+    - name: Install pefile
+      run: python -m pip install pefile==2023.2.7
+
+    - name: VAD 25.7.14 signature status
+      shell: pwsh
+      run: ./scripts/ci-driver-signatures.ps1 -Label 'VAD 25.7.14 signature' -Path cand/vad
+
+    - name: VAD 25.7.14 integration surface
+      run: python scripts/inspect-driver-binaries.py "VAD 25.7.14" cand/vad
+
+    - name: DeckX v1.0.17 signature status
+      shell: pwsh
+      run: |
+        ./scripts/ci-driver-signatures.ps1 -Label 'DeckX v1.0.17 signature' -Path cand/deckx
+        $cer = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (Resolve-Path cand/deckx/DeckX_Driver.cer)
+        echo "::notice title=DeckX v1.0.17 signature::shipped DeckX_Driver.cer subject=$($cer.Subject) issuer=$($cer.Issuer) self-signed=$($cer.Subject -eq $cer.Issuer)"
+
+    - name: DeckX v1.0.17 integration surface
+      run: python scripts/inspect-driver-binaries.py "DeckX v1.0.17" cand/deckx
 
   installer:
     # Web Setup.exe compiles offline (payload downloads at install time),

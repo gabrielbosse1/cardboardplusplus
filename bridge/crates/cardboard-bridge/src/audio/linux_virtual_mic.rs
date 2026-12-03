@@ -1,4 +1,6 @@
 //! A real PulseAudio-compatible recording source backed by a private FIFO.
+//! Works with PulseAudio and with PipeWire through pipewire-pulse, which
+//! implements the same `module-pipe-source`; both are exercised in CI.
 //!
 //! The caller supplies decoded 48 kHz mono signed 16-bit little-endian PCM.
 //! `module-pipe-source` publishes a source, not a monitor of a playback sink:
@@ -15,7 +17,11 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const FRAME_BYTES: usize = 1920; // 20 ms at 48 kHz mono s16le
+use crate::audio::virtual_mic::{self, Availability, PcmFormat, VirtualMicBackend, WriteOutcome};
+
+/// Name shown in desktop device pickers (pactl/pavucontrol/GNOME Settings).
+pub const DEVICE_DESCRIPTION: &str = "Cardboard++ Phone Microphone";
+const FORMAT: PcmFormat = PcmFormat::PHONE_MIC;
 const O_NONBLOCK: i32 = 0o4000;
 const F_SETPIPE_SZ: i32 = 1031;
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -64,9 +70,13 @@ impl LinuxVirtualMic {
         let fifo_path = dir.join("audio");
         let source_arg = format!("source_name={source_name}");
         let file_arg = format!("file={}", fifo_path.display());
+        // Module arguments split on whitespace: the single quotes keep the
+        // whole property list one value, the double quotes keep the
+        // description one property (same syntax on PulseAudio and
+        // pipewire-pulse).
+        let props_arg = format!("source_properties='device.description=\"{DEVICE_DESCRIPTION}\"'");
         let result = pactl(&["load-module", "module-pipe-source", &source_arg, &file_arg,
-            "format=s16le", "rate=48000", "channels=1",
-            "source_properties=device.description=Cardboard_Phone_Microphone"]);
+            "format=s16le", "rate=48000", "channels=1", &props_arg]);
         let module_id = match result {
             Ok(out) => output_text(out),
             Err(e) => { let _ = fs::remove_dir_all(&dir); return Err(e); }
@@ -110,21 +120,68 @@ impl LinuxVirtualMic {
     pub fn source_name(&self) -> &str { &self.source_name }
     pub fn dropped_frames(&self) -> u64 { self.dropped_frames }
 
-    /// Nonblocking, atomic 20 ms write. Returns false when the bounded pipe
-    /// is full; a slow application must never delay decoding/network threads.
-    pub fn write_frame(&mut self, pcm: &[u8]) -> io::Result<bool> {
-        if pcm.len() != FRAME_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected 20 ms of 48 kHz mono s16le"));
-        }
+    /// True while the audio server still lists this instance's module.
+    fn module_loaded(&self) -> io::Result<bool> {
+        let listing = output_text(pactl(&["list", "short", "modules"])?);
+        let wanted = format!("source_name={}", self.source_name);
+        Ok(listing.lines().any(|line| {
+            let mut fields = line.split('\t');
+            fields.next() == Some(self.module_id.as_str())
+                && fields.next() == Some("module-pipe-source")
+                && fields.next().map_or(false, |args| args.split_whitespace().any(|a| a == wanted))
+        }))
+    }
+}
+
+impl VirtualMicBackend for LinuxVirtualMic {
+    fn backend(&self) -> &'static str { "module-pipe-source" }
+
+    fn endpoint_name(&self) -> String { format!("{DEVICE_DESCRIPTION} ({})", self.source_name) }
+
+    fn format(&self) -> PcmFormat { FORMAT }
+
+    /// Nonblocking, atomic 20 ms write (1920 bytes < PIPE_BUF, so the server
+    /// never sees a torn frame). A full pipe drops the frame: a slow
+    /// application must never delay the decoding/network thread.
+    fn write_frame(&mut self, pcm: &[u8]) -> io::Result<WriteOutcome> {
+        virtual_mic::validate_frame(FORMAT, pcm)?;
         match self.fifo.write(pcm) {
-            Ok(n) if n == pcm.len() => Ok(true),
+            Ok(n) if n == pcm.len() => Ok(WriteOutcome::Accepted),
             Ok(_) => Err(io::Error::new(io::ErrorKind::WriteZero, "partial microphone FIFO write")),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 self.dropped_frames = self.dropped_frames.saturating_add(1);
-                Ok(false)
+                Ok(WriteOutcome::Dropped)
             }
+            // EPIPE: the server closed the read side (restart, module unloaded).
             Err(e) => Err(e),
         }
+    }
+
+    /// The pipe holds at most one page (~43 ms) and the server drains it in
+    /// real time, so there is no deeper queue to flush on this platform.
+    fn discard_queued(&mut self) -> io::Result<()> { Ok(()) }
+
+    fn check_alive(&mut self) -> io::Result<()> {
+        if self.module_loaded()? { Ok(()) } else {
+            Err(io::Error::new(io::ErrorKind::NotConnected, format!("audio server no longer has source {}", self.source_name)))
+        }
+    }
+}
+
+/// Reports whether a PulseAudio-compatible server is reachable and which
+/// implementation it is ("PulseAudio" or "PulseAudio (on PipeWire x.y.z)").
+pub fn detect() -> Availability {
+    match pactl(&["info"]) {
+        Ok(out) => {
+            let text = output_text(out);
+            let server = text.lines()
+                .find_map(|l| l.strip_prefix("Server Name:"))
+                .map(|v| v.trim().to_string())
+                .unwrap_or_else(|| "unknown server".into());
+            Availability::Ready(server)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Availability::NotInstalled("pactl is not installed".into()),
+        Err(e) => Availability::NotInstalled(e.to_string()),
     }
 }
 
@@ -157,15 +214,8 @@ impl Drop for LinuxVirtualMic {
     fn drop(&mut self) {
         // A restarted daemon may reuse numeric IDs. Verify both the module type
         // and this instance's unique source name before unloading anything.
-        if let Ok(out) = pactl(&["list", "short", "modules"]) {
-            let listing = output_text(out);
-            let ours = listing.lines().any(|line| {
-                let mut fields = line.split('\t');
-                fields.next() == Some(self.module_id.as_str())
-                    && fields.next() == Some("module-pipe-source")
-                    && fields.next().map_or(false, |args| args.split_whitespace().any(|s| s == format!("source_name={}", self.source_name)))
-            });
-            if ours { let _ = pactl(&["unload-module", &self.module_id]); }
+        if self.module_loaded().unwrap_or(false) {
+            let _ = pactl(&["unload-module", &self.module_id]);
         }
         let _ = fs::remove_file(self.dir.join("audio"));
         let _ = fs::remove_dir(&self.dir);

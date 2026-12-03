@@ -11,13 +11,18 @@
 //! bridge reports the state instead of pretending the microphone works.
 use std::io;
 
+use crate::audio::virtual_mic::{self, Availability, PcmFormat, VirtualMicBackend, WriteOutcome};
+
 /// Kernel control device exposed by the driver (`\\.\CbppPhoneMic`).
 const CONTROL_DEVICE: &str = r"\\.\CbppPhoneMic";
-/// Endpoint label, kept in sync with the driver INF strings.
+/// Endpoint label, kept in sync with `PadMic.Microphone.szPname` in
+/// padmic.inx (the device itself is "Cardboard++ Virtual Microphone" in
+/// Device Manager).
 pub const ENDPOINT_NAME: &str = "Cardboard++ Phone Microphone";
 /// Driver contract: 48 kHz mono s16le, at most this many bytes per write.
 pub const MAX_WRITE_BYTES: usize = 16_384;
 pub const SAMPLE_RATE: u32 = 48_000;
+const FORMAT: PcmFormat = PcmFormat::PHONE_MIC;
 
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -102,14 +107,14 @@ impl WindowsVad {
         Ok(Self { handle })
     }
 
-    pub fn endpoint_name(&self) -> &'static str { ENDPOINT_NAME }
-
     /// Writes one chunk of s16le mono PCM. The driver drops when its bounded
     /// ring is full, so a full write always completes quickly; Ok(true) means
     /// the driver accepted the bytes (they may replace older audio).
-    pub fn write_frame(&mut self, pcm: &[u8]) -> io::Result<bool> {
-        if pcm.is_empty() || pcm.len() > MAX_WRITE_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("pcm chunk {} outside 1..={MAX_WRITE_BYTES}", pcm.len())));
+    fn write_raw(&mut self, pcm: &[u8]) -> io::Result<bool> {
+        // The driver rejects the same cases (empty, odd, oversized); checking
+        // here keeps a malformed frame from ever reaching the kernel.
+        if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() > MAX_WRITE_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("pcm chunk {} outside 1..={MAX_WRITE_BYTES} even bytes", pcm.len())));
         }
         let mut written: u32 = 0;
         let ok = unsafe {
@@ -169,6 +174,42 @@ impl WindowsVad {
     }
 }
 
+impl VirtualMicBackend for WindowsVad {
+    fn backend(&self) -> &'static str { "CbppPhoneMic (acxmic)" }
+
+    fn endpoint_name(&self) -> String { ENDPOINT_NAME.to_string() }
+
+    fn format(&self) -> PcmFormat { FORMAT }
+
+    fn write_frame(&mut self, pcm: &[u8]) -> io::Result<WriteOutcome> {
+        virtual_mic::validate_frame(FORMAT, pcm)?;
+        // The ring overwrites its oldest audio rather than refusing a write,
+        // so an accepted write is the normal case; a short count is a drop.
+        Ok(if self.write_raw(pcm)? { WriteOutcome::Accepted } else { WriteOutcome::Dropped })
+    }
+
+    fn discard_queued(&mut self) -> io::Result<()> { self.reset() }
+
+    /// GET_STATUS fails once the device is removed (uninstall, disable):
+    /// the handle then refers to a deleted control device.
+    fn check_alive(&mut self) -> io::Result<()> { self.status().map(|_| ()) }
+}
+
+/// Opens and immediately closes the control device to classify its state.
+/// The device is exclusive, so this must not run while the uplink holds it.
+pub fn detect() -> Availability {
+    match WindowsVad::open() {
+        Ok(v) => match v.status() {
+            Ok(st) => Availability::Ready(format!("{ENDPOINT_NAME}, driver interface v{}", st.version)),
+            Err(e) => Availability::Ready(format!("{ENDPOINT_NAME}, status unavailable: {e}")),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Availability::NotInstalled(
+            "CbppPhoneMic driver is not installed (or not signed for this machine)".into()),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Availability::Busy(e.to_string()),
+        Err(e) => Availability::NotInstalled(e.to_string()),
+    }
+}
+
 impl Drop for WindowsVad {
     fn drop(&mut self) {
         if self.handle != INVALID_HANDLE_VALUE {
@@ -192,7 +233,20 @@ mod tests {
                 Err(e) => assert_eq!(e.kind(), io::ErrorKind::NotFound),
                 Ok(v) => assert_eq!(v.endpoint_name(), ENDPOINT_NAME),
             }
+            match detect() {
+                Availability::NotInstalled(_) | Availability::Ready(_) | Availability::Busy(_) => {}
+                Availability::Unsupported => panic!("windows always has a backend"),
+            }
         }
+    }
+
+    #[test]
+    fn frames_are_validated_before_reaching_the_driver() {
+        // No handle is needed: validation happens before any system call.
+        assert!(virtual_mic::validate_frame(FORMAT, &[0; 1920]).is_ok());
+        assert!(virtual_mic::validate_frame(FORMAT, &[0; 1919]).is_err());
+        assert!(virtual_mic::validate_frame(FORMAT, &vec![0; MAX_WRITE_BYTES + 2]).is_err());
+        assert_eq!(FORMAT.sample_rate, SAMPLE_RATE);
     }
 
     #[test]
