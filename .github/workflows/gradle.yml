@@ -223,9 +223,16 @@ jobs:
     - name: Emulator failure annotations
       if: failure()
       run: |
+        logcat=/tmp/cbpp-e2e-reports/emulator-logcat.txt
+        if [ -f "$logcat" ]; then
+          grep -a -m 30 -E 'F DEBUG' "$logcat" | while IFS= read -r line; do echo "::error::tombstone ${line:0:220}"; done
+          grep -a -m 6 -E 'FATAL EXCEPTION|Fatal signal|has died|Killing [0-9]+|ANR in|Start proc.*cardboard|Process crashed' "$logcat" | while IFS= read -r line; do echo "::error::logcat ${line:0:220}"; done
+          tail_line=$(tail -n 25 "$logcat" | tr '\n' '|' | head -c 1800)
+          if [ -n "$tail_line" ]; then echo "::error::logcat-tail ${tail_line}"; fi
+        fi
         for f in /tmp/cbpp-connected.log /tmp/cbpp-host-audio.log; do
           [ -f "$f" ] || continue
-          grep -a -m 8 -E 'FAILED|AssertionError|AssertionFailedError|INSTRUMENTATION|Process crashed|panicked' "$f" | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+          grep -a -m 6 -E 'FAILED|AssertionError|AssertionFailedError|INSTRUMENTATION|Process crashed|panicked' "$f" | while IFS= read -r line; do echo "::error::${line:0:220}"; done
         done
         find /tmp/cbpp-e2e-reports -name '*.xml' 2>/dev/null | while IFS= read -r x; do
           python3 - "$x" <<'PY'
@@ -243,20 +250,15 @@ jobs:
                 print(f"::error title={case.get('classname')}.{case.get('name')} {tag}::{head[:400]}")
         PY
         done
-        logcat=/tmp/cbpp-e2e-reports/emulator-logcat.txt
-        if [ -f "$logcat" ]; then
-          grep -a -m 8 -E 'FATAL EXCEPTION|Fatal signal|SIGSEGV|SIGABRT|has died|Killing [0-9]+|lowmemory|ANR in|Start proc.*cardboard|Process crashed' "$logcat" | while IFS= read -r line; do echo "::error::logcat ${line:0:220}"; done
-          tail -n 25 "$logcat" | tr '\n' '|' | head -c 2000 | while IFS= read -r line; do echo "::error::logcat-tail ${line}"; done
-        fi
         crashbuf=/tmp/cbpp-e2e-reports/crash-logcat.txt
         if [ -f "$crashbuf" ]; then
-          head -n 12 "$crashbuf" | while IFS= read -r line; do echo "::error::crashbuf ${line:0:220}"; done
+          head -n 8 "$crashbuf" | while IFS= read -r line; do echo "::error::crashbuf ${line:0:220}"; done
         fi
         events=/tmp/cbpp-e2e-reports/events-logcat.txt
         if [ -f "$events" ]; then
-          grep -a -m 5 -E 'am_proc_died|am_kill|am_crash|am_anr' "$events" | while IFS= read -r line; do echo "::error::events ${line:0:220}"; done
+          grep -a -m 4 -E 'am_proc_died|am_kill|am_crash|am_anr' "$events" | while IFS= read -r line; do echo "::error::events ${line:0:220}"; done
         fi
         dropbox=/tmp/cbpp-e2e-reports/dropbox.txt
         if [ -f "$dropbox" ]; then
-          grep -a -m 3 -E 'data_app_crash|data_app_native_crash|SYSTEM TOMBSTONE|FATAL EXCEPTION' "$dropbox" | while IFS= read -r line; do echo "::error::dropbox ${line:0:220}"; done
+          grep -a -m 2 -E 'data_app_crash|data_app_native_crash|SYSTEM TOMBSTONE|FATAL EXCEPTION' "$dropbox" | while IFS= read -r line; do echo "::error::dropbox ${line:0:220}"; done
         fi
