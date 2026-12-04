@@ -828,7 +828,11 @@ fn limit_joint(q:[f32;4], bone:usize)->[f32;4] {
     let lateral=if bone<6 {1.22}else{0.61};
     let side=(v[0]*v[0]+v[1]*v[1]).sqrt();
     if side>lateral {v[0]*=lateral/side;v[1]*=lateral/side;}
-    v[2]=v[2].clamp(-1.92,1.92);
+    let parent=PARENT[bone] as usize;
+    let rest=unit_quat(quat_mul(quat_conj(BIND_QUAT_LEFT[parent]),BIND_QUAT_LEFT[bone]));
+    let rest_flex=2.*rest[3].abs().atan2(rest[0].abs());
+    let maximum=if bone<6 {85f32}else if [7,12,17,22].contains(&bone){95.}else if [8,13,18,23].contains(&bone){110.}else{85.};
+    v[2]=v[2].clamp(-rest_flex-15f32.to_radians(),maximum.to_radians()-rest_flex);
     let a=vnorm(v);if a<1e-7 {return [1.,0.,0.,0.];}
     let k=(a*0.5).sin()/a;
     [(a*0.5).cos(),v[0]*k,v[1]*k,v[2]*k]
@@ -1271,6 +1275,13 @@ mod tests {
                 let q=[(a/2.).cos(),(a/2.).sin(),0.,0.];let d=quat_rot_vec(q,d);
                 p[base+j]=Landmark{x:p[base+j-1].x+d[0],y:p[base+j-1].y+d[1],z:p[base+j-1].z+d[2]};
             }
+        }
+        if (2..=5).contains(&pose) {
+            // Thumb opposition toward each fingertip, including its own IP
+            // articulation; no coincident landmarks or projected zero lengths.
+            let target=p[pose*4];let cmc=p[1];
+            for j in 2..=4 {let t=(j-1) as f32/3.;
+                p[j]=Landmark{x:cmc.x+(target.x-cmc.x)*t,y:cmc.y+(target.y-cmc.y)*t,z:cmc.z+(target.z-cmc.z)*t+0.002};}
         }
         p
     }
