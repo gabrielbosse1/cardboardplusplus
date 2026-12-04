@@ -36,7 +36,7 @@ inline HandDeviceIdentity HandIdentityFor(HandDeviceKind kind, int hand) {
         full ? "cardboardplusplus_hand" : "cardboardplusplus_controller",
         profile,
         knu, // Knuckles render model for every variant, including Full.
-        hand == 0 ? TrackedControllerRole_LeftHand : TrackedControllerRole_RightHand,
+        hand == 0 ? vr::TrackedControllerRole_LeftHand : vr::TrackedControllerRole_RightHand,
     };
 }
 

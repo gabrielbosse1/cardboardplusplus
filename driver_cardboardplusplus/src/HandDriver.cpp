@@ -29,18 +29,18 @@ HandDriver::HandDriver(HmdDriver* hmd, int handId, cbpp::HandDeviceKind kind)
 EVRInitError HandDriver::Activate(uint32_t id) {
     m_deviceId = id;
     const auto props = VRProperties()->TrackedDeviceToPropertyContainer(id);
-    const auto id = cbpp::HandIdentityFor(m_kind, m_handId);
+    const auto dev = cbpp::HandIdentityFor(m_kind, m_handId);
     VRProperties()->SetStringProperty(props, Prop_ManufacturerName_String, "CardboardPlusPlus");
     VRProperties()->SetStringProperty(props, Prop_TrackingSystemName_String, "cardboardplusplus_camera");
-    VRProperties()->SetStringProperty(props, Prop_ModelNumber_String, id.model_number);
-    VRProperties()->SetStringProperty(props, Prop_ControllerType_String, id.controller_type);
+    VRProperties()->SetStringProperty(props, Prop_ModelNumber_String, dev.model_number);
+    VRProperties()->SetStringProperty(props, Prop_ControllerType_String, dev.controller_type);
     VRProperties()->SetStringProperty(props, Prop_SerialNumber_String, Serial(m_handId, m_kind));
-    VRProperties()->SetInt32Property(props, Prop_ControllerRoleHint_Int32, id.role);
-    VRProperties()->SetStringProperty(props, Prop_InputProfilePath_String, id.input_profile);
+    VRProperties()->SetInt32Property(props, Prop_ControllerRoleHint_Int32, dev.role);
+    VRProperties()->SetStringProperty(props, Prop_InputProfilePath_String, dev.input_profile);
     // Every hand variant exposes a Knuckles render model so SteamVR never falls
     // back to a generic gamepad. The Full (31-bone) skeleton
     // (VRSkeletalTracking_Full, /skeleton/hand/{left,right}) is skinned onto it.
-    VRProperties()->SetStringProperty(props, Prop_RenderModelName_String, id.render_model);
+    VRProperties()->SetStringProperty(props, Prop_RenderModelName_String, dev.render_model);
     if (!m_inputs.Create(VRDriverInput(), props, m_kind, m_handId, m_gripLimit, BONE_COUNT)) {
         DriverLog("HandDriver: input component creation failed: %s", Serial(m_handId, m_kind));
         return VRInitError_Driver_Failed;

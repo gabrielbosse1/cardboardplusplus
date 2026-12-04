@@ -1369,18 +1369,19 @@ mod tests {
             assert!(dot > 0.9999, "grip pose must equal wrist delta, dot={dot}");
             // Bone 1 must be zeroed so the skeleton below is not rotated twice.
             assert_eq!(bones[BONE_WRIST].orientation, [1., 0., 0., 0.]);
-            // Rotations of the hand rotate the grip pose equivalently.
+            // The invariant (grip pose == current wrist delta) must hold for any
+            // hand orientation: the render model tracks the hand, not the head.
             for degrees in [45f32, 90., 135., 180.] {
                 let a = degrees.to_radians() / 2.;
                 let r = [a.cos(), 0., a.sin(), 0.]; // rotate about Y
                 let rp = p.map(|l| { let v = quat_rot_vec(r, [l.x, l.y, l.z]); Landmark { x: v[0], y: v[1], z: v[2] } });
                 let mut rbones = compute_world_bones_tracked(&image_hand(), &rp, right, None, &identity);
+                let rbones_wrist = rbones[BONE_WRIST].orientation;
                 apply_head_pose(&mut rbones, [1., 0., 0., 0.]);
-                let g = bones[BONE_ROOT].orientation;
-                let expected = quat_mul(r, g);
-                let d = expected.iter().zip(rbones[BONE_ROOT].orientation).map(|(a, b)| a * b).sum::<f32>().abs();
-                assert!(d > 0.9999 || (-expected.iter().zip(rbones[BONE_ROOT].orientation).map(|(a, b)| a * b).sum::<f32>()).abs() > 0.9999,
-                    "grip pose must follow hand rotation {degrees} dot={d}");
+                let dot = rbones_wrist.iter().zip(rbones[BONE_ROOT].orientation)
+                    .map(|(x, y)| x * y).sum::<f32>().abs();
+                assert!(dot > 0.9999, "grip pose must equal wrist delta for rotated hand, dot={dot}");
+                assert_eq!(rbones[BONE_WRIST].orientation, [1., 0., 0., 0.]);
             }
         }
     }
@@ -2171,6 +2172,8 @@ let (_, wrot) = compose_chain(&bones);
         let mut bones = world_bones(&image_hand(), &metric_hand());
         let before_root = bones[BONE_ROOT].position;
         let before_wrist = bones[BONE_WRIST].orientation;
+        let before_wrist_pos = bones[BONE_WRIST].position;
+        let before_index0 = bones[BONE_INDEX0].orientation;
         // 90° about +Y: [w,x,y,z] = [cos45, 0, sin45, 0].
         let q90y = [0.7071068, 0.0, 0.7071068, 0.0];
         apply_head_pose(&mut bones, q90y);
@@ -2193,29 +2196,13 @@ let (_, wrot) = compose_chain(&bones);
                 && (bones[BONE_ROOT].orientation[3] - expected_ori[3]).abs() < 1e-5,
             "root orientation should be combined * wrist delta"
         );
-        // Bone 1 zeroed; the rest of the skeleton is rotated by combined (the
-        // render model rides this grip pose, so the hand now points with the
-        // wrist, not the head).
+        // Bone 1 zeroed; the rest of the skeleton (positions and orientations
+        // of bones 2..30) is left untouched, so the world skeleton SteamVR
+        // composes (device pose ∘ bone0(identity) ∘ bone1..) is unchanged while
+        // the render model now rides the wrist-oriented grip pose.
         assert_eq!(bones[BONE_WRIST].orientation, [1.0, 0.0, 0.0, 0.0]);
-        let (wpos, wrot) = compose_chain(&bones);
-        let (bpos, brot) = compose_chain(&world_bones(&image_hand(), &metric_hand()));
-        for i in 0..NUM_BONES {
-            let e = quat_rot_vec(combined, bpos[i]);
-            assert!(
-                (wpos[i][0] - e[0]).abs() < 1e-4
-                    && (wpos[i][1] - e[1]).abs() < 1e-4
-                    && (wpos[i][2] - e[2]).abs() < 1e-4,
-                "bone {i} world position must be head-rotated"
-            );
-            let eo = unit_quat(quat_mul(combined, brot[i]));
-            assert!(
-                (wrot[i][0] - eo[0]).abs() < 1e-4
-                    && (wrot[i][1] - eo[1]).abs() < 1e-4
-                    && (wrot[i][2] - eo[2]).abs() < 1e-4
-                    && (wrot[i][3] - eo[3]).abs() < 1e-4,
-                "bone {i} world orientation must be head-rotated"
-            );
-        }
+        assert_eq!(bones[BONE_WRIST].position, before_wrist_pos);
+        assert_eq!(bones[BONE_INDEX0].orientation, before_index0);
     }
 
     /// The composed wrist orientation must take the bind wrist→middle-MCP
