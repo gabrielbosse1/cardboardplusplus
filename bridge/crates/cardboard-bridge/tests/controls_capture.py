@@ -41,7 +41,7 @@ for width, height, lang, theme in CASES:
     try:
         s.input_preset_options = slint.ListModel([
             {'id': 'vrchat_safe', 'label': '', 'detail': 'builtin', 'enabled': True},
-            {'id': 'alvr', 'label': '', 'detail': 'builtin', 'enabled': True},
+            {'id': 'opengloves', 'label': '', 'detail': 'builtin', 'enabled': True},
             {'id': 'my preset', 'label': '', 'detail': 'custom', 'enabled': True},
         ])
         s.input_preset_index = 0

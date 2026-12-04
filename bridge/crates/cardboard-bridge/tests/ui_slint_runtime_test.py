@@ -327,8 +327,8 @@ def main():
     bs.input_preset_draft = "my preset"
     applied = []
     bs.input_preset_apply = lambda name: applied.append(name)
-    bs.input_preset_apply("alvr")
-    check(applied == ["alvr"], f"preset apply dispatch mismatch: {applied}")
+    bs.input_preset_apply("opengloves")
+    check(applied == ["opengloves"], f"preset apply dispatch mismatch: {applied}")
     check(bs.input_preset_draft == "my preset", "preset draft roundtrip failed")
 
     # 11d. Link/unlink icons exist (section 8) AND are wired into the UI.

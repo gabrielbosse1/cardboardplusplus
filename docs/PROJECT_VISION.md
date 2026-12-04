@@ -54,8 +54,9 @@ document and those disagree, the code and those documents win.
     sidecar (`bridge/crates/cardboard-bridge/mediapipe_server.py`, TCP 42073);
     on-phone inference is a future option, not the current path. The hand data is sent back to the
     SteamVR driver, which publishes two hand devices with pose and a 31-bone
-    skeleton. Gesture-to-button input is not implemented: the **Controls** tab
-    saves bindings locally only.
+    skeleton. Gesture-to-button input is implemented (CI-verified): the
+    **Controls** tab evaluates bindings live, applies presets and persists
+    them (see [INPUT_REDESIGN.md](INPUT_REDESIGN.md)).
   - **General**: automatic installers. The Bridge ships with the compiled driver
     and the compiled Android APK(s); from here the user can install/update the
     SteamVR driver and install the APK on the phone over ADB. It is a one-click
@@ -118,10 +119,10 @@ document and those disagree, the code and those documents win.
 
 ## Input: controllers and gestures (planned)
 
-**Status: PARTIAL driver plumbing; gesture evaluation, presets and capability
-UI are not implemented.** The concrete hand-input design is
+**Status: hand-input redesign implemented and CI-verified (no hardware yet);
+gamepad/Touch mapping remains future work.** The concrete hand-input design is
 [INPUT_REDESIGN.md](INPUT_REDESIGN.md); implemented status is in
-[ARCHITECTURE.md](../ARCHITECTURE.md#9-input-capability-redesign-partial).
+[ARCHITECTURE.md](../ARCHITECTURE.md#9-input-capability-redesign-delivered-in-ci-hardware-pending).
 The gamepad/Touch mapping below remains future work, not implemented input.
 
 The goal is configurable VR input from two sources that work together:

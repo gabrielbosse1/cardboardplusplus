@@ -199,12 +199,14 @@ Locks: `m_encoderMutex` (encoder geometry + re-init), `m_textureMapMutex`
 - End-to-end latency measurement: the bridge's `latency_ms` field is never
   written by any component, so the UI shows "—".
 
-## 9. Input capability redesign (partial)
+## 9. Input capability redesign (delivered in CI, hardware pending)
 
-Driver input plumbing is implemented; end-to-end gesture bindings and the
-capability UI are **not implemented**. Controls still stores its three-mode,
-12-target editor locally. Implementation plan and manual checklist:
-[docs/INPUT_REDESIGN.md](docs/INPUT_REDESIGN.md).
+The input redesign is implemented end to end on this branch: shared binding
+evaluator, corrected Partial/Full skeletons, the Controls capability UI, real
+preset lifecycle, and the ownership/suppression policy. What CI proves and
+what only hardware can prove is listed in
+[docs/INPUT_REDESIGN.md](docs/INPUT_REDESIGN.md) (status section and
+maintainer checklist).
 
 `DeviceProvider` registers three permanent variants per hand on first pose:
 buttons-only (no skeleton/curls), curl controller (Partial skeleton), and
@@ -228,5 +230,9 @@ except system click. Controller base poses compose the measured wrist transform 
 lost when no Full skeleton is published. The Partial skeleton is generated only from curls and
 fixed bind/fist transforms, not passed through as measured Full joint poses.
 The existing Full camera algorithm is unchanged and still needs the planned
-orientation/degeneracy fixture audit. Built-in/user presets are not implemented;
-`input.preset` currently persists identity metadata only.
+orientation/degeneracy fixture audit. Built-in presets (`default`,
+`vrchat_safe`, `opengloves`, `controller_only`) and the user preset library
+(`input_presets.json`: CRUD, validated atomic import/export, legacy
+`gesture_bindings.json` migration) are implemented in the bridge; `input.preset`
+remains identity metadata on the driver side while the bridge owns binding
+content.

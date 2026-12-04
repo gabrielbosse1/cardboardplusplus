@@ -1,11 +1,16 @@
 # Input capability redesign
 
-Status: **partial**. Design slice committed; driver components, ownership,
-receiver, settings and bridge codec are present. Evaluation/transport integration,
-skeleton corrections, UI and presets remain planned. This document specifies
-that target, not a completion claim. Current behavior
-remains in [ARCHITECTURE.md](../ARCHITECTURE.md) and byte contracts remain in
-[PROTOCOL.md](../PROTOCOL.md). No hardware verification is available in CI.
+Status: **implemented; CI-verified, hardware pending**. Every slice below is
+delivered on the PR branch: additive 0x14 transport, shared binding evaluator,
+corrected Partial/Full skeletons, exclusive ownership and the Full suppression
+policy, the Controls capability UI (EN/PT-BR, both themes), and the preset
+lifecycle with legacy migration. GitHub CI (Bridge Tests incl. Slint runtime
+and rendered-evidence assertions, Build Driver Windows Debug/Release, Linux
+Driver, Build Android App) is the only verification performed — **no headset,
+phone, camera or SteamVR hardware was used**. Behavior contracts remain in
+[ARCHITECTURE.md](../ARCHITECTURE.md) §9 and byte contracts in
+[PROTOCOL.md](../PROTOCOL.md); the maintainer hardware checklist at the bottom
+is what remains unproven.
 
 ## Scope and verified starting point
 
@@ -134,15 +139,18 @@ bindings become operational rather than silently enabling unexpected clicks.
 Built-ins:
 
 - **Default (ALVR-style):** curls on, Full off, clicks on; index pinch ->
-  trigger, middle/ring/pinky curl -> grip, ring pinch -> A/X, middle pinch ->
-  B/Y, left pinky pinch -> system/menu; analog index curl -> trigger value,
-  average middle/ring/pinky curl -> grip force/value. Menu is left-only even
-  with mirroring (explicit side restriction).
-- **VRChat-safe:** Full on, gesture-action suppression on; system + pose +
-  skeleton default bindings only. VRChat owns pinch gameplay interpretation.
+  trigger, middle/ring/pinky combined curl -> grip, ring pinch -> A/X, middle
+  pinch -> B/Y, left pinky pinch -> system/menu; analog index curl -> trigger
+  value, combined middle/ring/pinky curl -> grip force/value. Menu is
+  left-only even with mirroring (explicit side restriction).
+- **VRChat-safe (shipped default):** Full on, gesture-action suppression on;
+  system + pose + skeleton bindings only. VRChat owns pinch gameplay
+  interpretation. Corrupt/missing store files and Reset fall back to this
+  preset verbatim, keeping restart/live parity.
 - **OpenGloves-compatible:** curls on, Full off, full knuckles-compatible
   leaf set with Partial animation; same shared editor and explicit gestures.
-- **Controller only:** both finger capabilities off, gesture bindings on.
+- **Controller only:** both finger capabilities off; hand bindings inert
+  (no hand device publishes, nothing to suppress).
 
 ## Additive transport proposal
 
@@ -205,13 +213,13 @@ for Bridge Tests (Windows + Linux), Build Driver, Linux Driver and Build Android
 App before proceeding. Workflows only auto-trigger on master/PR today; use
 explicit workflow_dispatch on this branch or a PR, not workflow trigger edits.
 
-1. This design and source audit.
-2. Wire extension, real component creation, device ownership and mock tests.
-3. Bridge evaluation, hysteresis/debounce and transport tests.
-4. Skeleton regression fixtures, numerical/coordinate/continuity corrections.
-5. Capability UI, two-way highlighting, live state, i18n and harness coverage.
-6. Preset lifecycle, built-ins and legacy migration.
-7. Ownership/conflict integration tests and authoritative status documentation.
+1. This design and source audit. — **delivered**
+2. Wire extension, real component creation, device ownership and mock tests. — **delivered**
+3. Bridge evaluation, hysteresis/debounce and transport tests. — **delivered**
+4. Skeleton regression fixtures, numerical/coordinate/continuity corrections. — **delivered**
+5. Capability UI, two-way highlighting, live state, i18n and harness coverage. — **delivered** (rendered evidence: `controls-rendered-evidence` artifact + luminance assertions in Bridge Tests)
+6. Preset lifecycle, built-ins and legacy migration. — **delivered**
+7. Ownership/conflict integration tests and authoritative status documentation. — **delivered (this update)**
 
 If CI is unavailable or fails, report the run/log evidence and stop at that
 gate rather than describing untested code as complete. Hardware install/launch

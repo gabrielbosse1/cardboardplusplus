@@ -78,8 +78,6 @@ int main() {
               "input capability type validation");
         Check(loaded.RequestChange("input.preset", Json::OfStr("unrecognized")).result == SetValueResult::OutOfRange,
               "unknown input preset rejected");
-        Check(loaded.RequestChange("input.preset", Json::OfStr("alvr")).result == SetValueResult::Ok,
-              "alvr preset identity accepted");
     }
 
     // --- defaults are effective ---

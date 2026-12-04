@@ -246,7 +246,7 @@ impl GestureStore {
         Ok(())
     }
     pub fn driver_profile(&self)->serde_json::Value {
-        let id=if ["default","alvr","vrchat_safe","opengloves","controller_only"].contains(&self.preset.as_str()) {self.preset.as_str()}else{"custom"};
+        let id=if ["default","vrchat_safe","opengloves","controller_only"].contains(&self.preset.as_str()) {self.preset.as_str()}else{"custom"};
         serde_json::json!({"schema_version":1,"settings":{
             "input.capacitive_sensing":self.capacitive,"input.full_tracking":self.full,
             "input.app_derives_gestures":self.suppress,"input.preset":id}})
@@ -337,9 +337,9 @@ fn kind_name(kind: i32) -> &'static str {
     }
 }
 
-/// Built-in preset ids. `alvr` and the others are also recognized by the
-/// driver's `input.preset` enum (see `driver_profile`).
-pub const BUILTIN_PRESETS: [&str; 5] = ["default", "alvr", "vrchat_safe", "opengloves", "controller_only"];
+/// Built-in preset ids (INPUT_REDESIGN built-ins spec). Each is also
+/// recognized by the driver's `input.preset` enum (see `driver_profile`).
+pub const BUILTIN_PRESETS: [&str; 4] = ["default", "vrchat_safe", "opengloves", "controller_only"];
 
 /// Content of one built-in preset. Restart/live parity: applying a preset and
 /// restarting with the same preset name produce identical stores, because both
@@ -354,41 +354,20 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
     let analog = |src: i32| Binding { source: src, ..Binding::unbound() };
     let mut s = GestureStore::defaults();
     match name {
-        // SteamVR Index parity, Partial emulation: curls on, Full off, clicks
-        // on. Trigger = pinch, grip = 4-finger AND, A = index curl, B = middle
-        // curl, grip-force/trigger-value mirror their clicks, curls pass
-        // through, trackpad/stick stay unbound.
+        // Default (ALVR-style), Partial emulation: curls on, Full off, clicks
+        // on. Index pinch -> trigger, finger-min (middle/ring/pinky) -> grip,
+        // ring pinch -> A/X, middle pinch -> B/Y, left pinky pinch ->
+        // system/menu, analog index curl -> trigger value, finger-min curl ->
+        // grip force/value, curl passthrough telemetry. Menu stays left-only.
         "default" => {
             for hand in 0..HANDS {
                 let h = &mut s.bindings[hand];
                 h[0] = pinch(70);
-                h[1] = Binding {
-                    conds: [Cond::new(1, 70), Cond::new(2, 70), Cond::new(3, 70), Cond::new(4, 70)],
-                    ..Binding::unbound()
-                };
-                h[2] = one(1, 70);
-                h[3] = one(2, 70);
-                h[10] = analog(11);
-                h[11] = analog(0);
-            }
-            s.capacitive = true; s.full = false; s.suppress = false;
-        }
-        // ALVR hand-tracking controller bindings (ALVR wiki): trigger = index
-        // pinch, grip = min(middle,ring,pinky), stick = thumb-palm axes with
-        // thumb-curl click, B = middle pinch, A = ring pinch, left system =
-        // pinky pinch (right system stays menu-left-only).
-        "alvr" => {
-            for hand in 0..HANDS {
-                let h = &mut s.bindings[hand];
-                h[0] = pinch(60);
-                h[11] = analog(0);
                 h[1] = one(11, 70);
-                h[10] = analog(11);
                 h[2] = one(7, 70);
                 h[3] = one(6, 70);
-                h[8] = analog(9);
-                h[9] = analog(10);
-                h[5] = one(5, 60);
+                h[10] = analog(11);
+                h[11] = analog(1);
                 if hand == 0 { h[12] = one(8, 70); }
             }
             s.capacitive = true; s.full = false; s.suppress = false;
@@ -722,29 +701,18 @@ mod tests {
         }
         assert!(builtin_preset("nope").is_none());
 
-        // ALVR: trigger pinch, grip finger-min, A ring pinch, B middle pinch,
-        // stick = thumb axes, left system = pinky pinch, right system clean.
-        // Partial emulation: curls on, Full off, clicks on.
-        let alvr = builtin_preset("alvr").unwrap();
-        assert_eq!(alvr.bindings[0][0].conds[0], Cond::new(0, 60));
-        assert_eq!(alvr.bindings[0][1].conds[0], Cond::new(11, 70));
-        assert_eq!(alvr.bindings[0][2].conds[0], Cond::new(7, 70));
-        assert_eq!(alvr.bindings[0][3].conds[0], Cond::new(6, 70));
-        assert_eq!(alvr.bindings[0][8].source, 9);
-        assert_eq!(alvr.bindings[0][9].source, 10);
-        assert_eq!(alvr.bindings[0][12].conds[0], Cond::new(8, 70));
-        assert!(!alvr.bindings[1][12].is_bound());
-        assert!(alvr.capacitive && !alvr.full && !alvr.suppress);
-
-        // Default = Index parity Partial emulation: trigger pinch, 4-finger
-        // grip AND, A index, B middle, force/value analog mirrors, curls.
+        // Default (ALVR-style) = Partial emulation: trigger pinch, finger-min
+        // grip, A ring pinch, B middle pinch, left system pinky pinch, analog
+        // index curl -> trigger value, finger-min -> grip force, curls on.
         let base = builtin_preset("default").unwrap();
         assert_eq!(base.bindings[0][0].conds[0], Cond::new(0, 70));
-        assert_eq!(base.bindings[0][1].conds.iter().map(|c| c.kind).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
-        assert_eq!(base.bindings[0][2].conds[0], Cond::new(1, 70));
-        assert_eq!(base.bindings[0][3].conds[0], Cond::new(2, 70));
+        assert_eq!(base.bindings[0][1].conds[0], Cond::new(11, 70));
+        assert_eq!(base.bindings[0][2].conds[0], Cond::new(7, 70));
+        assert_eq!(base.bindings[0][3].conds[0], Cond::new(6, 70));
         assert_eq!(base.bindings[0][10].source, 11);
-        assert_eq!(base.bindings[0][11].source, 0);
+        assert_eq!(base.bindings[0][11].source, 1);
+        assert_eq!(base.bindings[0][12].conds[0], Cond::new(8, 70));
+        assert!(!base.bindings[1][12].is_bound());
         assert!(base.capacitive && !base.full && !base.suppress);
 
         // VRChat-safe is the shipped default verbatim: system/pose/skeleton
@@ -775,24 +743,24 @@ mod tests {
         let path = tmp_path("library");
         let _ = std::fs::remove_file(&path);
         let mut lib = PresetLibrary::default();
-        let mut tweaked = builtin_preset("alvr").unwrap();
-        tweaked.preset = "my alvr".into();
+        let mut tweaked = builtin_preset("opengloves").unwrap();
+        tweaked.preset = "my gloves".into();
         tweaked.bindings[0][2] = Binding::unbound();
         lib.upsert(tweaked.clone()).expect("upsert");
         lib.save_to(&path).expect("save");
         // Restart parity: loading the library back yields the same entry.
         let reloaded = PresetLibrary::load_from(&path);
         assert_eq!(reloaded, lib);
-        assert_eq!(reloaded.get("my alvr"), Some(tweaked.clone()));
+        assert_eq!(reloaded.get("my gloves"), Some(tweaked.clone()));
         // Applying is idempotent: apply, save, reload == apply again.
-        let applied = reloaded.get("my alvr").unwrap();
+        let applied = reloaded.get("my gloves").unwrap();
         applied.save_to(&tmp_path("applied-store")).expect("save store");
         assert_eq!(GestureStore::load_from(&tmp_path("applied-store")), applied);
         // Built-in names are protected; delete is custom-only.
         assert!(lib.upsert(builtin_preset("default").unwrap()).is_err());
         assert!(lib.remove("default").is_err());
-        assert!(lib.remove("my alvr").expect("remove"));
-        assert!(lib.get("my alvr").is_none());
+        assert!(lib.remove("my gloves").expect("remove"));
+        assert!(lib.get("my gloves").is_none());
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&tmp_path("applied-store"));
     }
@@ -803,7 +771,7 @@ mod tests {
         std::fs::write(&path, "{not json").expect("write");
         assert_eq!(PresetLibrary::load_from(&path), PresetLibrary::default());
         let mut lib = PresetLibrary::default();
-        let mut bad = builtin_preset("alvr").unwrap();
+        let mut bad = builtin_preset("opengloves").unwrap();
         bad.preset = "bad thresholds".into();
         bad.bindings[0][0].conds[0].thresh = 500; // validate() must reject
         lib.presets.push(CustomPreset { name: bad.preset.clone(), store: bad });
@@ -821,7 +789,7 @@ mod tests {
         mine.preset = "gloves tweaked".into();
         lib.upsert(mine).expect("upsert");
         // Export customs plus the (built-in-named) applied store.
-        let applied = builtin_preset("alvr").unwrap();
+        let applied = builtin_preset("default").unwrap();
         let n = lib.export_to(Some(&applied), &export_path).expect("export");
         assert_eq!(n, 2);
         // Import into a fresh library: customs upserted, builtin names skipped.
@@ -829,7 +797,7 @@ mod tests {
         let (imported, skipped) = target.import_from(&export_path).expect("import");
         assert_eq!((imported, skipped), (1, 1));
         assert!(target.get("gloves tweaked").is_some());
-        assert!(target.get("alvr").is_none());
+        assert!(target.get("default").is_none());
         // Corrupt exchange file: error, and the library stays untouched.
         std::fs::write(&export_path, "{oops").expect("write");
         let before = target.clone();

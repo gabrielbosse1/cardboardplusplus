@@ -80,7 +80,7 @@ remains a device-pose envelope; the SteamVR skeleton root is identity.
 Input settings use existing TCP 42075 set/state/changed/profile flows:
 `input.capacitive_sensing` (default false), `input.full_tracking` (true),
 `input.app_derives_gestures` (true), and `input.preset` (vrchat_safe).
-All are Hot, persisted settings. Preset identity options are default, alvr,
+All are Hot, persisted settings. Preset identity options are default,
 vrchat_safe, opengloves, controller_only, custom. Identity is metadata in this
 slice; selecting it alone does not load a binding set or change capabilities.
 The Controls tab is not yet wired to these settings. See
