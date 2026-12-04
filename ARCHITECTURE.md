@@ -224,7 +224,8 @@ The 0x14 receiver validates complete states with sequence/session ordering and
 independent 350 ms expiry. Buttons/scalars update only on state transitions;
 loss and handoff require release before another press. Full's application-owned
 gesture policy suppresses both booleans and thresholdable gameplay scalars,
-except system click. The Partial skeleton is generated only from curls and
+except system click. Controller base poses compose the measured wrist transform so rotation is not
+lost when no Full skeleton is published. The Partial skeleton is generated only from curls and
 fixed bind/fist transforms, not passed through as measured Full joint poses.
 The existing Full camera algorithm is unchanged and still needs the planned
 orientation/degeneracy fixture audit. Built-in/user presets are not implemented;

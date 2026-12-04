@@ -83,8 +83,11 @@ void HandDriver::RunFrame(const cbpp::InputCapabilities& capabilities) {
     m_pose.result = owner.valid ? TrackingResult_Running_OK : TrackingResult_Running_OutOfRange;
     if (owner.valid) {
         const auto& root = hand.bones[0];
-        for (int j = 0; j < 3; ++j) m_pose.vecPosition[j] = root.pos[j];
-        m_pose.qRotation = {root.rot[0], root.rot[1], root.rot[2], root.rot[3]};
+        const auto& wrist = hand.bones[1];
+        const auto base = cbpp::ComposeHandDeviceTransform(m_handId, m_kind,
+            root.pos, root.rot, wrist.pos, wrist.rot);
+        for (int j = 0; j < 3; ++j) m_pose.vecPosition[j] = base.position[j];
+        m_pose.qRotation = {base.rotation[0], base.rotation[1], base.rotation[2], base.rotation[3]};
     }
     VRServerDriverHost()->TrackedDevicePoseUpdated(m_deviceId, m_pose, sizeof(m_pose));
     if (!owner.valid || !m_skeletalHandle) return;

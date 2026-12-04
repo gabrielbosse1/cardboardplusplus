@@ -20,6 +20,30 @@ inline void RotateHandPoint(const float* q, const float* p, float* out) {
     MultiplyHandQuat(a, inv, b);
     for (int j = 0; j < 3; ++j) out[j] = b[j+1];
 }
+struct HandDeviceTransform {
+    float position[3];
+    float rotation[4];
+};
+
+// Full keeps the wire root envelope. Controller variants carry the measured
+// wrist transform in their base pose, relative to the fixed Partial bind wrist.
+inline HandDeviceTransform ComposeHandDeviceTransform(int hand, HandDeviceKind kind,
+    const float* root_pos, const float* root_q, const float* wrist_pos, const float* wrist_q) {
+    HandDeviceTransform out{};
+    for (int j = 0; j < 3; ++j) out.position[j] = root_pos[j];
+    for (int j = 0; j < 4; ++j) out.rotation[j] = root_q[j];
+    if (kind == HandDeviceKind::Full) return out;
+    const auto& bind = hand == 0 ? kOpenHandLeft[1] : kOpenHandRight[1];
+    const float inverse[4] = {bind.rot[0], -bind.rot[1], -bind.rot[2], -bind.rot[3]};
+    float model_q[4], live_offset[3], bind_offset[3];
+    MultiplyHandQuat(root_q, wrist_q, model_q);
+    MultiplyHandQuat(model_q, inverse, out.rotation);
+    RotateHandPoint(root_q, wrist_pos, live_offset);
+    RotateHandPoint(out.rotation, bind.pos, bind_offset);
+    for (int j = 0; j < 3; ++j) out.position[j] += live_offset[j] - bind_offset[j];
+    return out;
+}
+
 inline void BuildPartialHandSkeleton(int hand, const ControllerInput& input, vr::VRBoneTransform_t* out) {
     const auto* open = hand == 0 ? kOpenHandLeft : kOpenHandRight;
     const auto* fist = hand == 0 ? kGripLimitLeft : kGripLimitRight;

@@ -200,6 +200,34 @@ static void test_ownership_and_full_suppression() {
     }
     std::puts("== PASS exclusive ownership and Full skeleton action suppression tests");
 }
+static void test_controller_pose_carries_wrist_rotation() {
+    const float a = std::sqrt(.5f);
+    const float root_pos[3] = {1,2,3}, root_q[4] = {a,0,0,a};
+    const float wrist_pos[3] = {.1f,0,0}, wrist_q[4] = {a,a,0,0};
+    float target_offset[3], target_rotation[4];
+    cbpp::RotateHandPoint(root_q,wrist_pos,target_offset);
+    cbpp::MultiplyHandQuat(root_q,wrist_q,target_rotation);
+    for (int hand = 0; hand < 2; ++hand) {
+        const auto& bind = hand == 0 ? kOpenHandLeft[1] : kOpenHandRight[1];
+        for (const auto kind : {cbpp::HandDeviceKind::Buttons, cbpp::HandDeviceKind::Curl}) {
+            const auto pose = cbpp::ComposeHandDeviceTransform(hand,kind,root_pos,root_q,wrist_pos,wrist_q);
+            float composed_offset[3], composed_rotation[4];
+            cbpp::RotateHandPoint(pose.rotation,bind.pos,composed_offset);
+            cbpp::MultiplyHandQuat(pose.rotation,bind.rot,composed_rotation);
+            for (int j = 0; j < 3; ++j)
+                Check(std::abs(pose.position[j]+composed_offset[j]-root_pos[j]-target_offset[j]) < 1e-6,
+                      "controller base plus bind wrist matches measured wrist position");
+            for (int j = 0; j < 4; ++j)
+                Check(std::abs(composed_rotation[j]-target_rotation[j]) < 1e-6,
+                      "controller base carries wrist and head rotations exactly once");
+        }
+        const auto full = cbpp::ComposeHandDeviceTransform(hand,cbpp::HandDeviceKind::Full,root_pos,root_q,wrist_pos,wrist_q);
+        for (int j = 0; j < 3; ++j) Check(full.position[j] == root_pos[j], "Full root position remains unchanged");
+        for (int j = 0; j < 4; ++j) Check(full.rotation[j] == root_q[j], "Full leaves wrist rotation in the skeleton");
+    }
+    std::puts("== PASS controller and Full base-pose composition tests");
+}
+
 static void test_partial_skeleton_properties() {
     for (int hand = 0; hand < 2; ++hand) {
         cbpp::ControllerInput state;
@@ -262,6 +290,7 @@ static void Run() {
     test_packet_validation_and_ordering();
     test_component_sets_and_edges();
     test_ownership_and_full_suppression();
+    test_controller_pose_carries_wrist_rotation();
     test_partial_skeleton_properties();
     std::puts("ALL CONTROLLER INPUT TESTS PASS");
 }
