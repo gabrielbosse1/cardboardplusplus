@@ -521,7 +521,6 @@ export component ControlsPage inherits ScrollView {
                     LineEdit {
                         horizontal-stretch:1;
                         placeholder-text:I18n.input-preset-draft-hint;
-                        accessible-name:I18n.input-preset-draft-hint;
                         text <=> BridgeState.input-preset-draft;
                         accepted(t)=>{BridgeState.input-preset-save-as(t);}
                     }
