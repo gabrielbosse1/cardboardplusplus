@@ -412,7 +412,6 @@ public class CameraStreamer implements CameraController.FrameCallback {
                 vBuf, vRowStride, vPixelStride,
                 srcW, srcH, dstW, dstH, outNv21,
                 new byte[sampledRowSpan(srcW, dstW, yPixelStride)],
-                new byte[sampledRowSpan(srcW, dstW, yPixelStride)],
                 new byte[sampledRowSpan(srcUvW(srcW), dstUvW(dstW), uPixelStride)],
                 new byte[sampledRowSpan(srcUvW(srcW), dstUvW(dstW), vPixelStride)],
                 new int[dstW], new int[dstUvW], new int[dstUvW]);
@@ -445,6 +444,7 @@ public class CameraStreamer implements CameraController.FrameCallback {
         }
         int dstUvW = dstW / 2;
         int dstUvH = dstH / 2;
+        int srcUvH = srcH / 2;
         int srcUvW = srcW / 2;
 
         // Column maps are shared by every row: fill them once per frame
