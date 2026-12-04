@@ -26,6 +26,7 @@ public class VideoDecoder {
     private static final DebugLog DBG = new DebugLog("VideoDecoder");
     private static final String MIME_AVC = "video/avc";
     private static final long KEYFRAME_DEQUEUE_TIMEOUT_US = 5_000L;
+    private static final long NON_KEY_DEQUEUE_TIMEOUT_US = 3_000L;
     private static final long FRAME_INTERVAL_US = 16_667L;
     private static final long UNCONFIGURED_KF_REQ_GAP_MS = 250L;
     private static final int PARAM_SET_SCRATCH_LEN = 512;
@@ -49,6 +50,8 @@ public class VideoDecoder {
     private int currentWidth = 0;
     private int currentHeight = 0;
     private volatile float texVMax = 1.0f;
+    // Dequeue wait for non-keyframes; tests A/B this policy against a 0 us wait.
+    private final long nonKeyDequeueTimeoutUs;
 
     private final AtomicInteger pendingSurfaceFrames = new AtomicInteger(0);
     private final float[] transformMatrix = new float[16];
@@ -83,14 +86,23 @@ public class VideoDecoder {
     private volatile int measuredFps = 0;
 
     public VideoDecoder(Surface surface, SurfaceTexture surfaceTexture) {
-        this(surface, surfaceTexture, null);
+        this(surface, surfaceTexture, null, NON_KEY_DEQUEUE_TIMEOUT_US);
     }
 
     public VideoDecoder(
             Surface surface,
             SurfaceTexture surfaceTexture,
             Runnable keyframeRequestCallback) {
+        this(surface, surfaceTexture, keyframeRequestCallback, NON_KEY_DEQUEUE_TIMEOUT_US);
+    }
+
+    public VideoDecoder(
+            Surface surface,
+            SurfaceTexture surfaceTexture,
+            Runnable keyframeRequestCallback,
+            long nonKeyDequeueTimeoutUs) {
         this.keyframeRequestCallback = keyframeRequestCallback;
+        this.nonKeyDequeueTimeoutUs = Math.max(0L, nonKeyDequeueTimeoutUs);
         initDefaultMatrix();
         attachSurfaceInternal(surface, surfaceTexture);
     }
@@ -229,7 +241,7 @@ public class VideoDecoder {
             if (released || !configured || codec == null) {
                 return;
             }
-            long timeoutUs = isKey ? KEYFRAME_DEQUEUE_TIMEOUT_US : 0L;
+            long timeoutUs = isKey ? KEYFRAME_DEQUEUE_TIMEOUT_US : nonKeyDequeueTimeoutUs;
             int inIdx = codec.dequeueInputBuffer(timeoutUs);
             if (inIdx < 0) {
                 inputFramesDroppedNoBuffer.incrementAndGet();
@@ -542,6 +554,10 @@ public class VideoDecoder {
 
     public long getInputFramesQueued() {
         return inputFramesQueued.get();
+    }
+
+    public long getInputFramesDroppedNoBuffer() {
+        return inputFramesDroppedNoBuffer.get();
     }
 
     public long getCodecDecodedFrames() {
