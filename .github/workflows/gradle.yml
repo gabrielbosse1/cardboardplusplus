@@ -19,6 +19,12 @@ jobs:
       run: |
         set -o pipefail
         bash scripts/run-android-native-tests.sh 2>&1 | tee native-tests.log
+    - name: Emit native reassembly bench evidence annotation
+      if: always()
+      run: |
+        grep -a "reassembly bench BEST" native-tests.log | head -1 | while IFS= read -r line; do
+          printf '::notice title=Native microbenchmark::%s\n' "${line:0:240}"
+        done
     - name: Upload native test log on failure
       if: failure()
       uses: actions/upload-artifact@v4
