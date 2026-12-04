@@ -40,6 +40,11 @@ pub struct Binding {
 impl Default for Binding { fn default()->Self { Self::unbound() } }
 
 impl Binding {
+    /// A binding counts as live when any main clause, the alternate or an
+    /// analog source is set (the row-level view of `GestureStore::is_bound`).
+    pub fn is_bound(&self) -> bool {
+        self.conds.iter().any(|c| c.kind >= 0) || self.alt.kind >= 0 || self.source >= 0
+    }
     pub fn unbound() -> Binding {
         Binding { conds: [Cond::OFF; 4], alt: Cond::OFF, hysteresis: 15, debounce_ms: 25, edge: false, source: -1, deadzone: 10, gain: 100 }
     }

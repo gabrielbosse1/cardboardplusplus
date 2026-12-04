@@ -1393,7 +1393,7 @@ impl AppCore {
     /// persisted library for customs). Pushes undo and autosaves.
     pub fn input_preset_apply(&self,name:&str)->Result<(),String> {
         if let Ok(mut s)=self.state.lock() {
-            let store=gestures::builtin_preset(name)
+            let store=crate::gestures::builtin_preset(name)
                 .map(Ok)
                 .unwrap_or_else(|| s.input_presets.get(name).ok_or_else(|| "unknown preset".to_string()))?;
             let before=s.gestures.clone();
@@ -1411,14 +1411,14 @@ impl AppCore {
     /// name. Built from the in-memory library — no disk IO on the UI tick.
     pub fn input_presets_ui(&self)->(Vec<(String,bool)>,String) {
         let s=self.state.lock().unwrap();
-        let mut names:Vec<(String,bool)>=gestures::BUILTIN_PRESETS.iter().map(|n|((*n).to_string(),true)).collect();
+        let mut names:Vec<(String,bool)>=crate::gestures::BUILTIN_PRESETS.iter().map(|n|((*n).to_string(),true)).collect();
         names.extend(s.input_presets.presets.iter().map(|p|(p.name.clone(),false)));
         (names,s.gestures.preset.clone())
     }
 
     /// Saves the current store as a named custom preset and makes it current.
     pub fn input_preset_save_as(&self,name:&str)->Result<(),String> {
-        let name=gestures::valid_preset_name(name)?;
+        let name=crate::gestures::valid_preset_name(name)?;
         if let Ok(mut s)=self.state.lock() {
             let mut store=s.gestures.clone();store.preset=name.clone();
             s.input_presets.upsert(store)?;
