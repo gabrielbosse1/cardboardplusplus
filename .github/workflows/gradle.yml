@@ -19,6 +19,12 @@ jobs:
       run: |
         set -o pipefail
         bash scripts/run-android-native-tests.sh 2>&1 | tee native-tests.log
+    - name: Emit native reassembly bench evidence annotation
+      if: always()
+      run: |
+        grep -a "reassembly bench BEST" native-tests.log | head -1 | while IFS= read -r line; do
+          printf '::notice title=Native microbenchmark::%s\n' "${line:0:240}"
+        done
     - name: Upload native test log on failure
       if: failure()
       uses: actions/upload-artifact@v4
@@ -86,6 +92,29 @@ jobs:
         print(f"Unit & replay test summary: total={total} skipped={skipped}")
         if total < 40 or skipped > 0:
             sys.exit(f"ERROR: Unexpected unit test totals: total={total} skipped={skipped}")
+        PY
+
+    - name: Emit JVM microbenchmark evidence annotations
+      if: always()
+      run: |
+        python3 - <<'PY'
+        import glob
+        import xml.etree.ElementTree as ET
+        found = 0
+        for path in sorted(glob.glob(
+                "cardboardplusplus-android/build/test-results/testDebugUnitTest/*.xml")):
+            try:
+                root = ET.parse(path).getroot()
+            except Exception:
+                continue
+            for out in root.iter("system-out"):
+                for line in (out.text or "").splitlines():
+                    if "bench BEST" in line:
+                        found += 1
+                        msg = (line[:240].replace("%", "%25")
+                               .replace("\r", "%0D").replace("\n", "%0A"))
+                        print(f"::notice title=JVM microbenchmark::{msg}")
+        print(f"bench markers found in unit XML system-out: {found}")
         PY
 
     - name: Build Debug & AndroidTest APKs

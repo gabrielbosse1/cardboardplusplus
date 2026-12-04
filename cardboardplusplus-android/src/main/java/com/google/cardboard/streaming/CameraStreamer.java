@@ -85,6 +85,17 @@ public class CameraStreamer implements CameraController.FrameCallback {
     private final AtomicBoolean drainScheduled = new AtomicBoolean(false);
 
     private byte[] nv21Scratch;
+    private byte[] yRowScratch;
+    private byte[] uRowScratch;
+    private byte[] vRowScratch;
+    private int[] xTableY;
+    private int[] xTableU;
+    private int[] xTableV;
+    private YuvImage reusableYuvImage;
+    private byte[] yuvImageBacking;
+    private int yuvImageWidth = 0;
+    private int yuvImageHeight = 0;
+    private final Rect jpegRect = new Rect(0, 0, 1, 1);
     private final FramedJpegBuffer framedBuffer = new FramedJpegBuffer(16384);
     private final DatagramPacket reusablePacket = new DatagramPacket(new byte[4], 4);
     private int seq = 0;
@@ -323,11 +334,15 @@ public class CameraStreamer implements CameraController.FrameCallback {
             }
             Image.Plane[] planes = image.getPlanes();
             nv21 = ensureNv21(outW * outH * 3 / 2);
+            ensureScaleScratch(
+                    srcW, outW, planes[0].getPixelStride(),
+                    planes[1].getPixelStride(), planes[2].getPixelStride());
             scalePlanesToNv21(
                     planes[0].getBuffer(), planes[0].getRowStride(), planes[0].getPixelStride(),
                     planes[1].getBuffer(), planes[1].getRowStride(), planes[1].getPixelStride(),
                     planes[2].getBuffer(), planes[2].getRowStride(), planes[2].getPixelStride(),
-                    srcW, srcH, outW, outH, nv21);
+                    srcW, srcH, outW, outH, nv21,
+                    yRowScratch, uRowScratch, vRowScratch, xTableY, xTableU, xTableV);
         } catch (RuntimeException ex) {
             DBG.w("Camera YUV extraction failed: " + ex.getMessage());
             return;
@@ -344,8 +359,18 @@ public class CameraStreamer implements CameraController.FrameCallback {
         try {
             int curSeq = seq & 0xFFFF;
             framedBuffer.resetForFrame(curSeq);
-            YuvImage yuvImage = new YuvImage(nv21, ImageFormat.NV21, outW, outH, null);
-            yuvImage.compressToJpeg(new Rect(0, 0, outW, outH), JPEG_QUALITY, framedBuffer);
+            // The encoder reads the scratch array contents at compress time, so
+            // one instance is reused while the backing buffer and dimensions
+            // are stable; only a scratch reallocation (size change) rebuilds it.
+            if (reusableYuvImage == null || yuvImageBacking != nv21
+                    || yuvImageWidth != outW || yuvImageHeight != outH) {
+                reusableYuvImage = new YuvImage(nv21, ImageFormat.NV21, outW, outH, null);
+                yuvImageBacking = nv21;
+                yuvImageWidth = outW;
+                yuvImageHeight = outH;
+                jpegRect.set(0, 0, outW, outH);
+            }
+            reusableYuvImage.compressToJpeg(jpegRect, JPEG_QUALITY, framedBuffer);
 
             long tAfterJpegNs = SystemClock.elapsedRealtimeNanos();
             jpegEncodeLatencyUs.recordNs(tAfterJpegNs - tAfterYuvNs);
@@ -383,8 +408,10 @@ public class CameraStreamer implements CameraController.FrameCallback {
 
     /**
      * Converts and optionally downscales YUV_420_888 plane buffers into packed
-     * NV21 (Y plane followed by interleaved V, U bytes). Package-visible for
-     * deterministic stride and scaling unit tests.
+     * NV21 (Y plane followed by interleaved V, U bytes), allocating the row
+     * and column-map scratch it needs per call. Package-visible for
+     * deterministic stride and scaling unit tests; production callers use the
+     * scratch-reusing overload below.
      */
     static void scalePlanesToNv21(
             ByteBuffer yBuf, int yRowStride, int yPixelStride,
@@ -393,53 +420,157 @@ public class CameraStreamer implements CameraController.FrameCallback {
             int srcW, int srcH,
             int dstW, int dstH,
             byte[] outNv21) {
-        int dstYSize = dstW * dstH;
-        if (srcW == dstW && srcH == dstH && yPixelStride == 1) {
-            ByteBuffer yDup = yBuf.duplicate();
-            int pos = 0;
-            for (int r = 0; r < dstH; r++) {
-                yDup.position(r * yRowStride);
-                yDup.get(outNv21, pos, dstW);
-                pos += dstW;
-            }
-            int uvH = dstH / 2;
-            int uvW = dstW / 2;
-            for (int r = 0; r < uvH; r++) {
-                int vBase = r * vRowStride;
-                int uBase = r * uRowStride;
-                for (int c = 0; c < uvW; c++) {
-                    outNv21[pos++] = vBuf.get(vBase + c * vPixelStride);
-                    outNv21[pos++] = uBuf.get(uBase + c * uPixelStride);
-                }
-            }
-            return;
-        }
+        int dstUvW = Math.max(1, dstW / 2);
+        scalePlanesToNv21(
+                yBuf, yRowStride, yPixelStride,
+                uBuf, uRowStride, uPixelStride,
+                vBuf, vRowStride, vPixelStride,
+                srcW, srcH, dstW, dstH, outNv21,
+                new byte[sampledRowSpan(srcW, dstW, yPixelStride)],
+                new byte[sampledRowSpan(srcUvW(srcW), dstUvW(dstW), uPixelStride)],
+                new byte[sampledRowSpan(srcUvW(srcW), dstUvW(dstW), vPixelStride)],
+                new int[dstW], new int[dstUvW], new int[dstUvW]);
+    }
 
-        int pos = 0;
-        for (int dy = 0; dy < dstH; dy++) {
-            int sy = (dy * srcH) / dstH;
-            int yRowBase = sy * yRowStride;
-            for (int dx = 0; dx < dstW; dx++) {
-                int sx = (dx * srcW) / dstW;
-                outNv21[pos++] = yBuf.get(yRowBase + sx * yPixelStride);
-            }
+    /**
+     * Converts and optionally downscales YUV_420_888 plane buffers into packed
+     * NV21 (Y plane followed by interleaved V, U bytes) using caller-owned
+     * scratch, so steady-state frames allocate nothing. Output is identical to
+     * sampling the planes pixel by pixel: destination pixel (dx, dy) reads
+     * source pixel ((dx*srcW)/dstW, (dy*srcH)/dstH), and chroma uses the same
+     * mapping over the half-resolution dimensions. Each source row is copied
+     * once with a bulk buffer read into {@code yRowScratch}/{@code
+     * uRowScratch}/{@code vRowScratch} and the per-pixel sampling runs on
+     * plain arrays; {@code xTableY}/{@code xTableU}/{@code xTableV} hold the
+     * stride-scaled column maps. Package-visible for deterministic stride and
+     * scaling unit tests.
+     */
+    static void scalePlanesToNv21(
+            ByteBuffer yBuf, int yRowStride, int yPixelStride,
+            ByteBuffer uBuf, int uRowStride, int uPixelStride,
+            ByteBuffer vBuf, int vRowStride, int vPixelStride,
+            int srcW, int srcH,
+            int dstW, int dstH,
+            byte[] outNv21,
+            byte[] yRowScratch, byte[] uRowScratch, byte[] vRowScratch,
+            int[] xTableY, int[] xTableU, int[] xTableV) {
+        if (xTableY.length < dstW || xTableU.length < dstW / 2 || xTableV.length < dstW / 2) {
+            throw new IllegalArgumentException("column map scratch smaller than destination");
         }
-
-        int dstUvH = dstH / 2;
         int dstUvW = dstW / 2;
+        int dstUvH = dstH / 2;
         int srcUvH = srcH / 2;
         int srcUvW = srcW / 2;
-        pos = dstYSize;
-        for (int dy = 0; dy < dstUvH; dy++) {
-            int sy = (dy * srcUvH) / dstUvH;
-            int vRowBase = sy * vRowStride;
-            int uRowBase = sy * uRowStride;
-            for (int dx = 0; dx < dstUvW; dx++) {
-                int sx = (dx * srcUvW) / dstUvW;
-                outNv21[pos++] = vBuf.get(vRowBase + sx * vPixelStride);
-                outNv21[pos++] = uBuf.get(uRowBase + sx * uPixelStride);
-            }
+
+        // Column maps are shared by every row: fill them once per frame
+        // instead of multiplying and dividing per pixel.
+        for (int dx = 0; dx < dstW; dx++) {
+            xTableY[dx] = ((dx * srcW) / dstW) * yPixelStride;
         }
+        for (int dx = 0; dx < dstUvW; dx++) {
+            int srcX = ((dx * srcUvW) / dstUvW);
+            xTableU[dx] = srcX * uPixelStride;
+            xTableV[dx] = srcX * vPixelStride;
+        }
+
+        // Plane buffers are per-Image and released right after this call, so
+        // the position is borrowed for the bulk row reads and restored after.
+        final int ySavedPos = yBuf.position();
+        final int uSavedPos = uBuf.position();
+        final int vSavedPos = vBuf.position();
+        try {
+            int pos = 0;
+            for (int dy = 0; dy < dstH; dy++) {
+                int sy = (dy * srcH) / dstH;
+                if (srcW == dstW && yPixelStride == 1) {
+                    yBuf.position(sy * yRowStride);
+                    yBuf.get(outNv21, pos, dstW);
+                    pos += dstW;
+                } else {
+                    copyRowSpan(yBuf, sy * yRowStride, xTableY[dstW - 1] + 1, yRowScratch);
+                    for (int dx = 0; dx < dstW; dx++) {
+                        outNv21[pos++] = yRowScratch[xTableY[dx]];
+                    }
+                }
+            }
+
+            if (dstUvW > 0) {
+                pos = dstW * dstH;
+                for (int dy = 0; dy < dstUvH; dy++) {
+                    int sy = (dy * srcUvH) / dstUvH;
+                    copyRowSpan(uBuf, sy * uRowStride, xTableU[dstUvW - 1] + 1, uRowScratch);
+                    copyRowSpan(vBuf, sy * vRowStride, xTableV[dstUvW - 1] + 1, vRowScratch);
+                    for (int dx = 0; dx < dstUvW; dx++) {
+                        outNv21[pos++] = vRowScratch[xTableV[dx]];
+                        outNv21[pos++] = uRowScratch[xTableU[dx]];
+                    }
+                }
+            }
+        } finally {
+            yBuf.position(ySavedPos);
+            uBuf.position(uSavedPos);
+            vBuf.position(vSavedPos);
+        }
+    }
+
+    /** Bulk-copies the byte span a row's sampled pixels cover into scratch. */
+    private static void copyRowSpan(ByteBuffer plane, int rowStart, int span, byte[] scratch) {
+        if (span > scratch.length) {
+            throw new IllegalArgumentException("row scratch smaller than sampled span");
+        }
+        int copy = span;
+        if (rowStart + copy > plane.limit()) {
+            copy = plane.limit() - rowStart;
+        }
+        if (copy <= 0 || copy < span) {
+            // A per-pixel absolute read at a sampled index past the plane
+            // limit would throw; fail the frame the same way instead of
+            // emitting stale bytes from a previous row.
+            throw new IndexOutOfBoundsException(
+                    "plane row " + rowStart + " cannot supply sampled span " + span);
+        }
+        plane.position(rowStart);
+        plane.get(scratch, 0, copy);
+    }
+
+    private static int srcUvW(int srcW) {
+        return Math.max(1, srcW / 2);
+    }
+
+    private static int dstUvW(int dstW) {
+        return Math.max(1, dstW / 2);
+    }
+
+    /** Byte span a destination row samples from one source plane row. */
+    private static int sampledRowSpan(int srcW, int dstW, int pixelStride) {
+        int maxX = ((dstW - 1) * srcW) / dstW;
+        return maxX * pixelStride + 1;
+    }
+
+    private void ensureScaleScratch(
+            int srcW, int dstW, int yPixelStride, int uPixelStride, int vPixelStride) {
+        int uvW = dstUvW(dstW);
+        int srcUvWidth = srcUvW(srcW);
+        yRowScratch = ensureAtLeast(yRowScratch, sampledRowSpan(srcW, dstW, yPixelStride));
+        uRowScratch = ensureAtLeast(uRowScratch, sampledRowSpan(srcUvWidth, uvW, uPixelStride));
+        vRowScratch = ensureAtLeast(vRowScratch, sampledRowSpan(srcUvWidth, uvW, vPixelStride));
+        xTableY = ensureIntAtLeast(xTableY, dstW);
+        xTableU = ensureIntAtLeast(xTableU, uvW);
+        xTableV = ensureIntAtLeast(xTableV, uvW);
+    }
+
+    private static byte[] ensureAtLeast(byte[] current, int need) {
+        if (current == null || current.length < need) {
+            return new byte[need];
+        }
+        return current;
+    }
+
+    private static int[] ensureIntAtLeast(int[] current, int need) {
+        if (current == null || current.length < need) {
+            return new int[need];
+        }
+        return current;
     }
 
     private byte[] ensureNv21(int need) {

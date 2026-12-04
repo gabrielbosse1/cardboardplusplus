@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cassert>
 #include <chrono>
@@ -355,6 +356,56 @@ void TestOpusStereoDecodeAndPlcContinuity() {
     opus_encoder_destroy(enc);
 }
 
+void TestReassemblyThroughputBudget() {
+    // Measures reassembly throughput for 1440p-sized access units (~25 KB in
+    // 1400 B chunks, the 60 fps driver cadence). CI asserts no throughput
+    // regression against a generous multiple of the 16.7 ms frame budget;
+    // absolute device speeds still need on-device confirmation.
+    const size_t au_bytes = 25 * 1024;
+    const auto au = BuildSyntheticPFrameAu(au_bytes, 0x44);
+    const auto datagrams = FragmentLikeDriver(au);
+    assert(datagrams.size() == (4 + au_bytes + 1399) / 1400);
+
+    auto runFrames = [&](int frames) {
+        int completed = 0;
+        cardboard::H264FrameReassembler reassembler(
+            [&](std::vector<uint8_t>&& /*au*/, bool /*kf*/) { completed++; },
+            []() {});
+        uint64_t now = 0;
+        // Warm the GOP state so the measured frames are not P-frame skips.
+        const auto idr = BuildSyntheticKeyframeAu(4 * 1024, 0x55);
+        for (const auto& d : FragmentLikeDriver(idr)) {
+            reassembler.IngestDatagram(d.data(), d.size(), now++);
+        }
+        assert(completed == 1);
+        for (int f = 0; f < frames; f++) {
+            for (const auto& d : datagrams) {
+                reassembler.IngestDatagram(d.data(), d.size(), now++);
+            }
+        }
+        assert(completed == frames + 1);
+    };
+
+    for (int w = 0; w < 3; w++) {
+        runFrames(200);
+    }
+    double best_ns_per_frame = 1e18;
+    for (int round = 0; round < 3; round++) {
+        const auto t0 = std::chrono::steady_clock::now();
+        runFrames(400);
+        const auto t1 = std::chrono::steady_clock::now();
+        const double ns = std::chrono::duration<double, std::nano>(t1 - t0).count() / 400.0;
+        best_ns_per_frame = std::min(best_ns_per_frame, ns);
+        std::printf("  reassembly bench round %d: %.0f ns/frame (%.1f KB AU)\n",
+                    round, ns, au_bytes / 1024.0);
+    }
+    std::printf("  reassembly bench BEST: %.0f ns/frame of the 16,666,666 ns budget (%.2f%%)\n",
+                best_ns_per_frame, 100.0 * best_ns_per_frame / 16666666.0);
+    // Reassembly must stay far below the per-frame budget even under the
+    // sanitizer's inflated allocator cost; 2 ms leaves >87% for MediaCodec.
+    assert(best_ns_per_frame < 2.0 * 1000.0 * 1000.0);
+}
+
 }  // namespace
 
 int main() {
@@ -373,6 +424,8 @@ int main() {
     std::printf("  [PASS] TestLiveUdpVideoReceiverEndToEndAndLifecycle\n");
     TestOpusStereoDecodeAndPlcContinuity();
     std::printf("  [PASS] TestOpusStereoDecodeAndPlcContinuity\n");
-    std::printf("[native_protocol_tests] ALL 7 NATIVE SANITIZER SUITES PASSED.\n");
+    TestReassemblyThroughputBudget();
+    std::printf("  [PASS] TestReassemblyThroughputBudget\n");
+    std::printf("[native_protocol_tests] ALL 8 NATIVE SANITIZER SUITES PASSED.\n");
     return 0;
 }

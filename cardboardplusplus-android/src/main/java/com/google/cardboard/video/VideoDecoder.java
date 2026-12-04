@@ -26,8 +26,10 @@ public class VideoDecoder {
     private static final DebugLog DBG = new DebugLog("VideoDecoder");
     private static final String MIME_AVC = "video/avc";
     private static final long KEYFRAME_DEQUEUE_TIMEOUT_US = 5_000L;
+    private static final long NON_KEY_DEQUEUE_TIMEOUT_US = 3_000L;
     private static final long FRAME_INTERVAL_US = 16_667L;
     private static final long UNCONFIGURED_KF_REQ_GAP_MS = 250L;
+    private static final int PARAM_SET_SCRATCH_LEN = 512;
 
     public interface OutputFormatListener {
         void onOutputVMaxChanged(float vMax);
@@ -48,10 +50,21 @@ public class VideoDecoder {
     private int currentWidth = 0;
     private int currentHeight = 0;
     private volatile float texVMax = 1.0f;
+    // Dequeue wait for non-keyframes; tests A/B this policy against a 0 us wait.
+    private final long nonKeyDequeueTimeoutUs;
 
     private final AtomicInteger pendingSurfaceFrames = new AtomicInteger(0);
     private final float[] transformMatrix = new float[16];
     private volatile boolean firstOesFrameLatched = false;
+
+    // SPS/PPS extraction scratch for feedDirect; accessed only from the single
+    // native DecodeLoop thread that invokes feedDirect.
+    private final byte[] spsScratch = new byte[PARAM_SET_SCRATCH_LEN];
+    private final byte[] ppsScratch = new byte[PARAM_SET_SCRATCH_LEN];
+
+    // Shared dequeue scratch for the GL thread, which is the only caller of
+    // updateVideoTexture and drainWithoutRender.
+    private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
 
     private long nextPtsUs = 0L;
     private volatile long lastFrameAtMs = 0L;
@@ -73,14 +86,23 @@ public class VideoDecoder {
     private volatile int measuredFps = 0;
 
     public VideoDecoder(Surface surface, SurfaceTexture surfaceTexture) {
-        this(surface, surfaceTexture, null);
+        this(surface, surfaceTexture, null, NON_KEY_DEQUEUE_TIMEOUT_US);
     }
 
     public VideoDecoder(
             Surface surface,
             SurfaceTexture surfaceTexture,
             Runnable keyframeRequestCallback) {
+        this(surface, surfaceTexture, keyframeRequestCallback, NON_KEY_DEQUEUE_TIMEOUT_US);
+    }
+
+    public VideoDecoder(
+            Surface surface,
+            SurfaceTexture surfaceTexture,
+            Runnable keyframeRequestCallback,
+            long nonKeyDequeueTimeoutUs) {
         this.keyframeRequestCallback = keyframeRequestCallback;
+        this.nonKeyDequeueTimeoutUs = Math.max(0L, nonKeyDequeueTimeoutUs);
         initDefaultMatrix();
         attachSurfaceInternal(surface, surfaceTexture);
     }
@@ -168,12 +190,13 @@ public class VideoDecoder {
         boolean needConfigureOrReconfigure = false;
 
         if (!configured || isKey) {
-            byte[] headerCopy = copyFromBuffer(buf, length);
-            candidateSps = H264NalParser.extractNal(headerCopy, 7);
-            candidatePps = H264NalParser.extractNal(headerCopy, 8);
+            // Locate SPS/PPS in place: only the (small) parameter-set NALs are
+            // copied into scratch, never the whole access unit.
+            int spsLen = H264NalParser.extractNal(buf, length, H264NalParser.NAL_SPS, spsScratch);
+            int ppsLen = H264NalParser.extractNal(buf, length, H264NalParser.NAL_PPS, ppsScratch);
 
             if (!configured) {
-                if (candidateSps == null || candidatePps == null) {
+                if (spsLen <= 0 || ppsLen <= 0) {
                     unconfiguredFramesSkipped.incrementAndGet();
                     long now = SystemClock.elapsedRealtime();
                     if (now - lastUnconfiguredKfReqMs >= UNCONFIGURED_KF_REQ_GAP_MS) {
@@ -182,14 +205,15 @@ public class VideoDecoder {
                     }
                     return;
                 }
+                candidateSps = Arrays.copyOf(spsScratch, spsLen);
+                candidatePps = Arrays.copyOf(ppsScratch, ppsLen);
                 needConfigureOrReconfigure = true;
-            } else if (candidateSps != null) {
-                boolean spsChanged = !Arrays.equals(candidateSps, lastSps);
-                boolean ppsChanged = candidatePps != null && !Arrays.equals(candidatePps, lastPps);
+            } else if (spsLen > 0) {
+                boolean spsChanged = !nalsEqual(spsScratch, spsLen, lastSps);
+                boolean ppsChanged = ppsLen > 0 && !nalsEqual(ppsScratch, ppsLen, lastPps);
                 if (spsChanged || ppsChanged) {
-                    if (candidatePps == null) {
-                        candidatePps = lastPps;
-                    }
+                    candidateSps = Arrays.copyOf(spsScratch, spsLen);
+                    candidatePps = (ppsLen > 0) ? Arrays.copyOf(ppsScratch, ppsLen) : lastPps;
                     if (candidatePps != null) {
                         needConfigureOrReconfigure = true;
                     }
@@ -217,7 +241,7 @@ public class VideoDecoder {
             if (released || !configured || codec == null) {
                 return;
             }
-            long timeoutUs = isKey ? KEYFRAME_DEQUEUE_TIMEOUT_US : 0L;
+            long timeoutUs = isKey ? KEYFRAME_DEQUEUE_TIMEOUT_US : nonKeyDequeueTimeoutUs;
             int inIdx = codec.dequeueInputBuffer(timeoutUs);
             if (inIdx < 0) {
                 inputFramesDroppedNoBuffer.incrementAndGet();
@@ -235,10 +259,15 @@ public class VideoDecoder {
             }
 
             codecIn.clear();
-            ByteBuffer dup = buf.duplicate();
-            dup.position(0);
-            dup.limit(length);
-            codecIn.put(dup);
+            // All feedDirect callers hand a buffer at position 0 with limit
+            // set to the frame length; normalize defensively without
+            // allocating a duplicate, then leave the buffer's position at the
+            // end of the frame per ByteBuffer.put semantics.
+            if (buf.position() != 0 || buf.limit() != length) {
+                buf.position(0);
+                buf.limit(length);
+            }
+            codecIn.put(buf);
 
             long pts = nextPtsUs;
             nextPtsUs += FRAME_INTERVAL_US;
@@ -352,7 +381,7 @@ public class VideoDecoder {
                 return false;
             }
 
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo info = bufferInfo;
             int latestOutIdx = -1;
             while (true) {
                 int outIdx = codec.dequeueOutputBuffer(info, 0L);
@@ -411,7 +440,7 @@ public class VideoDecoder {
             if (released || !configured || codec == null) {
                 return;
             }
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo info = bufferInfo;
             while (true) {
                 int outIdx = codec.dequeueOutputBuffer(info, 0L);
                 if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
@@ -480,17 +509,30 @@ public class VideoDecoder {
         }
     }
 
-    private static byte[] copyFromBuffer(ByteBuffer buf, int length) {
-        byte[] copy = new byte[length];
-        ByteBuffer dup = buf.duplicate();
-        dup.position(0);
-        dup.limit(length);
-        dup.get(copy);
-        return copy;
+    /** Compares a scratch NAL against the stored parameter set without allocating. */
+    private static boolean nalsEqual(byte[] scratch, int len, byte[] stored) {
+        if (stored == null || stored.length != len) {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
+            if (scratch[i] != stored[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public float[] getTransformMatrixSnapshot() {
         return Arrays.copyOf(transformMatrix, 16);
+    }
+
+    /**
+     * Copies the 16-entry OES transform into {@code dst16} without allocating;
+     * called from the GL thread that renders decoder output, the same thread
+     * that last wrote the matrix.
+     */
+    public void copyTransformMatrixInto(float[] dst16) {
+        System.arraycopy(transformMatrix, 0, dst16, 0, 16);
     }
 
     public float getTexVMax() {
@@ -512,6 +554,10 @@ public class VideoDecoder {
 
     public long getInputFramesQueued() {
         return inputFramesQueued.get();
+    }
+
+    public long getInputFramesDroppedNoBuffer() {
+        return inputFramesDroppedNoBuffer.get();
     }
 
     public long getCodecDecodedFrames() {
