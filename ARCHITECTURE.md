@@ -43,7 +43,7 @@ Links:
 - (a) driver ↔ bridge, all on the same PC: UDP 42070 control (bridge →
   driver `BRIDGE_HELLO`/`BRIDGE_CFG`/`CARDBOARD_CAP`, driver → bridge
   `BRIDGE_ACK`/`BRIDGE_STATS`); UDP 42074 bridge → driver sensor forward
-  (rotation, gyro, hand skeleton); UDP 42069 driver → bridge Annex-B preview
+  (rotation, gyro, hand skeleton, controller snapshots); UDP 42069 driver → bridge Annex-B preview
   copy on localhost; TCP 42075 settings protocol v2 (bridge connects to the
   driver); SHM driver → bridge telemetry ring (the bridge only reads it).
 - (b) driver → phone: H.264 over UDP 42069; phone ↔ driver discovery on UDP 42070.
@@ -96,7 +96,7 @@ an IDR; Linux blocks on the condition variable.
 | SHM `Local\cardboard_pp_bridge` / `/cardboard_pp_bridge` | driver → bridge | 64×256-byte slot ring. The driver publishes only MT_TELEMETRY (encoder samples plus a 1 Hz status republish); the other message types in `BridgeProtocol.h` are defined but never published |
 | TCP 42075 | bridge ↔ driver | settings protocol v2 (`ControlServer`): hello, schema, state, set/reset/preset/profile, `changed`/`restart_required`/`stream_stats` broadcasts. Unauthenticated, binds all interfaces |
 | UDP 42070 | phone ↔ driver, bridge ↔ driver | discovery beacon/ACK, CARDBOARD_CAP clamp, BRIDGE_HELLO/ACK v1 + STATS, BRIDGE_CFG, BRIDGE_PREVIEW, KEYFRAME_REQ |
-| UDP 42074 | bridge → driver | sensor forward: gyro 0x10, rotation 0x12, skeleton 0x13 |
+| UDP 42074 | bridge → driver | sensor forward: gyro 0x10, rotation 0x12, skeleton 0x13; controller snapshot 0x14 receiver (bridge evaluation not implemented) |
 | UDP 42071 | phone ↔ bridge | telemetry tags 0x10/0x11/0x12/0x13/0x14/0x15/0x20/0x22; bridge → phone echo probe 0x21 and `CBMC` mic control |
 | UDP 42076 | bridge → phone | PC system audio, Opus (see docs/AUDIO.md) |
 | UDP 42077 | phone → bridge | phone microphone, Opus, opt-in |
@@ -198,3 +198,34 @@ Locks: `m_encoderMutex` (encoder geometry + re-init), `m_textureMapMutex`
   (planned)").
 - End-to-end latency measurement: the bridge's `latency_ms` field is never
   written by any component, so the UI shows "—".
+
+## 9. Input capability redesign (partial)
+
+Driver input plumbing is implemented; end-to-end gesture bindings and the
+capability UI are **not implemented**. Controls still stores its three-mode,
+12-target editor locally. Implementation plan and manual checklist:
+[docs/INPUT_REDESIGN.md](docs/INPUT_REDESIGN.md).
+
+`DeviceProvider` registers three permanent variants per hand on first pose:
+buttons-only (no skeleton/curls), curl controller (Partial skeleton), and
+camera hand (Full skeleton). One provider-frame settings snapshot selects
+one variant; outgoing devices publish disconnected/invalid poses and neutral
+inputs before the incoming device publishes. The selected device remains
+connected with an invalid pose during tracking loss. All disable with
+`hands.enabled`. Full is the default, with gameplay synthesis suppressed.
+
+Controller profiles identify Cardboard++ with knuckles compatibility mode;
+the Full hand has an honest, separate identity and no knuckles compatibility.
+Its optional non-system actions are hidden and have no supplied default app
+bindings. Users must bind the new hand's pose and skeleton in their apps;
+no SteamVR/VRChat runtime binding discovery has been hardware-verified.
+
+The 0x14 receiver validates complete states with sequence/session ordering and
+independent 350 ms expiry. Buttons/scalars update only on state transitions;
+loss and handoff require release before another press. Full's application-owned
+gesture policy suppresses both booleans and thresholdable gameplay scalars,
+except system click. The Partial skeleton is generated only from curls and
+fixed bind/fist transforms, not passed through as measured Full joint poses.
+The existing Full camera algorithm is unchanged and still needs the planned
+orientation/degeneracy fixture audit. Built-in/user presets are not implemented;
+`input.preset` currently persists identity metadata only.

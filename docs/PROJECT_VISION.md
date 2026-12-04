@@ -118,7 +118,11 @@ document and those disagree, the code and those documents win.
 
 ## Input: controllers and gestures (planned)
 
-**Status: PLANNED. None of this is implemented yet.**
+**Status: PARTIAL driver plumbing; gesture evaluation, presets and capability
+UI are not implemented.** The concrete hand-input design is
+[INPUT_REDESIGN.md](INPUT_REDESIGN.md); implemented status is in
+[ARCHITECTURE.md](../ARCHITECTURE.md#9-input-capability-redesign-partial).
+The gamepad/Touch mapping below remains future work, not implemented input.
 
 The goal is configurable VR input from two sources that work together:
 
@@ -143,15 +147,15 @@ The goal is configurable VR input from two sources that work together:
 
 Starting point in the code today:
 
-- The driver's two hand devices are published as Valve Index ("knuckles")
-  controllers with a skeleton only and no buttons (`HandDriver.cpp`). The
-  comment there records a constraint the Quest switch must solve: an
-  `oculus_touch` device without a matching render model makes SteamVR draw
-  a Vive wand.
+- The driver has fixed buttons-only, Partial and Full variants per hand,
+  real boolean/scalar components, and a versioned controller-state receiver.
+  Controller variants have a knuckles-compatible Cardboard++ profile; Full
+  hands have a distinct identity. Bridge evaluation does not drive them yet.
 - The Controls tab binding editor targets a Valve Index layout and saves to
   `gesture_bindings.json` in the Bridge data dir only; nothing is sent to the
   driver.
-- No component reads gamepads, and no wire message carries controller input.
+- No component reads gamepads; controller input has an additive sensor-channel
+  packet and bridge codec, but no live binding evaluator.
   (`MT_CONTROLLER_INPUT` in the SHM layout is unused and points driver →
   Bridge, so it is not a transport for this.)
 

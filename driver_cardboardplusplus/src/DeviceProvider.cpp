@@ -42,33 +42,32 @@ void DeviceProvider::RunFrame()
     if (count == 1) VRDriverLog()->Log("DeviceProvider::RunFrame FIRST CALL");
     m_hmdDriver->RunFrame();
     EnsureHandDevices();
-    for (int i = 0; i < 2; i++) {
-        if (!m_handDevices[i] || !m_handRegistered[i]) continue;
-        m_handDevices[i]->RunFrame();
-    }
+    const auto capabilities = m_hmdDriver->GetInputCapabilities();
+    cbpp::ForEachHandVariantInPublishOrder(capabilities, [this, &capabilities](int hand, cbpp::HandDeviceKind type) {
+        const int kind = static_cast<int>(type);
+        if (m_handDevices[hand][kind] && m_handRegistered[hand][kind])
+            m_handDevices[hand][kind]->RunFrame(capabilities);
+    });
 }
 
-// Spawns hand devices when skeleton data first arrives and keeps them registered.
-// OpenVR never removes a device mid-session, so the registration is permanent: once
-// the hands stop appearing HandDriver reports deviceIsConnected=false instead, which
-// is the signal games understand as a controller being put down.
+// Spawns fixed-fidelity hand variants when pose data arrives and keeps them registered.
+// OpenVR does not remove devices mid-session. Inactive variants disconnect
+// through their base poses, while the selected variant reports tracking validity.
 void DeviceProvider::EnsureHandDevices()
 {
-    static const char* serials[2] = { "CBPP_HAND_LEFT", "CBPP_HAND_RIGHT" };
-    for (int i = 0; i < 2; i++) {
+    for (int hand = 0; hand < 2; ++hand) {
         HmdDriver::SkeletonHand snap;
-        if (!m_hmdDriver->GetSkeletonHand(i, snap)) continue;
-        if (m_handRegistered[i]) continue;
-        if (!m_handDevices[i]) m_handDevices[i] = new HandDriver(m_hmdDriver, i);
-        if (!VRServerDriverHost()->TrackedDeviceAdded(
-                serials[i], TrackedDeviceClass_Controller, m_handDevices[i])) {
-            // Retrying every frame only spams vrserver with duplicate-serial adds;
-            // one logged line is the report, and a SteamVR restart is the recovery.
-            DriverLog("Hand device refused by SteamVR: %s", serials[i]);
-        } else {
-            DriverLog("Hand device spawned: %s", serials[i]);
+        if (!m_hmdDriver->GetSkeletonHand(hand, snap)) continue;
+        for (int kind = 0; kind < 3; ++kind) {
+            if (m_handRegistered[hand][kind]) continue;
+            const auto type = static_cast<cbpp::HandDeviceKind>(kind);
+            auto*& device = m_handDevices[hand][kind];
+            if (!device) device = new HandDriver(m_hmdDriver, hand, type);
+            const char* serial = HandDriver::Serial(hand, type);
+            if (!VRServerDriverHost()->TrackedDeviceAdded(serial, TrackedDeviceClass_Controller, device))
+                DriverLog("Hand device refused by SteamVR: %s", serial);
+            m_handRegistered[hand][kind] = true;
         }
-        m_handRegistered[i] = true;
     }
 }
 
@@ -76,13 +75,12 @@ void DeviceProvider::EnsureHandDevices()
 // torn down during a session.
 void DeviceProvider::RemoveHandDevices()
 {
-    for (int i = 0; i < 2; i++) {
-        if (m_handDevices[i]) {
-            delete m_handDevices[i];
-            m_handDevices[i] = nullptr;
+    for (int hand = 0; hand < 2; ++hand)
+        for (int kind = 0; kind < 3; ++kind) {
+            delete m_handDevices[hand][kind];
+            m_handDevices[hand][kind] = nullptr;
+            m_handRegistered[hand][kind] = false;
         }
-        m_handRegistered[i] = false;
-    }
 }
 
 // Tells SteamVR standby must stay disabled so sockets and encoder threads keep running.

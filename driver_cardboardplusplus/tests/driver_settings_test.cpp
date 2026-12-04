@@ -57,6 +57,29 @@ int main() {
         Check(allLocalized, "every setting carries en + pt-BR labels and descriptions");
     }
 
+    {
+        const auto dir = TempDir("input_capabilities");
+        DriverSettings s(dir);
+        for (const char* id : {"input.capacitive_sensing", "input.full_tracking", "input.app_derives_gestures", "input.preset"}) {
+            const auto* desc = s.Find(id);
+            Check(desc && desc->apply_mode == ApplyMode::Hot, "input settings apply without SteamVR restart");
+        }
+        Check(s.GetEffective("input.full_tracking").boolean && s.GetEffective("input.app_derives_gestures").boolean,
+              "Full hand defaults use application-owned gestures");
+        s.RequestChange("input.capacitive_sensing", Json::OfBool(true));
+        s.RequestChange("input.full_tracking", Json::OfBool(false));
+        s.RequestChange("input.preset", Json::OfStr("opengloves"));
+        DriverSettings loaded(dir);
+        loaded.Load();
+        Check(loaded.GetEffective("input.capacitive_sensing").boolean && !loaded.GetEffective("input.full_tracking").boolean,
+              "independent input capabilities persist");
+        Check(loaded.GetEffective("input.preset").text == "opengloves", "input preset identity persists independently of stream presets");
+        Check(loaded.RequestChange("input.full_tracking", Json::OfInt(1)).result == SetValueResult::BadType,
+              "input capability type validation");
+        Check(loaded.RequestChange("input.preset", Json::OfStr("unrecognized")).result == SetValueResult::UnsupportedValue,
+              "unknown input preset rejected");
+    }
+
     // --- defaults are effective ---
     {
         DriverSettings s("");

@@ -1,7 +1,9 @@
 # Input capability redesign
 
-Status: **planned**. This document specifies the implementation slices below;
-none are runtime functionality merely because they appear here. Current behavior
+Status: **partial**. Design slice committed; driver components, ownership,
+receiver, settings and bridge codec are present. Evaluation/transport integration,
+skeleton corrections, UI and presets remain planned. This document specifies
+that target, not a completion claim. Current behavior
 remains in [ARCHITECTURE.md](../ARCHITECTURE.md) and byte contracts remain in
 [PROTOCOL.md](../PROTOCOL.md). No hardware verification is available in CI.
 

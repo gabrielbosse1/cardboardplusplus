@@ -14,6 +14,11 @@ const MANIFEST: &str =
     include_str!("../../../../driver_cardboardplusplus/resources/driver.vrdrivermanifest");
 const CONTROLLER_PROFILE: &str =
     include_str!("../../../../driver_cardboardplusplus/resources/controller_profile.json");
+const INPUT_PROFILES: [(&str, &str); 3] = [
+    ("controller_profile.json", include_str!("../../../../driver_cardboardplusplus/resources/input/controller_profile.json")),
+    ("curl_controller_profile.json", include_str!("../../../../driver_cardboardplusplus/resources/input/curl_controller_profile.json")),
+    ("hand_profile.json", include_str!("../../../../driver_cardboardplusplus/resources/input/hand_profile.json")),
+];
 const LEGACY_BINDINGS: &str =
     include_str!("../../../../driver_cardboardplusplus/resources/legacy_bindings_example.json");
 // HmdDriver::Activate reads <driver>/resources/chaperone_info.vrchap to
@@ -182,7 +187,8 @@ pub fn install_ffmpeg_standalone(dst_dir: &Path, refresh: bool) -> Result<Vec<St
 }
 /// Writes the baked-in manifest, controller profile, bindings, and icon into
 /// the SteamVR driver slot. Resource files are only written when missing so
-/// user customizations (bindings) survive reinstalls.
+/// user customizations (bindings) survive reinstalls. Shipped input profiles
+/// are refreshed to match the driver component contract.
 pub fn install_resources(drivers_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(drivers_dir)
         .map_err(|e| format!("mkdir {}: {e}", drivers_dir.display()))?;
@@ -200,6 +206,12 @@ pub fn install_resources(drivers_dir: &Path) -> Result<(), String> {
         if !dst.exists() {
             std::fs::write(&dst, text).map_err(|e| format!("write {}: {e}", dst.display()))?;
         }
+    }
+    let input = res.join("input");
+    std::fs::create_dir_all(&input).map_err(|e| format!("mkdir {}: {e}", input.display()))?;
+    for (name, text) in INPUT_PROFILES {
+        let dst = input.join(name);
+        std::fs::write(&dst, text).map_err(|e| format!("write {}: {e}", dst.display()))?;
     }
     let svg = res.join("game_controller.svg");
     if !svg.exists() {
@@ -349,6 +361,21 @@ mod tests {
         assert!(LEGACY_BINDINGS.len() > 100);
         assert!(!GAME_CONTROLLER_SVG.is_empty());
     }
+    #[test]
+    fn installer_ships_each_hand_device_profile_and_preserves_bindings() {
+        let tmp = std::env::temp_dir().join(format!("cbpp-input-profiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        install_resources(&tmp).unwrap();
+        for (name, text) in INPUT_PROFILES {
+            assert_eq!(std::fs::read_to_string(tmp.join("resources/input").join(name)).unwrap(), text);
+        }
+        let bindings = tmp.join("resources/legacy_bindings_example.json");
+        std::fs::write(&bindings, "custom user bindings").unwrap();
+        install_resources(&tmp).unwrap();
+        assert_eq!(std::fs::read_to_string(bindings).unwrap(), "custom user bindings");
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
     #[test]
     fn settings_path_lives_under_config() {
         #[cfg(windows)]

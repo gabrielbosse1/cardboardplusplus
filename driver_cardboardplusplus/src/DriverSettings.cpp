@@ -239,6 +239,20 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
          "Accept hand-skeleton data from the bridge pipeline.",
          "Aceitar dados de esqueleto das mãos do pipeline da ponte.",
          ApplyMode::Hot, true);
+    Bool("input.capacitive_sensing", "Index-style capacitive finger sensing", "Sensoriamento capacitivo de dedos estilo Index",
+         "Publish emulated finger curls and Partial skeletal input.",
+         "Publicar flexão emulada dos dedos e esqueleto Partial.", ApplyMode::Hot, false);
+    Bool("input.full_tracking", "Full finger tracking", "Rastreamento completo dos dedos",
+         "Use a dedicated Full skeletal hand device without restarting SteamVR.",
+         "Usar um dispositivo de mão Full dedicado sem reiniciar o SteamVR.", ApplyMode::Hot, true);
+    Bool("input.app_derives_gestures", "Application derives gestures", "O aplicativo deriva gestos",
+         "Suppress synthesized gameplay actions while Full tracking is active (VRChat-safe).",
+         "Suprimir ações de jogo sintetizadas com rastreamento Full ativo (seguro para VRChat).", ApplyMode::Hot, true);
+    Enum("input.preset", "Input preset", "Predefinição de entrada",
+         "Input preset identity; binding definitions are edited in the bridge.",
+         "Identidade da predefinição; os vínculos são editados na ponte.", ApplyMode::Hot,
+         {{"default", true, ""}, {"vrchat_safe", true, ""}, {"opengloves", true, ""},
+          {"controller_only", true, ""}, {"custom", true, ""}}, "vrchat_safe");
     Enum("debug.log_level", "Driver log level", "Nível de log do driver",
          "Verbose logging writes debug detail to the SteamVR driver log.",
          "O log detalhado grava informações extras no log do driver.",

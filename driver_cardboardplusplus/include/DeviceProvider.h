@@ -5,7 +5,8 @@
 using namespace vr;
 // SteamVR device provider; owns the HmdDriver and spawns the hand devices when the
 // bridge first reports hand tracking data. The hands are registered once and live
-// until Cleanup: HandDriver reports a disconnected pose while no data arrives.
+// until Cleanup. Only the selected variant is connected; tracking loss makes
+// its pose invalid and neutralizes input.
 class DeviceProvider : public IServerTrackedDeviceProvider
 {
 public:
@@ -18,8 +19,8 @@ public:
     void LeaveStandby();
 private:
     HmdDriver* m_hmdDriver = nullptr;
-    HandDriver* m_handDevices[2] = {}; // 0=left, 1=right
-    bool m_handRegistered[2] = {};
+    HandDriver* m_handDevices[2][3] = {}; // hand, fixed capability variant
+    bool m_handRegistered[2][3] = {};
 
     void EnsureHandDevices();
     void RemoveHandDevices();

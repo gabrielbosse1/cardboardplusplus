@@ -1,0 +1,163 @@
+{
+  "jsonid": "input_profile",
+  "controller_type": "cardboardplusplus_hand",
+  "input_bindingui_mode": "controller_handed",
+  "input_source": {
+    "/pose/raw": {
+      "type": "pose",
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 0
+    },
+    "/input/system": {
+      "type": "button",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 1
+    },
+    "/input/trigger": {
+      "type": "trigger",
+      "value": true,
+      "click": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 2,
+      "visibility": "InputValueVisibility_AvailableButHidden"
+    },
+    "/input/grip": {
+      "type": "trigger",
+      "value": true,
+      "force": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 3,
+      "visibility": "InputValueVisibility_AvailableButHidden"
+    },
+    "/input/a": {
+      "type": "button",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 4,
+      "visibility": "InputValueVisibility_AvailableButHidden"
+    },
+    "/input/b": {
+      "type": "button",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 5,
+      "visibility": "InputValueVisibility_AvailableButHidden"
+    },
+    "/input/trackpad": {
+      "type": "trackpad",
+      "x": true,
+      "y": true,
+      "force": true,
+      "touch": true,
+      "click": false,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 6,
+      "visibility": "InputValueVisibility_AvailableButHidden"
+    },
+    "/input/thumbstick": {
+      "type": "joystick",
+      "x": true,
+      "y": true,
+      "click": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 7,
+      "visibility": "InputValueVisibility_AvailableButHidden"
+    },
+    "/input/skeleton/left": {
+      "type": "skeleton",
+      "skeleton": "/skeleton/hand/left",
+      "side": "left",
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 9
+    },
+    "/input/skeleton/right": {
+      "type": "skeleton",
+      "skeleton": "/skeleton/hand/right",
+      "side": "right",
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 10
+    },
+    "/input/finger/thumb": {
+      "type": "trigger",
+      "visibility": "InputValueVisibility_AvailableButHidden",
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 11
+    },
+    "/input/finger/index": {
+      "type": "trigger",
+      "visibility": "InputValueVisibility_AvailableButHidden",
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 12
+    },
+    "/input/finger/middle": {
+      "type": "trigger",
+      "visibility": "InputValueVisibility_AvailableButHidden",
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 13
+    },
+    "/input/finger/ring": {
+      "type": "trigger",
+      "visibility": "InputValueVisibility_AvailableButHidden",
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 14
+    },
+    "/input/finger/pinky": {
+      "type": "trigger",
+      "visibility": "InputValueVisibility_AvailableButHidden",
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 15
+    }
+  }
+}

@@ -21,13 +21,70 @@ sent). There are no audio messages: the project does not stream audio.
 | 11 | `KEYFRAME_REQ` | phone → driver | 42070 UDP | text | — | arms IDR | IMPLEMENTED |
 | 12 | telemetry 0x10 gyro / 0x11 hand / 0x12 rotation / 0x13 netstats / 0x14 mic status / 0x15 audio stats / 0x20 ping / 0x22 echo reply | phone → bridge | 42071 UDP | binary LE | 45/15/25/21/13/21/1/9 bytes | bridge ingest; 0x10 (45 B) and 0x12 (25 B) datagrams from any sender are forwarded unparsed to the driver (row 13) | IMPLEMENTED |
 | 13 | sensor forward 0x10/0x12 | bridge → driver | 42074 UDP (127.0.0.1) | binary LE | raw phone datagram, same layouts (`phone.rs` `relay_raw_to_driver`) | head tracking | IMPLEMENTED |
-| 14 | skeleton 0x13 (31 bones × 7 f32) | bridge → driver | 42074 UDP | binary LE | 871 bytes | hand skeleton | IMPLEMENTED |
+| 14 | skeleton 0x13 (31 bones × 7 f32) | bridge → driver | 42074 UDP | binary LE | 879 bytes (11 + 31×28) | hand skeleton | IMPLEMENTED |
 | 15 | camera JPEG `[u16 seq BE][jpeg]` | phone → bridge | 42072 UDP | binary | ≤60 KB | hand pipeline | IMPLEMENTED |
 | 16 | MediaPipe `[u32 len][jpeg]` / reply landmarks / `[u32 0xFFFFFFFF][u8 kind][3×f32]` | bridge ↔ python | 42073 TCP | binary LE | — | live retune acks 0x00 | IMPLEMENTED |
 | 17 | echo probe `0x21` + nonce u64 LE | bridge → phone telemetry socket | from 42071 UDP | binary | 9 bytes, every 2 s | phone replies `0x22` + the same 8 bytes; RTT for the network monitor | IMPLEMENTED |
 | 18 | mic control `CBMC` + u8 (0/1) | bridge → phone telemetry socket | from ephemeral UDP | binary | 5 bytes | user's microphone choice; re-sent on every phone hello | IMPLEMENTED |
 | 19 | PC audio `CBA1` + stream id u64 + seq u32 + ts u64 + Opus | bridge → phone | 42076 UDP | binary BE | 24 B header + ≤1275 B, 20 ms stereo 48 kHz | `AudioReceiver` → `AudioTrack` | IMPLEMENTED |
 | 20 | phone mic `CBUP` + stream id u64 + seq u32 + ts u64 + Opus | phone → bridge | 42077 UDP | binary BE | 24 B header + ≤1275 B, 20 ms mono 48 kHz | virtual microphone; opt-in | IMPLEMENTED |
+| 21 | controller input 0x14 v1 | bridge → driver | 42074 UDP | binary LE | 80 bytes; layout below | driver receives and publishes; bridge codec/send API exists, landmark evaluator does not call it yet | PARTIAL |
+
+## Controller snapshot v1 (UDP 42074, additive tag 0x14)
+
+Status: **PARTIAL**. `ControllerInput.h` validates/caches received snapshots;
+`HandInputComponents.h` creates and publishes their actual boolean/scalar
+components. The bridge has a codec/send API (`net/controller_input.rs`), but
+landmark-to-binding evaluation and the camera-loop call are not implemented.
+This tag is unrelated to phone microphone status 0x14 on port 42071.
+
+| Offset | Field | Encoding / validation |
+|---|---|---|
+| 0 | tag | u8 = 0x14 |
+| 1 | version | u8 = 1 |
+| 2 | datagram length | u16 LE = 80, exact |
+| 4 | sender session | u64 LE, nonzero, stable for sender lifetime |
+| 12 | sequence | u32 LE, strictly increasing per session/hand, no wrap |
+| 16 | age at send | u32 LE microseconds, <350000 |
+| 20 | hand | u8, 0 left / 1 right |
+| 21 | flags | u8, bit 0 tracked, all other bits zero |
+| 22 | reserved | u16 LE zero |
+| 24 | boolean states | u32 LE, bits 0..11 below, remaining bits zero |
+| 28 | scalar states | 13×IEEE f32 LE, order below; finite, normalized |
+
+Boolean bit order: system click/touch, trigger click/touch, grip touch,
+A click/touch, B click/touch, trackpad touch, thumbstick click/touch.
+Scalar order: trigger value, grip value, grip force, trackpad X/Y/force,
+thumbstick X/Y, thumb/index/middle/ring/pinky curl. X/Y are [-1,1]; all
+others [0,1]. These mirror the leaf component tables in
+`HandInputComponents.h`. There is no physical grip click or haptic output.
+SteamVR grab/pinch action conversion is not a fabricated raw sensor component.
+
+Packets are complete latest-value states. Invalid fields/versions/lengths and
+out-of-order/duplicate sequences do not mutate or refresh the cache. A new
+session is accepted only after 350 ms without an accepted packet from the
+current session; the immediately retired session cannot reclaim it. Sender
+age plus local receive age >=350 ms neutralizes actions even if skeletons
+continue arriving. An explicit untracked packet neutralizes all fields.
+Input never refreshes skeleton freshness. `fTimeOffset` is negative sender age
+plus local arrival age, without subtracting unrelated clock epochs. This does
+not measure UDP transit time; the sensor channel sender is local loopback.
+
+The shared golden bytes are in
+`driver_cardboardplusplus/tests/fixtures/controller_input_v1.hex`, consumed
+by Rust and C++ tests. The driver wire test includes a v1 dispatch mirror
+replaying gyro/rotation/skeleton interleaved with unknown 0x14 packets.
+Existing 0x10/0x12/0x13 layouts and SHM are unchanged. The 0x13 wire root
+remains a device-pose envelope; the SteamVR skeleton root is identity.
+
+Input settings use existing TCP 42075 set/state/changed/profile flows:
+`input.capacitive_sensing` (default false), `input.full_tracking` (true),
+`input.app_derives_gestures` (true), and `input.preset` (vrchat_safe).
+All are Hot, persisted settings. Preset identity options are default,
+vrchat_safe, opengloves, controller_only, custom. Identity is metadata in this
+slice; selecting it alone does not load a binding set or change capabilities.
+The Controls tab is not yet wired to these settings. See
+[INPUT_REDESIGN.md](docs/INPUT_REDESIGN.md) for remaining delivery slices.
 
 ## SHM ring (`BridgeProtocol.h` ↔ protocol.rs, v1)
 
