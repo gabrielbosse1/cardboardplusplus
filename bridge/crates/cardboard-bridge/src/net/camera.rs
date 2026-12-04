@@ -195,6 +195,9 @@ fn detect_loop(
     let skeleton_addr = format!("127.0.0.1:{SENSOR_PORT}");
     // Stable hand slots: sides never flicker, labels only vote on swaps.
     let mut slots = crate::hand_slots::HandSlots::new();
+    let input_epoch = Instant::now();
+    let session = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_nanos() as u64).unwrap_or(1);
+    let mut inputs = crate::input_eval::Evaluator::new(session);
     let mut last_respawn: Option<Instant> = None;
     // Last frame's bone orientations per hand, for quaternion sign continuity.
     let mut prev_orientations: [Option<[[f32; 4]; NUM_BONES]>; 2] = [None, None];
@@ -309,6 +312,16 @@ fn detect_loop(
         for w in slot_warnings {
             if let Ok(mut s) = state.lock() {
                 s.push_log(w);
+            }
+        }
+        // One shared set, evaluated after stable side assignment. Send loss for
+        // missing slots; a stopped camera is independently expired by the driver.
+        if let (Some(sock), Ok(s)) = (&skeleton_sock, state.lock()) {
+            for id in 0..2 {
+                let observation = tracked.iter().find(|h|h.hand_id as usize==id)
+                    .and_then(|h|crate::input_eval::Observation::from_landmarks(&h.world_landmarks));
+                let snapshot=inputs.evaluate(&s.gestures,id,observation,input_epoch.elapsed().as_millis() as u64);
+                let _=snapshot.send(sock);
             }
         }
         let count = tracked.len();

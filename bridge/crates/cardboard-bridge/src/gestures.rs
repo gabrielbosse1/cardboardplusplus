@@ -1,18 +1,10 @@
-//! Gesture bindings store for the Controls tab: 2 hands × 12 targets ×
-//! (4 AND conditions + 1 alternate), persisted as JSON at
-//! `<user_data>/gesture_bindings.json` (mirror + input_mode + bindings).
-//!
-//! This is bridge-side state only. No protocol carries the bindings or the
-//! input mode to the driver, and nothing at runtime evaluates them: the
-//! Controls tab's save button only writes this file. The driver's hand
-//! devices publish pose + skeleton regardless of these values.
-
+//! Shared evaluated bindings and legacy-compatible persistence.
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Hands × targets per hand (matches the 12 rows in controls_page.slint).
 pub const HANDS: usize = 2;
-pub const TARGETS: usize = 12;
+pub const TARGETS: usize = 25;
 
 /// One condition clause. `kind`: −1 off, 0 pinch, 1 index, 2 middle, 3 ring,
 /// 4 pinky (matches the ConditionEditor segmented options). `thresh` is the
@@ -33,14 +25,23 @@ impl Cond {
 
 /// Four AND-ed main conditions plus one alternate (OR) clause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Binding {
     pub conds: [Cond; 4],
     pub alt: Cond,
+    pub hysteresis: i32,
+    pub debounce_ms: u32,
+    pub edge: bool,
+    pub source: i32,
+    pub deadzone: i32,
+    pub gain: i32,
 }
 
+impl Default for Binding { fn default()->Self { Self::unbound() } }
+
 impl Binding {
-    fn unbound() -> Binding {
-        Binding { conds: [Cond::OFF; 4], alt: Cond::OFF }
+    pub fn unbound() -> Binding {
+        Binding { conds: [Cond::OFF; 4], alt: Cond::OFF, hysteresis: 15, debounce_ms: 25, edge: false, source: -1, deadzone: 10, gain: 100 }
     }
 }
 
@@ -69,6 +70,7 @@ impl GestureStore {
         let pinch = Binding {
             conds: [Cond::new(0, 70), Cond::OFF, Cond::OFF, Cond::OFF],
             alt: Cond::OFF,
+            ..Binding::unbound()
         };
         let grip = Binding {
             conds: [
@@ -78,9 +80,10 @@ impl GestureStore {
                 Cond::new(4, 70),
             ],
             alt: Cond::OFF,
+            ..Binding::unbound()
         };
-        let index = Binding { conds: [Cond::new(1, 70), Cond::OFF, Cond::OFF, Cond::OFF], alt: Cond::OFF };
-        let middle = Binding { conds: [Cond::new(2, 70), Cond::OFF, Cond::OFF, Cond::OFF], alt: Cond::OFF };
+        let index = Binding { conds: [Cond::new(1, 70), Cond::OFF, Cond::OFF, Cond::OFF], alt: Cond::OFF, ..Binding::unbound() };
+        let middle = Binding { conds: [Cond::new(2, 70), Cond::OFF, Cond::OFF, Cond::OFF], alt: Cond::OFF, ..Binding::unbound() };
 
         let mut bindings = [[Binding::unbound(); TARGETS]; HANDS];
         for hand in 0..HANDS {
@@ -91,6 +94,9 @@ impl GestureStore {
             // 4..9 (trackpad/stick and their axes) stay unbound.
             bindings[hand][10] = grip; // grip-force mirrors grip
             bindings[hand][11] = pinch; // trigger-val mirrors trigger
+        }
+        for hand in &mut bindings {
+            for (t,source) in [(11,0),(1,2),(10,2),(20,5),(21,1),(22,2),(23,3),(24,4)] { if t>=20 { hand[t]=Binding::analog(source); } else { hand[t].source=source; } }
         }
         GestureStore { input_mode: 1, mirror: true, bindings }
     }
@@ -129,7 +135,7 @@ impl GestureStore {
         match Self::valid(hand, target) {
             Some((h, t)) => {
                 let b = &self.bindings[h][t];
-                b.conds.iter().any(|c| c.kind >= 0) || b.alt.kind >= 0
+                b.conds.iter().any(|c| c.kind >= 0) || b.alt.kind >= 0 || b.source >= 0
             }
             None => false,
         }
@@ -155,7 +161,7 @@ impl GestureStore {
     /// Writes one binding from the `sel-*` arrays (clamped to legal values).
     pub fn set_binding(&mut self, hand: i32, target: i32, kinds: [i32; 5], threshes: [i32; 5]) {
         let Some((h, t)) = Self::valid(hand, target) else { return };
-        let sanitize = |k: i32, th: i32| Cond::new(k.clamp(-1, 4), th.clamp(5, 95));
+        let sanitize = |k: i32, th: i32| Cond::new(k.clamp(-1, 10), th.clamp(5, 95));
         self.bindings[h][t] = Binding {
             conds: [
                 sanitize(kinds[0], threshes[0]),
@@ -164,6 +170,7 @@ impl GestureStore {
                 sanitize(kinds[3], threshes[3]),
             ],
             alt: sanitize(kinds[4], threshes[4]),
+            ..self.bindings[h][t]
         };
     }
 
@@ -188,7 +195,7 @@ impl GestureStore {
     /// Diagram part index for a target (controller SVG highlight), per the
     /// TARGET_PART table: 0→1,1→2,2→3,3→4,4→5,5→6,6→5,7→5,8→6,9→6,10→2,11→1.
     pub fn target_part(target: i32) -> i32 {
-        const TABLE: [i32; TARGETS] = [1, 2, 3, 4, 5, 6, 5, 5, 6, 6, 2, 1];
+        const TABLE: [i32; TARGETS] = [1,2,3,4,5,6,5,5,6,6,2,1,7,7,1,2,3,4,5,6,2,2,2,2,2];
         if (0..TARGETS as i32).contains(&target) {
             TABLE[target as usize]
         } else {
@@ -211,7 +218,7 @@ impl GestureStore {
             "Stick X",
             "Stick Y",
             "Grip Force",
-            "Trigger Val",
+            "Trigger Val", "System Click", "System Touch", "Trigger Touch", "Grip Touch", "A Touch", "B Touch", "Trackpad Force", "Stick Touch", "Thumb Curl", "Index Curl", "Middle Curl", "Ring Curl", "Pinky Curl",
         ];
         if (0..TARGETS as i32).contains(&target) {
             NAMES[target as usize]
@@ -238,7 +245,7 @@ impl GestureStore {
         store.mirror = doc.mirror;
         for (h, row) in doc.bindings.iter().take(HANDS).enumerate() {
             for (t, b) in row.iter().take(TARGETS).enumerate() {
-                let sanitize = |c: Cond| Cond::new(c.kind.clamp(-1, 4), c.thresh.clamp(5, 95));
+                let sanitize = |c: Cond| Cond::new(c.kind.clamp(-1, 10), c.thresh.clamp(5, 95));
                 store.bindings[h][t] = Binding {
                     conds: [
                         sanitize(b.conds[0]),
@@ -247,6 +254,7 @@ impl GestureStore {
                         sanitize(b.conds[3]),
                     ],
                     alt: sanitize(b.alt),
+                    ..*b
                 };
             }
         }
@@ -309,7 +317,8 @@ mod tests {
             assert_eq!(s.bindings[hand][3].conds[0].kind, 2);
             // grip-force mirrors grip, trigger-val mirrors trigger
             assert_eq!(s.bindings[hand][10], s.bindings[hand][1]);
-            assert_eq!(s.bindings[hand][11], s.bindings[hand][0]);
+            assert_eq!(s.bindings[hand][11].conds, s.bindings[hand][0].conds);
+            assert_eq!(s.bindings[hand][11].source, 0);
             // trackpad/stick slots unbound
             for t in 4..10 {
                 assert!(!s.is_bound(hand as i32, t as i32), "target {t} should be unbound");
@@ -341,10 +350,10 @@ mod tests {
             assert_eq!(GestureStore::target_part(i as i32), *want, "target {i}");
         }
         assert_eq!(GestureStore::target_part(-1), 0);
-        assert_eq!(GestureStore::target_part(12), 0);
+        assert_eq!(GestureStore::target_part(25), 0);
         assert_eq!(GestureStore::target_name(0), "Trigger");
         assert_eq!(GestureStore::target_name(11), "Trigger Val");
-        assert_eq!(GestureStore::target_name(12), "");
+        assert_eq!(GestureStore::target_name(25), "");
     }
 
     #[test]
@@ -401,7 +410,7 @@ mod tests {
         .expect("write");
         let s = GestureStore::load_from(&path);
         assert_eq!(s.input_mode, 2);
-        assert_eq!(s.bindings[0][0].conds[0], Cond::new(4, 95));
+        assert_eq!(s.bindings[0][0].conds[0], Cond::new(10, 95));
         // Short rows leave the remaining targets at defaults.
         assert_eq!(s.bindings[0][1], GestureStore::defaults().bindings[0][1]);
         let _ = std::fs::remove_file(&path);
