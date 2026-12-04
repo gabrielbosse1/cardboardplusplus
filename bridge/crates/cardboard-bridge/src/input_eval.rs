@@ -6,7 +6,7 @@ use crate::{gestures::{GestureStore, Binding, Cond, TARGETS}, net::{controller_i
 /// Index leaf. Positive entries address booleans; negative entries scalars.
 pub const OUTPUTS: [i32; TARGETS] = [3,-2,6,8,10,11,-4,-5,-7,-8,-3,-1,1,2,4,5,7,9,-6,12,-9,-10,-11,-12,-13];
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Observation { pub sources: [f32; 11] }
+pub struct Observation { pub sources: [f32; 12] }
 impl Observation {
     pub fn from_landmarks(p: &[Landmark;21]) -> Option<Self> {
         if p.iter().any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite()) { return None; }
@@ -14,7 +14,7 @@ impl Observation {
         let len = |a:[f32;3]| a.iter().map(|x|x*x).sum::<f32>().sqrt();
         let scale = len(v(5,17));
         if scale < 0.005 { return None; }
-        let mut s = [0.;11];
+        let mut s = [0.;12];
         for (source,tip) in [(0,8),(6,12),(7,16),(8,20)] {
             s[source] = (1. - len(v(4,tip)) / (scale * 0.65)).clamp(0.,1.);
         }
@@ -31,6 +31,7 @@ impl Observation {
         // remain rotation independent from finger flexion sources.
         s[9]=((p[4].x-p[9].x)/scale).clamp(-1.,1.);
         s[10]=((p[9].y-p[4].y)/scale).clamp(-1.,1.);
+        s[11]=s[2].min(s[3]).min(s[4]);
         Some(Self { sources:s })
     }
 }
@@ -53,7 +54,7 @@ impl Evaluator {
             let binding=&store.bindings[hand][t]; let row=&mut self.rows[hand][t];
             let mut main=true; let mut any=false;
             for (i,c) in binding.conds.iter().chain(std::iter::once(&binding.alt)).enumerate() {
-                let value=if (0..11).contains(&c.kind) {obs.sources[c.kind as usize]}else{0.};
+                let value=if (0..12).contains(&c.kind) {obs.sources[c.kind as usize]}else{0.};
                 let threshold=if row.clauses[i] { (c.thresh-binding.hysteresis).max(0) }else{c.thresh} as f32/100.;
                 row.clauses[i]=c.kind>=0 && value>=threshold;
                 if i<4 && c.kind>=0 {any=true;main &= row.clauses[i];}
@@ -62,15 +63,15 @@ impl Evaluator {
             if desired!=row.candidate {row.candidate=desired;row.since=now_ms;}
             let previous=row.active;
             if now_ms.saturating_sub(row.since)>=binding.debounce_ms as u64 {row.active=desired;}
-            if !desired {row.armed=true;}
+            if !desired && !row.active && now_ms.saturating_sub(row.since)>=binding.debounce_ms as u64 {row.armed=true;}
             let firing=row.active && row.armed && (!binding.edge || !previous);
             let mut value=if binding.source>=0 {
-                let raw=obs.sources[binding.source.clamp(0,10) as usize];
+                let raw=obs.sources[binding.source.clamp(0,11) as usize];
                 let dz=binding.deadzone as f32/100.;
                 let scaled=((raw.abs()-dz)/(1.-dz)).clamp(0.,1.)*raw.signum();
                 scaled * binding.gain as f32/100.
             }else if firing {1.}else{0.};
-            if binding.source>=0 && any && !firing {value=0.;}
+            if binding.source>=0 && (any || binding.alt.kind>=0) && !firing {value=0.;}
             if output>0 {if firing {out.buttons|=1<<(output-1);}}
             else {out.scalars[(-output-1) as usize]=value.clamp(if matches!(output,-4|-5|-7|-8){-1.}else{0.},1.);}
         }
@@ -85,7 +86,7 @@ impl Binding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn obs(x:f32)->Option<Observation> {Some(Observation{sources:[x;11]})}
+    fn obs(x:f32)->Option<Observation> {Some(Observation{sources:[x;12]})}
     #[test] fn and_or_hysteresis_debounce_edge_and_rearm() {
         let mut s=GestureStore::defaults(); let b=&mut s.bindings[0][0]; b.debounce_ms=10;b.hysteresis=20;
         let mut e=Evaluator::new(1);

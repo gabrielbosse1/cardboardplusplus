@@ -186,22 +186,29 @@ export global I18n {
     out property <string> apply-hand-btn: root.pt ? "Aplicar limiares" : "Apply thresholds";
 
     // Controls page & Gesture Editor
-    out property <string> section-input-mode: root.pt ? "Modo de Entrada no SteamVR" : "SteamVR Input Mode";
-    out property <string> mode-controller: root.pt ? "Controle" : "Controller";
-    out property <string> mode-hybrid: root.pt ? "Híbrido" : "Hybrid";
-    out property <string> mode-full-finger: root.pt ? "Dedos Completos" : "Full Finger Tracking";
-    out property <string> mode-desc-0: root.pt
-        ? "Apenas botões e eixos mapeados por gestos (sem curvatura individual nem esqueleto)."
-        : "Gesture-mapped buttons and axes only (no finger curl or skeleton).";
-    out property <string> mode-desc-1: root.pt
-        ? "Botões por gestos e curvatura dos dedos estilo Index."
-        : "Gesture buttons plus finger curl scalars.";
-    out property <string> mode-desc-2: root.pt
-        ? "Esqueleto completo de 31 ossos para jogos com animação nativa das mãos."
-        : "Full 31-bone hand skeleton for apps that animate hands natively.";
-    out property <string> controls-local-note: root.pt
-        ? "O modo e os gestos são salvos apenas neste PC e ainda não são enviados ao driver. Em qualquer modo, as mãos virtuais publicam a pose e o esqueleto de 31 ossos, sem botões por gestos."
-        : "Mode and gesture bindings are saved on this PC only and are not sent to the driver yet. In every mode the virtual hands publish pose and the 31-bone skeleton, with no gesture buttons.";
+    out property <string> input-title: root.pt ? "Capacidades de entrada" : "Input capabilities";
+    out property <string> bindings-locked: root.pt ? "Vínculos sempre ativos · bloqueado" : "Bindings always on · locked";
+    out property <string> input-capacitive: root.pt ? "Curvatura capacitiva estilo Index" : "Index-style capacitive curls";
+    out property <string> input-capacitive-desc: root.pt ? "Curvaturas emuladas pela câmera; esqueleto Partial quando Full está desligado." : "Camera-emulated curls; Partial skeleton when Full is off.";
+    out property <string> input-full: root.pt ? "Rastreamento completo dos dedos" : "Full finger tracking";
+    out property <string> input-full-desc: root.pt ? "Mão dedicada de 31 ossos. Com ambos desligados: apenas botões e eixos." : "Dedicated 31-bone hand. Both off: buttons and axes only.";
+    out property <string> input-suppress: root.pt ? "O jogo deriva gestos (seguro para VRChat)" : "Game derives gestures (VRChat-safe)";
+    out property <string> input-suppress-desc: root.pt ? "Com Full ativo, suprime ações digitais e analógicas sintetizadas; mantém Sistema." : "With Full active, suppress synthesized digital and analog actions; retain System.";
+    out property <string> input-double-risk: root.pt ? "Risco de ações duplicadas: Full e gestos sintetizados estão ativos. Ative a proteção para VRChat." : "Double-action risk: Full and synthesized gestures are active. Enable suppression for VRChat.";
+    out property <string> input-conflict: root.pt ? "Duas ações de clique compartilham o mesmo gesto. Revise os vínculos antes de jogar." : "Two click actions share a gesture. Review bindings before playing.";
+    out property <string> input-live: root.pt ? "Prévia ao vivo · verde indica entrada ativa" : "Live preview · green indicates active input";
+    out property <string> input-waiting: root.pt ? "Aguardando mãos. Ative o rastreamento e mostre uma mão à câmera para testar." : "Waiting for hands. Enable hand tracking and show a hand to the camera to test.";
+    out property <string> input-offline: root.pt ? "Driver desconectado. As alterações ficam salvas e serão aplicadas ao reconectar." : "Driver offline. Changes are saved and apply on reconnect.";
+    out property <string> input-undo: root.pt ? "Desfazer" : "Undo";
+    out property <string> input-options: root.pt ? "Resposta e mapeamento analógico" : "Response and analog mapping";
+    out property <string> input-source: root.pt ? "Fonte analógica" : "Analog source";
+    out property <string> input-hysteresis: root.pt ? "Margem de liberação" : "Release margin";
+    out property <string> input-debounce: root.pt ? "Estabilização" : "Debounce";
+    out property <string> input-deadzone: root.pt ? "Zona morta" : "Deadzone";
+    out property <string> input-gain: root.pt ? "Ganho (negativo inverte)" : "Gain (negative inverts)";
+    out property <string> input-edge: root.pt ? "Pulso de clique na ativação" : "Click pulse on activation";
+    out property <string> input-diagram-hint: root.pt ? "Clique em uma peça para selecionar; clique novamente para percorrer suas entradas. As linhas também funcionam pelo teclado." : "Click a part to select; click again to cycle its inputs. Rows also support keyboard selection.";
+    out property <[string]> input-sources: [root.pt ? "Nenhuma" : "None", root.pt ? "Pinça indicador" : "Index pinch", root.pt ? "Curvatura indicador" : "Index curl", root.pt ? "Curvatura médio" : "Middle curl", root.pt ? "Curvatura anelar" : "Ring curl", root.pt ? "Curvatura mínimo" : "Pinky curl", root.pt ? "Curvatura polegar" : "Thumb curl", root.pt ? "Pinça médio" : "Middle pinch", root.pt ? "Pinça anelar" : "Ring pinch", root.pt ? "Pinça mínimo" : "Pinky pinch", root.pt ? "Polegar na palma X" : "Thumb on palm X", root.pt ? "Polegar na palma Y" : "Thumb on palm Y", root.pt ? "Médio + anelar + mínimo" : "Middle + ring + pinky"];
 
     out property <string> section-bindings: root.pt ? "Mapeamento de Gestos" : "Gesture Bindings";
     out property <string> bindings-hint: root.pt
@@ -216,14 +223,6 @@ export global I18n {
     out property <string> unbound-label: root.pt ? "Não atribuído" : "Unbound";
 
     out property <string> section-skeletal: root.pt ? "Saída Esquelética" : "Skeletal Output";
-    out property <string> skeletal-desc-0: root.pt ? "Apenas botões mapeados" : "Buttons only";
-    out property <string> skeletal-desc-1: root.pt ? "Curvatura dos dedos, sem esqueleto" : "Finger curl scalars, no skeleton";
-    out property <string> skeletal-desc-2: root.pt ? "Esqueleto de 31 ossos" : "31-bone skeleton";
-    out property <string> section-overrides: root.pt ? "Substituições de Gestos" : "Gesture Overrides";
-    out property <string> overrides-desc: root.pt
-        ? "No modo de esqueleto completo, apenas gatilho e empunhadura vêm atribuídos por padrão para evitar cliques duplos."
-        : "In full skeleton mode, only trigger and grip stay bound by default to avoid double-activating in-game hand interactions.";
-
     out property <string> editor-left-hand: root.pt ? "Mão esquerda" : "Left hand";
     out property <string> editor-right-hand: root.pt ? "Mão direita" : "Right hand";
     out property <string> editor-all-must-hold: root.pt ? "Todas estas condições juntas (E)" : "All conditions must hold (AND)";
@@ -235,7 +234,7 @@ export global I18n {
     out property <string> cond-ring: root.pt ? "Anelar" : "Ring";
     out property <string> cond-pinky: root.pt ? "Mínimo" : "Pinky";
     out property <string> cond-min-curl: root.pt ? "Curvatura mín." : "Min curl";
-    out property <string> cond-no-thresh: root.pt ? "Gesto binário (sem limiar)" : "Binary pinch (no threshold)";
+    out property <string> cond-no-thresh: root.pt ? "Limiar de ativação; liberação usa a margem abaixo." : "Activation threshold; release uses the margin below.";
 
     // Target names (Controls)
     out property <string> tgt-trigger: root.pt ? "Gatilho" : "Trigger";
@@ -250,6 +249,20 @@ export global I18n {
     out property <string> tgt-stick-y: root.pt ? "Analógico Y" : "Stick Y";
     out property <string> tgt-grip-force: root.pt ? "Força da Empunhadura" : "Grip Force";
     out property <string> tgt-trigger-val: root.pt ? "Curso do Gatilho" : "Trigger Value";
+
+    out property <string> tgt-system-click: root.pt ? "Clique Sistema" : "System click";
+    out property <string> tgt-system-touch: root.pt ? "Toque Sistema" : "System touch";
+    out property <string> tgt-trigger-touch: root.pt ? "Toque gatilho" : "Trigger touch";
+    out property <string> tgt-grip-touch: root.pt ? "Toque empunhadura" : "Grip touch";
+    out property <string> tgt-a-touch: root.pt ? "Toque A" : "A touch";
+    out property <string> tgt-b-touch: root.pt ? "Toque B" : "B touch";
+    out property <string> tgt-trackpad-force: root.pt ? "Força trackpad" : "Trackpad force";
+    out property <string> tgt-stick-touch: root.pt ? "Toque analógico" : "Stick touch";
+    out property <string> tgt-thumb-curl: root.pt ? "Curvatura polegar" : "Thumb curl";
+    out property <string> tgt-index-curl: root.pt ? "Curvatura indicador" : "Index curl";
+    out property <string> tgt-middle-curl: root.pt ? "Curvatura médio" : "Middle curl";
+    out property <string> tgt-ring-curl: root.pt ? "Curvatura anelar" : "Ring curl";
+    out property <string> tgt-pinky-curl: root.pt ? "Curvatura mínimo" : "Pinky curl";
 
     // General Settings page
     out property <string> general-title: root.pt ? "Configurações Gerais" : "General Settings";

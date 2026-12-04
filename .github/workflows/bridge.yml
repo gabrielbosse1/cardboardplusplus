@@ -222,12 +222,23 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends xvfb xauth libfontconfig1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libegl1 libgl1
-        python -m pip install --pre "slint==1.17.1b2"
+        python -m pip install --pre "slint==1.17.1b2" pillow
 
     - name: Slint runtime and regression checks
       env:
         SLINT_BACKEND: winit-software
       run: xvfb-run -a python bridge/crates/cardboard-bridge/tests/ui_slint_runtime_test.py
+
+    - name: Render Controls evidence (EN/PT, both themes and window sizes)
+      env:
+        SLINT_BACKEND: winit-software
+      run: xvfb-run -a -s "-screen 0 1280x1024x24" python bridge/crates/cardboard-bridge/tests/controls_capture.py
+
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: controls-rendered-evidence
+        path: controls-captures/
 
   windows-vbcable:
     # The Windows phone microphone on a real VB-CABLE installation (VB-Audio

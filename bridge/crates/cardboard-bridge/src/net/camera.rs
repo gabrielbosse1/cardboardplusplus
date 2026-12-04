@@ -316,11 +316,17 @@ fn detect_loop(
         }
         // One shared set, evaluated after stable side assignment. Send loss for
         // missing slots; a stopped camera is independently expired by the driver.
-        if let (Some(sock), Ok(s)) = (&skeleton_sock, state.lock()) {
+        if let (Some(sock), Ok(mut s)) = (&skeleton_sock, state.lock()) {
             for id in 0..2 {
                 let observation = tracked.iter().find(|h|h.hand_id as usize==id)
                     .and_then(|h|crate::input_eval::Observation::from_landmarks(&h.world_landmarks));
                 let snapshot=inputs.evaluate(&s.gestures,id,observation,input_epoch.elapsed().as_millis() as u64);
+                for (t,&o) in crate::input_eval::OUTPUTS.iter().enumerate() {
+                    let mut value=if o>0 {((snapshot.buttons>>(o-1))&1) as f32}else{snapshot.scalars[(-o-1) as usize]};
+                    if s.gestures.full && s.gestures.suppress && o!=1 && o > -9 {value=0.;}
+                    s.input_live[id][t]=value;
+                }
+                if snapshot.tracked {s.input_seen=Some(Instant::now());}
                 let _=snapshot.send(sock);
             }
         }

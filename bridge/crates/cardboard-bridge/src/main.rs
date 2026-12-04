@@ -515,7 +515,7 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
         });
     }
     // ---- Controls tab: gesture store callbacks --------------------------
-    // Bridge-side persistence only: nothing here reaches the driver.
+    // Shared live bindings; the camera evaluator and settings supervisor consume this store.
     {
         let core = std::sync::Arc::clone(core);
         ui.global::<BridgeState>()
@@ -538,8 +538,12 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
         ui.global::<BridgeState>()
             .on_select_gesture_target(move |hand, target| {
                 let (kinds, threshes) = core.gesture_binding(hand, target);
+                let options=core.input_options(hand,target);
                 if let Some(u) = ui_weak.upgrade() {
                     let s = u.global::<BridgeState>();
+                    s.set_sel_source(options.source);s.set_sel_hysteresis(options.hysteresis);
+                    s.set_sel_debounce(options.debounce_ms as i32);s.set_sel_deadzone(options.deadzone);
+                    s.set_sel_gain(options.gain);s.set_sel_edge(options.edge);
                     s.set_sel_hand(hand);
                     s.set_sel_target(target);
                     s.set_sel_c0_kind(kinds[0]);
@@ -605,10 +609,43 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
         ui.global::<BridgeState>().on_apply_controls(move || {
             if let Some(u) = ui_weak.upgrade() {
                 let s = u.global::<BridgeState>();
-                match core.gesture_persist(s.get_input_mode(), s.get_gesture_mirror()) {
+                match core.gesture_persist(s.get_gesture_mirror()) {
                     Ok(()) => s.set_controls_applied(true),
                     Err(e) => core.push_log(format!("gestures: save failed ({e})")),
                 }
+            }
+        });
+    }
+    ui.global::<BridgeState>().on_source_kind(|s|s.parse::<i32>().unwrap_or(-1).clamp(-1,11));
+    {
+        let core=core.clone();
+        ui.global::<BridgeState>().on_row_kind(move|h,t,_|core.input_ui().0.row_kind(h.clamp(0,1) as usize,t.clamp(0,24) as usize));
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_capabilities(move|c,f,s| {core.input_caps(c,f,s);if let Some(u)=weak.upgrade(){push_input_state(&core,&u.global::<BridgeState>());}});
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_undo(move|| {core.input_undo();if let Some(u)=weak.upgrade(){push_input_state(&core,&u.global::<BridgeState>());}});
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_options(move|source,hyst,debounce,deadzone,gain,edge| {
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                core.input_set_options(s.get_sel_hand(),s.get_sel_target(),source,hyst,debounce,deadzone,gain,edge);
+                s.set_gesture_generation(s.get_gesture_generation()+1);}
+        });
+    }
+    {
+        let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_diagram_select(move|hand,part| {
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                let rows:Vec<i32>=(0..25).filter(|&t|gestures::GestureStore::target_part(t)==part).collect();
+                let next=if s.get_sel_hand()==hand && s.get_editor_open() {
+                    rows.iter().position(|&t|t==s.get_sel_target()).map(|i|rows[(i+1)%rows.len()])
+                }else{None};
+                if let Some(t)=next.or_else(||rows.first().copied()) {s.invoke_select_gesture_target(hand,t);}
             }
         });
     }
@@ -640,10 +677,17 @@ fn seed_staged_ui(ui: &MainWindow, core: &AppCore) {
     state.set_network_monitor(audio.network_monitor);
     push_audio_state(core, &state);
     // Controls tab: persisted gesture store → UI (loaded state = applied).
-    let (input_mode, mirror) = core.gesture_seed();
-    state.set_input_mode(input_mode);
-    state.set_gesture_mirror(mirror);
+    push_input_state(core,&state);
     state.set_controls_applied(true);
+}
+fn push_input_state(core:&AppCore,state:&BridgeState) {
+    let (store,live,error,tracked,undo)=core.input_ui();
+    state.set_input_capacitive(store.capacitive);state.set_input_full(store.full);state.set_input_suppress(store.suppress);
+    state.set_gesture_mirror(store.mirror);state.set_input_conflict(store.conflict());
+    state.set_input_error(error.into());state.set_input_tracked(tracked);state.set_input_can_undo(undo);
+    state.set_input_live(std::rc::Rc::new(slint::VecModel::from(live)).into());
+    state.set_input_sources(std::rc::Rc::new(slint::VecModel::from((-1..12).map(|i|ChoiceItem{id:i.to_string().into(),label:"".into(),detail:"".into(),enabled:true}).collect::<Vec<_>>())).into());
+    state.set_gesture_generation(state.get_gesture_generation()+1);
 }
 /// Starts the two hub pollers: a 50ms fast loop for stats/preview frames and
 /// a 1s slow loop for the log view plus driver presence. Both leaked timers.
@@ -654,6 +698,7 @@ fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
         let fast_core = core.clone();
         fast.start(TimerMode::Repeated, Duration::from_millis(50), move || {
             poll_stats(&fast_core, &weak);
+            if let Some(u)=weak.upgrade(){push_input_state(&fast_core,&u.global::<BridgeState>());}
         });
     }
     Box::leak(Box::new(fast));

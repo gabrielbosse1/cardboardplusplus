@@ -1364,45 +1364,46 @@ impl AppCore {
     }
 
     /// Writes the edited binding (called by `set-gesture-target`).
-    pub fn gesture_set(&self, hand: i32, target: i32, kinds: [i32; 5], threshes: [i32; 5]) {
-        if let Ok(mut s) = self.state.lock() {
-            s.gestures.set_binding(hand, target, kinds, threshes);
+    fn input_change(&self,change:impl FnOnce(&mut crate::gestures::GestureStore)) {
+        if let Ok(mut s)=self.state.lock() {
+            let before=s.gestures.clone();change(&mut s.gestures);
+            if s.gestures!=before {
+                s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
+                s.gestures.preset="custom".into();
+                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            }
         }
     }
-
-    /// Mirror toggle: record the flag and copy left → right when enabled.
-    pub fn gesture_set_mirror(&self, on: bool) {
-        if let Ok(mut s) = self.state.lock() {
-            s.gestures.set_mirror(on);
-        }
+    pub fn gesture_set(&self,hand:i32,target:i32,kinds:[i32;5],threshes:[i32;5]) {
+        self.input_change(|s| {s.set_binding(hand,target,kinds,threshes);if s.mirror {s.bindings[1-hand.clamp(0,1) as usize]=s.bindings[hand.clamp(0,1) as usize];}});
+    }
+    pub fn gesture_set_mirror(&self,on:bool) {self.input_change(|s|s.set_mirror(on));}
+    pub fn gesture_reset(&self) {self.input_change(|s|s.reset_defaults());}
+    pub fn input_undo(&self) {
+        if let Ok(mut s)=self.state.lock() {if let Some(old)=s.input_undo.pop() {s.gestures=old;
+            s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();}}
+    }
+    pub fn input_caps(&self,capacitive:bool,full:bool,suppress:bool) {
+        self.input_change(|s| {s.capacitive=capacitive;s.full=full;s.suppress=suppress;});
+    }
+    pub fn input_options(&self,hand:i32,target:i32)->crate::gestures::Binding {
+        self.state.lock().map(|s|s.gestures.bindings[hand.clamp(0,1) as usize][target.clamp(0,24) as usize]).unwrap_or_default()
+    }
+    pub fn input_set_options(&self,hand:i32,target:i32,source:i32,hysteresis:i32,debounce:i32,deadzone:i32,gain:i32,edge:bool) {
+        self.input_change(|s| {let h=hand.clamp(0,1) as usize;let t=target.clamp(0,24) as usize;
+            let b=&mut s.bindings[h][t]; b.source=source.clamp(-1,11);b.hysteresis=hysteresis.clamp(0,50);
+            b.debounce_ms=debounce.clamp(0,500) as u32;b.deadzone=deadzone.clamp(0,95);b.gain=gain.clamp(-200,200);b.edge=edge;
+            if s.mirror {s.bindings[1-h][t]=s.bindings[h][t];}});
+    }
+    pub fn input_ui(&self)->(crate::gestures::GestureStore,Vec<f32>,String,bool,bool) {
+        let s=self.state.lock().unwrap();let live=s.input_seen.is_some_and(|t|t.elapsed().as_millis()<350);
+        (s.gestures.clone(),if live {s.input_live.iter().flatten().copied().collect()}else{vec![0.;50]},s.input_error.clone(),live,!s.input_undo.is_empty())
+    }
+    pub fn gesture_persist(&self,mirror:bool)->Result<(),String> {
+        self.gesture_set_mirror(mirror);
+        self.state.lock().map_err(|e|e.to_string())?.gestures.save().map_err(|e|e.to_string())
     }
 
-    /// Reset gesture bindings to defaults (mode + mirror untouched).
-    pub fn gesture_reset(&self) {
-        if let Ok(mut s) = self.state.lock() {
-            s.gestures.reset_defaults();
-        }
-    }
-
-    /// Apply: fold the UI's input-mode/mirror into the store and persist
-    /// `<user_data>/gesture_bindings.json`.
-    pub fn gesture_persist(&self, input_mode: i32, mirror: bool) -> Result<(), String> {
-        {
-            let mut s = self.state.lock().map_err(|e| e.to_string())?;
-            s.gestures.input_mode = input_mode.clamp(0, 2);
-            s.gestures.mirror = mirror;
-            s.gestures.save().map_err(|e| e.to_string())?
-        }
-        Ok(())
-    }
-
-    /// Startup seed: (input_mode, mirror) for the Controls UI.
-    pub fn gesture_seed(&self) -> (i32, bool) {
-        self.state
-            .lock()
-            .map(|s| (s.gestures.input_mode, s.gestures.mirror))
-            .unwrap_or((1, true))
-    }
     /// Refreshes whether the compiled driver DLL exists at the expected path.
     /// Polled by the wizard watcher and hub slow loop for the install pill.
     pub fn refresh_driver_present(&self) -> bool {

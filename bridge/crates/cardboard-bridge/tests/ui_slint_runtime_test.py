@@ -78,6 +78,17 @@ def main():
         check(len(lines) < 1000, f"{sf.name} exceeds 1000 lines ({len(lines)})")
         combined_slint += text + "\n"
 
+    # Input capabilities replace the old exclusive modes. Every leaf remains
+    # reachable by a row and the diagram; token stride cannot collide.
+    controls = (UI_DIR / "controls_page.slint").read_text()
+    check("input-mode" not in combined_slint, "exclusive input modes must be gone")
+    for target in ["system-click", "system-touch", "trigger-touch", "grip-touch", "a-touch", "b-touch", "trackpad-force", "stick-touch", "thumb-curl", "index-curl", "middle-curl", "ring-curl", "pinky-curl"]:
+        check(f"I18n.tgt-{target}" in controls, f"missing input leaf {target}")
+    tokens = [h*32+t+1 for h in range(2) for t in range(25)]
+    check(len(set(tokens)) == 50, "hover tokens collide")
+    for required in ["input-capabilities", "diagram-select", "input-options", "input-live", "FocusScope", "Theme.ok-subtle"]:
+        check(required in controls, f"missing Controls interaction {required}")
+
     # 2. Load Slint UI and verify exported components
     mod = slint.load_file(str(UI_DIR / "app.slint"))
     for sym in ("MainWindow", "WizardWindow", "SettingsRowModel", "SettingsOptionModel"):

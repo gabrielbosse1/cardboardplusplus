@@ -108,8 +108,22 @@ export global BridgeState {
     in-out property <int> hand-pres: 50;
     in-out property <int> hand-track: 50;
 
-    // Controls tab: input mode + per-hand gesture slots & anchored editor state.
-    in-out property <int> input-mode: 1;
+    // Controls tab: independent capabilities + per-hand gesture slots & anchored editor state.
+    in-out property <bool> input-capacitive: false;
+    in-out property <bool> input-full: true;
+    in-out property <bool> input-suppress: true;
+    in-out property <bool> input-tracked: false;
+    in-out property <bool> input-can-undo: false;
+    in-out property <bool> input-conflict: false;
+    in-out property <string> input-error: "";
+    in-out property <[float]> input-live: [];
+    in-out property <[ChoiceItem]> input-sources: [];
+    in-out property <int> sel-source: -1;
+    in-out property <int> sel-hysteresis: 15;
+    in-out property <int> sel-debounce: 25;
+    in-out property <int> sel-deadzone: 10;
+    in-out property <int> sel-gain: 100;
+    in-out property <bool> sel-edge: false;
     in-out property <bool> controls-applied: false;
     in-out property <bool> gesture-mirror: true;
     in-out property <bool> editor-open: false;
@@ -185,6 +199,12 @@ export global BridgeState {
     callback apply-hand-model(int, int, int);
 
     // Controls callbacks.
+    callback input-capabilities(bool, bool, bool);
+    callback input-undo();
+    callback input-options(int, int, int, int, int, bool);
+    callback diagram-select(int, int);
+    pure callback row-kind(int, int, int) -> int;
+    pure callback source-kind(string) -> int;
     callback apply-controls();
     callback select-gesture-target(int, int);
     callback set-gesture-target(int, int, int, int, int, int, int, int, int, int);

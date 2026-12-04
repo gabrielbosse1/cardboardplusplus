@@ -129,3 +129,31 @@ The obsolete **Driver Settings** tab is removed completely. Its 18 schema settin
   - Keyboard `FocusScope` + visible `2px` `Theme.focus-ring` on custom interactive controls (tabs, buttons, toggles, segmented buttons, steppers).
   - Semantic `accessible-role` and localized `accessible-label` / `accessible-checked` / `accessible-value` attributes on custom Slint controls.
   - Non-color state cues (every status dot or state color is paired with explicit localized text).
+
+## Controls refinement — extracted incumbent contract
+
+Operate mode; refine, do not replace the application identity. The Controls
+surface reuses `ToggleRow`, `Dropdown`, `StepperRow`, `ActionButton`,
+`SectionHeader`, `InlineBanner`, and the existing Knuckles image layers. No
+new palette, font, icon style, gradients or unrelated-tab changes.
+
+- Preserve the 18/20px page inset, 16px panel inset, 14px section spacing,
+  36px binding rows, 12/13px typography, and `Theme` semantic state tokens.
+- Capabilities precede bindings. Bindings are a locked informational row,
+  never a disabled switch that suggests they can be turned off.
+- Both capabilities off means buttons/axes only. Full takes skeletal ownership;
+  capacitive curls remain an independent observation capability.
+- The 25 leaves per hand share a collision-free `hand*32+target+1` hover token.
+  Diagram clicks cycle the corresponding leaves; keyboard-accessible rows
+  are the equivalent path for every diagram hotspot.
+- Green row feedback/bars and the existing highlight layers show live values.
+  Missing tracking clears the preview; offline settings and persistence errors
+  are explicit, not silently represented as applied.
+- Response options use progressive disclosure in a scrollable, bounded editor.
+  EN/PT and both themes must be rendered at 1180×760 and 900×600 in CI.
+
+Impeccable source: pbakaus/impeccable, manual SKILL.md flow. The launcher
+could not fetch its engine from the sandbox's blocked release-assets host;
+context/document/extract and critique/audit/polish/harden/adapt/clarify are
+performed from the skill references against the incumbent sources and CI
+renders, not claimed as an executed detector pass.

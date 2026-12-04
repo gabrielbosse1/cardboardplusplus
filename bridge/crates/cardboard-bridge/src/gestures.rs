@@ -54,9 +54,13 @@ struct GestureFile {
 }
 
 /// In-memory store held by `AppState`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GestureStore {
-    pub input_mode: i32,
+    pub version: u32,
+    pub capacitive: bool,
+    pub full: bool,
+    pub suppress: bool,
+    pub preset: String,
     pub mirror: bool,
     pub bindings: [[Binding; TARGETS]; HANDS],
 }
@@ -98,7 +102,7 @@ impl GestureStore {
         for hand in &mut bindings {
             for (t,source) in [(11,0),(1,2),(10,2),(20,5),(21,1),(22,2),(23,3),(24,4)] { if t>=20 { hand[t]=Binding::analog(source); } else { hand[t].source=source; } }
         }
-        GestureStore { input_mode: 1, mirror: true, bindings }
+        GestureStore { version: 2, capacitive: false, full: true, suppress: true, preset: "vrchat_safe".into(), mirror: true, bindings }
     }
 
     fn valid(hand: i32, target: i32) -> Option<(usize, usize)> {
@@ -161,7 +165,7 @@ impl GestureStore {
     /// Writes one binding from the `sel-*` arrays (clamped to legal values).
     pub fn set_binding(&mut self, hand: i32, target: i32, kinds: [i32; 5], threshes: [i32; 5]) {
         let Some((h, t)) = Self::valid(hand, target) else { return };
-        let sanitize = |k: i32, th: i32| Cond::new(k.clamp(-1, 10), th.clamp(5, 95));
+        let sanitize = |k: i32, th: i32| Cond::new(k.clamp(-1, 11), th.clamp(5, 95));
         self.bindings[h][t] = Binding {
             conds: [
                 sanitize(kinds[0], threshes[0]),
@@ -227,6 +231,34 @@ impl GestureStore {
         }
     }
 
+    pub fn validate(&self)->Result<(),String> {
+        if self.version!=2 {return Err("unsupported input schema".into());}
+        if self.preset.is_empty() || self.preset.len()>64 {return Err("invalid preset name".into());}
+        for b in self.bindings.iter().flatten() {
+            if !(-1..=11).contains(&b.source) || !(0..=95).contains(&b.deadzone) || !(-200..=200).contains(&b.gain)
+                || !(0..=50).contains(&b.hysteresis) || b.debounce_ms>500 {return Err("invalid binding options".into());}
+            for c in b.conds.iter().chain(std::iter::once(&b.alt)) {
+                if !(-1..=11).contains(&c.kind) || !(5..=95).contains(&c.thresh) {return Err("invalid condition".into());}
+            }
+        }
+        Ok(())
+    }
+    pub fn driver_profile(&self)->serde_json::Value {
+        let id=if ["default","vrchat_safe","opengloves","controller_only"].contains(&self.preset.as_str()) {self.preset.as_str()}else{"custom"};
+        serde_json::json!({"schema_version":1,"settings":{
+            "input.capacitive_sensing":self.capacitive,"input.full_tracking":self.full,
+            "input.app_derives_gestures":self.suppress,"input.preset":id}})
+    }
+    pub fn row_kind(&self,h:usize,t:usize)->i32 {
+        let b=&self.bindings[h.min(1)][t.min(TARGETS-1)];
+        if b.source>=0 {b.source}else{b.conds.iter().chain(std::iter::once(&b.alt)).find(|c|c.kind>=0).map(|c|c.kind).unwrap_or(-1)}
+    }
+    pub fn conflict(&self)->bool {
+        self.bindings.iter().any(|hand| [0usize,2,3,5,12].iter().enumerate().any(|(i,&a)|
+            (hand[a].conds.iter().any(|c|c.kind>=0)||hand[a].alt.kind>=0) && [0usize,2,3,5,12][i+1..].iter().any(|&b|
+                hand[a].conds==hand[b].conds && hand[a].alt==hand[b].alt)))
+    }
+
     /// Loads `<user_data>/gesture_bindings.json`; missing or malformed files
     /// fall back to defaults (never fail startup over gestures).
     pub fn load() -> GestureStore {
@@ -237,15 +269,22 @@ impl GestureStore {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return GestureStore::defaults();
         };
+        if let Ok(store)=serde_json::from_str::<GestureStore>(&raw) {
+            if store.validate().is_ok() {return store;}
+            return Self::defaults();
+        }
         let Ok(doc) = serde_json::from_str::<GestureFile>(&raw) else {
             return GestureStore::defaults();
         };
         let mut store = GestureStore::defaults();
-        store.input_mode = doc.input_mode.clamp(0, 2);
+        store.full=doc.input_mode==2;
+        store.capacitive=doc.input_mode==1;
+        store.suppress=store.full;
+        store.preset="custom".into();
         store.mirror = doc.mirror;
         for (h, row) in doc.bindings.iter().take(HANDS).enumerate() {
             for (t, b) in row.iter().take(TARGETS).enumerate() {
-                let sanitize = |c: Cond| Cond::new(c.kind.clamp(-1, 10), c.thresh.clamp(5, 95));
+                let sanitize = |c: Cond| Cond::new(c.kind.clamp(-1, 11), c.thresh.clamp(5, 95));
                 store.bindings[h][t] = Binding {
                     conds: [
                         sanitize(b.conds[0]),
@@ -270,16 +309,11 @@ impl GestureStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let doc = GestureFile {
-            input_mode: self.input_mode,
-            mirror: self.mirror,
-            bindings: (0..HANDS)
-                .map(|h| self.bindings[h].to_vec())
-                .collect(),
-        };
-        let text = serde_json::to_string_pretty(&doc)
+        self.validate().map_err(|e|std::io::Error::new(std::io::ErrorKind::InvalidData,e))?;
+        let text = serde_json::to_vec_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        std::fs::write(path, text)
+        atomic_write(path,&text)
+
     }
 }
 
@@ -300,6 +334,20 @@ mod tests {
 
     fn tmp_path(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("cbpp-gestures-{tag}-{}.json", std::process::id()))
+    }
+
+    #[test]
+    fn capabilities_are_independent_and_atomic_replacement_preserves_bindings() {
+        let path=tmp_path("capabilities");let mut store=GestureStore::defaults();
+        let original=store.bindings;
+        for c in [false,true] {for f in [false,true] {
+            store.capacitive=c;store.full=f;store.save_to(&path).unwrap();
+            let loaded=GestureStore::load_from(&path);assert_eq!(loaded,store);
+            assert_eq!(loaded.bindings,original);
+            let p=loaded.driver_profile();assert_eq!(p["settings"]["input.capacitive_sensing"],c);
+            assert_eq!(p["settings"]["input.full_tracking"],f);
+        }}
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -324,7 +372,8 @@ mod tests {
                 assert!(!s.is_bound(hand as i32, t as i32), "target {t} should be unbound");
             }
         }
-        assert_eq!(s.input_mode, 1);
+        assert!(s.full);
+        assert!(!s.capacitive);
         assert!(s.mirror);
     }
 
@@ -361,7 +410,7 @@ mod tests {
         let path = tmp_path("roundtrip");
         let _ = std::fs::remove_file(&path);
         let mut s = GestureStore::defaults();
-        s.input_mode = 2;
+        s.full = true;
         s.mirror = false;
         s.set_binding(1, 4, [0, -1, -1, -1, 3], [70, 70, 70, 70, 40]);
         s.save_to(&path).expect("save");
@@ -392,10 +441,10 @@ mod tests {
         s.reset_defaults();
         assert_eq!(s, GestureStore::defaults());
         // Reset keeps mode + mirror as chosen.
-        s.input_mode = 0;
+        s.full = false;
         s.mirror = false;
         s.reset_defaults();
-        assert_eq!(s.input_mode, 0);
+        assert!(!s.full);
         assert!(!s.mirror);
     }
 
@@ -409,10 +458,33 @@ mod tests {
         )
         .expect("write");
         let s = GestureStore::load_from(&path);
-        assert_eq!(s.input_mode, 2);
-        assert_eq!(s.bindings[0][0].conds[0], Cond::new(10, 95));
+        assert!(!s.full);
+        assert_eq!(s.bindings[0][0].conds[0], Cond::new(11, 95));
         // Short rows leave the remaining targets at defaults.
         assert_eq!(s.bindings[0][1], GestureStore::defaults().bindings[0][1]);
         let _ = std::fs::remove_file(&path);
     }
+}
+
+/// Same-directory atomic replacement, including Windows where rename cannot
+/// replace an existing file. Never unlink the destination before replacement.
+pub fn atomic_write(path:&Path,bytes:&[u8])->std::io::Result<()> {
+    use std::io::Write;
+    static SERIAL:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+    if let Some(parent)=path.parent().filter(|p|!p.as_os_str().is_empty()) {std::fs::create_dir_all(parent)?;}
+    let tmp=path.with_extension(format!("tmp-{}-{}",std::process::id(),SERIAL.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+    let result=(|| {let mut f=std::fs::OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+        f.write_all(bytes)?;f.sync_all()?;drop(f);
+        #[cfg(not(windows))] {std::fs::rename(&tmp,path)?;}
+        #[cfg(windows)] {
+            use std::os::windows::ffi::OsStrExt;
+            #[link(name="kernel32")] extern "system" {fn MoveFileExW(from:*const u16,to:*const u16,flags:u32)->i32;}
+            let from:Vec<u16>=tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+            let to:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
+            if unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),1|8)}==0 {return Err(std::io::Error::last_os_error());}
+        }
+        Ok(())
+    })();
+    if result.is_err() {let _=std::fs::remove_file(&tmp);}
+    result
 }
