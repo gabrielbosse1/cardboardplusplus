@@ -87,9 +87,10 @@ public class AudioImpairmentIntegrationTest {
                 sendCba1(tx, loopback, testPort, 1001L, seq);
                 Thread.sleep(15L);
             }
+            Thread.sleep(180L);
 
             // Phase 5: stream rollover to 1002L + stale packet from retired 1001L.
-            for (int seq = 0; seq < 15; seq++) {
+            for (int seq = 0; seq < 20; seq++) {
                 sendCba1(tx, loopback, testPort, 1002L, seq);
                 if (seq == 3) {
                     sendCba1(tx, loopback, testPort, 1001L, 106);

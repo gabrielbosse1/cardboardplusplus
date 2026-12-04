@@ -23,6 +23,7 @@ cleanup() {
   local status=$?
   kill "$host" 2>/dev/null || true
   pulseaudio --kill 2>/dev/null || true
+  cat /tmp/cbpp-connected-phase1.log /tmp/cbpp-connected-phase2.log >> /tmp/cbpp-connected.log 2>/dev/null || true
   adb logcat -d -v threadtime > "$REPORT_DIR/emulator-logcat.txt" 2>/dev/null || true
   adb exec-out run-as com.cardboardplusplus cat cache/cbpp-test-diagnostics.json \
     > "$REPORT_DIR/cbpp-test-diagnostics.json" 2>/dev/null || true
@@ -31,10 +32,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+rc1=0
 ./gradlew :app:connectedDebugAndroidTest \
   -Pandroid.testInstrumentationRunnerArguments.class=com.google.cardboard.audio.AudioPlaybackTest \
   -Pandroid.testInstrumentationRunnerArguments.cbppExternalAudio=1 \
-  2>&1 | tee /tmp/cbpp-connected-phase1.log
+  2>&1 | tee /tmp/cbpp-connected-phase1.log || rc1=$?
 cp -R cardboardplusplus-android/build/outputs/androidTest-results/connected/. "$REPORT_DIR/phase1/" 2>/dev/null || true
 
 # Stop background host audio generator before Phase 2 launches VrActivity on UDP 42076.
@@ -42,13 +44,17 @@ kill "$host" 2>/dev/null || true
 wait "$host" 2>/dev/null || true
 adb emu redir del udp:42076 2>/dev/null || true
 
-# Phase 2: Video GLES pixel verification, mode isolation, audio impairments, camera & lifecycle E2E.
+# Phase 2: All remaining instrumentation suites (Video GLES, Mode Isolation, Audio Impairments, Lifecycle).
+rc2=0
 ./gradlew :app:connectedDebugAndroidTest \
-  -Pandroid.testInstrumentationRunnerArguments.class=com.google.cardboard.audio.AudioImpairmentIntegrationTest,com.google.cardboard.video.VideoRenderAndIsolationIntegrationTest,com.google.cardboard.LifecycleAndTrackingIntegrationTest \
-  2>&1 | tee /tmp/cbpp-connected-phase2.log
+  -Pandroid.testInstrumentationRunnerArguments.notClass=com.google.cardboard.audio.AudioPlaybackTest \
+  2>&1 | tee /tmp/cbpp-connected-phase2.log || rc2=$?
 cp -R cardboardplusplus-android/build/outputs/androidTest-results/connected/. "$REPORT_DIR/phase2/" 2>/dev/null || true
 
-cat /tmp/cbpp-connected-phase1.log /tmp/cbpp-connected-phase2.log > /tmp/cbpp-connected.log
+if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ]; then
+  echo "ERROR: Emulator connectedDebugAndroidTest failed (phase1=$rc1, phase2=$rc2)"
+  exit 1
+fi
 
 # Enforce zero silently skipped or failed emulator tests across both phases.
 python3 - "$REPORT_DIR" <<'PY'

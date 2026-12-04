@@ -259,6 +259,10 @@ public class VideoManager {
         return surfaceCreated && receiverStarted;
     }
 
+    public boolean isSurfaceReady() {
+        return surfaceCreated;
+    }
+
     public VideoDecoder getDecoder() {
         return decoder;
     }

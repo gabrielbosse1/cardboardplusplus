@@ -135,6 +135,7 @@ public final class AudioJitterBuffer {
 
     private boolean hasTransitEstimate = false;
     private long lastTransitMs = 0L;
+    private long lastIngestedSeq = 0L;
     private double jitterMsEwma = 0.0;
     private int targetFrames = INITIAL_TARGET_FRAMES;
     private int underrunBoostFrames = 0;
@@ -204,14 +205,15 @@ public final class AudioJitterBuffer {
             pending.put(unwrapAnchor, payload);
             lastPacketAtMs = arrivalMs;
             validPacketsReceived++;
-            updateJitterEstimate(unwrapAnchor, arrivalMs);
+            updateJitterEstimate(unwrapAnchor, arrivalMs, false);
             return IngestStatus.NEW_STREAM_BUFFERED;
         }
 
         long unwrapped = unwrapSequence(wireSeq);
+        boolean contiguous = Math.abs(unwrapped - lastIngestedSeq) <= 4L;
         validPacketsReceived++;
         lastPacketAtMs = arrivalMs;
-        updateJitterEstimate(unwrapped, arrivalMs);
+        updateJitterEstimate(unwrapped, arrivalMs, contiguous);
 
         if (!started) {
             if (pending.isEmpty()) {
@@ -297,9 +299,9 @@ public final class AudioJitterBuffer {
             }
         }
 
-        // Smooth backlog trim when clock skew or network burst pushes buffer depth
+        // Smooth backlog trim when sustained clock skew pushes buffer depth
         // well above the adaptive jitter target.
-        int trimCeiling = Math.min(MAX_BUFFER_FRAMES, targetFrames + 6);
+        int trimCeiling = Math.min(MAX_BUFFER_FRAMES, Math.max(16, targetFrames + 12));
         if (pending.size() > trimCeiling) {
             pending.pollFirstEntry();
             overflowDrops++;
@@ -417,15 +419,16 @@ public final class AudioJitterBuffer {
         return unwrapAnchor + (long) signedDiff;
     }
 
-    private void updateJitterEstimate(long unwrappedSeq, long arrivalMs) {
+    private void updateJitterEstimate(long unwrappedSeq, long arrivalMs, boolean contiguous) {
         long transit = arrivalMs - (unwrappedSeq * 20L);
-        if (hasTransitEstimate) {
+        if (hasTransitEstimate && contiguous) {
             long d = Math.abs(transit - lastTransitMs);
             jitterMsEwma += (d - jitterMsEwma) / 16.0;
         } else {
             hasTransitEstimate = true;
         }
         lastTransitMs = transit;
+        lastIngestedSeq = unwrappedSeq;
         recomputeTargetDepth();
     }
 

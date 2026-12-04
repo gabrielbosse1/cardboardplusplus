@@ -101,6 +101,16 @@ public class VrRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onDrawFrame(GL10 gl10) {
+        if (!surfaceReady) {
+            surfaceReady = true;
+            if (!videoManager.isSurfaceReady()) {
+                videoManager.onSurfaceCreated();
+            }
+            videoManager.start();
+            if (permissionManager != null && permissionManager.isCameraGranted()) {
+                ensureCameraPipelineOnGlThread();
+            }
+        }
         fpsCounter.onFrameRendered();
         boolean passthrough = bridge.isPassthroughEnabled();
         if (passthrough) {
