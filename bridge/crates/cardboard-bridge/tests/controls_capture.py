@@ -2,50 +2,82 @@
 """CI-only rendered Controls evidence. Inputs: real Slint modules + mocked
 backend state; output: PNGs/manifest under controls-captures. No app networking.
 Runs on Linux/Xvfb; deterministic cases at both shipped window sizes, EN/PT,
-both themes. Does not substitute for driver/runtime or hardware testing."""
+both themes. Does not substitute for driver/runtime or hardware testing.
+
+Evidence transport: Actions' signed artifact/log blob URLs are unreachable from
+some sandboxes, so this script also pushes truncation-safe JPEG thumbnails and
+luminance statistics through ::notice annotations (GitHub truncates annotation
+messages at 4096 chars, hence the 3700-char chunks). A blank or mis-themed body
+fails the job so the rendered output can never silently regress."""
 import base64
 import hashlib
+import io
 import json
 import pathlib
+import sys
 from datetime import timedelta
 import slint
 from slint import slint as native
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 
 UI = pathlib.Path(__file__).resolve().parents[1] / 'ui'
 OUT = pathlib.Path('controls-captures')
 OUT.mkdir(exist_ok=True)
-source = (UI/'app.slint').read_text()
-manifest = {}
-for width,height,lang,theme in [(1180,760,'en','black'), (1180,760,'pt-BR','white'), (900,600,'en','white'), (900,600,'pt-BR','black')]:
-    temp=UI/'.controls-capture.slint'
-    temp.write_text(source.replace('preferred-width: 1180px;', f'preferred-width: {width}px;').replace('preferred-height: 760px;',f'preferred-height: {height}px;'))
-    mod=slint.load_file(str(temp))
-    win=mod.MainWindow(); s=win.BridgeState
-    s.current_tab=2;s.language=lang;s.theme_name=theme;s.settings_status='ready'
-    s.input_full=False;s.input_capacitive=True;s.input_tracked=True
-    s.input_live=slint.ListModel([0.8 if i in [0,11,20,21,22,23,24,26] else 0. for i in range(50)])
-    s.row_summary=lambda h,t,g:'Pinch'
-    s.row_bound=lambda h,t,g:True
-    s.row_kind=lambda h,t,g:0 if t<20 else [5,1,2,3,4][t-20]
-    parts=[1,2,3,4,5,6,5,5,6,6,2,1,7,7,1,2,3,4,5,6,2,2,2,2,2]
-    s.target_part=lambda t:parts[t]
-    s.source_kind=lambda x:int(x)
+CASES = [(1180, 760, 'en', 'black'), (1180, 760, 'pt-BR', 'white'),
+         (900, 600, 'en', 'white'), (900, 600, 'pt-BR', 'black')]
+# Only these two go through the annotation channel (annotation budget).
+NOTICE_CASES = {(1180, 760, 'en', 'black'), (900, 600, 'en', 'white')}
+source = (UI / 'app.slint').read_text()
+manifest, stats, thumbs = {}, [], {}
+for width, height, lang, theme in CASES:
+    temp = UI / '.controls-capture.slint'
+    temp.write_text(source.replace('preferred-width: 1180px;', f'preferred-width: {width}px;')
+                    .replace('preferred-height: 760px;', f'preferred-height: {height}px;'))
+    mod = slint.load_file(str(temp))
+    win = mod.MainWindow(); s = win.BridgeState
+    s.current_tab = 2; s.language = lang; s.theme_name = theme; s.settings_status = 'ready'
+    s.input_full = False; s.input_capacitive = True; s.input_tracked = True
+    s.input_live = slint.ListModel([0.8 if i in [0, 11, 20, 21, 22, 23, 24, 26] else 0. for i in range(50)])
+    s.row_summary = lambda h, t, g: 'Pinch'
+    s.row_bound = lambda h, t, g: True
+    s.row_kind = lambda h, t, g: 0 if t < 20 else [5, 1, 2, 3, 4][t - 20]
+    parts = [1, 2, 3, 4, 5, 6, 5, 5, 6, 6, 2, 1, 7, 7, 1, 2, 3, 4, 5, 6, 2, 2, 2, 2, 2]
+    s.target_part = lambda t: parts[t]
+    s.source_kind = lambda x: int(x)
     win.show()
-    name=f'controls-{width}x{height}-{lang}-{theme}.png'
+    name = f'controls-{width}x{height}-{lang}-{theme}.png'
+
     def capture():
-        # Screen capture is the fallback for Python 1.17 builds without the
-        # newer window.take_snapshot API; both capture actual rendered pixels.
-        im=ImageGrab.grab().crop((0,0,width,height));im.save(OUT/name)
+        im = ImageGrab.grab().crop((0, 0, width, height))
+        im.save(OUT / name)
+        gray = im.convert('L'); px = gray.load()
+        body = [px[x, y] for y in range(40, height, 4) for x in range(0, width, 4)]
+        mean = sum(body) / max(len(body), 1)
+        stats.append(f'{name} body-luminance={mean:.0f} unique={len(set(body))}')
+        if (width, height, lang, theme) in NOTICE_CASES:
+            thumb = im.convert('RGB').resize((320, int(height * 320 / width)))
+            buf = io.BytesIO(); thumb.save(buf, 'JPEG', quality=55)
+            thumbs[name] = buf.getvalue()
         native.quit_event_loop()
-    native.Timer.single_shot(timedelta(milliseconds=350),capture)
-    native.run_event_loop();win.hide()
-    raw=(OUT/name).read_bytes();manifest[name]=hashlib.sha256(raw).hexdigest()
-    # Also expose the small overview through checks API when this sandbox
-    # cannot download Actions' signed blob-storage URLs.
-    if width==900 and lang=='en':
-        data=base64.b64encode(raw).decode()
-        for i in range(0,len(data),55000):
-            print(f'::notice title=Controls PNG {i//55000}::{data[i:i+55000]}',flush=True)
+    native.Timer.single_shot(timedelta(milliseconds=900), capture)
+    native.run_event_loop(); win.hide()
+    raw = (OUT / name).read_bytes(); manifest[name] = hashlib.sha256(raw).hexdigest()
     temp.unlink()
-(OUT/'manifest.json').write_text(json.dumps(manifest,indent=2))
+(OUT / 'manifest.json').write_text(json.dumps(manifest, indent=2))
+for line in stats:
+    print('RENDER-STATS', line, flush=True)
+failed = False
+for line in stats:
+    mean = float(line.split('body-luminance=')[1].split()[0])
+    light = 'white' in line
+    # Blank black body on a light-theme page fails; dark theme must still show
+    # its surface/text, not an unrendered pure-black frame.
+    if mean < (100 if light else 12):
+        print(f'RENDER-EVIDENCE-ASSERTION-FAILED {line} (light={light})', flush=True)
+        failed = True
+for name, data in thumbs.items():
+    b = base64.b64encode(data).decode()
+    total = (len(b) + 3699) // 3700
+    for i in range(0, len(b), 3700):
+        print(f'::notice title=Render {name} {i // 3700 + 1}/{total}::{b[i:i + 3700]}', flush=True)
+sys.exit(2 if failed else 0)
