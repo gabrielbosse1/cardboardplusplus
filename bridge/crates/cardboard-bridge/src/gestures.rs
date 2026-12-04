@@ -508,7 +508,12 @@ fn migrate_legacy_presets(presets: Vec<CustomPreset>) -> Vec<CustomPreset> {
     presets
         .into_iter()
         .filter(|p| !matches!(p.name.as_str(), "vrchat_safe" | "vrchat" | "controller_only" | "default" | "alvr" | "alvr_style" | "opengloves"))
-        .map(|p| CustomPreset { name: migrated_custom_name(&p.name), store: p.store })
+        .map(|p| {
+            let name = migrated_custom_name(&p.name);
+            let mut store = p.store;
+            store.preset = name.clone();
+            CustomPreset { name, store }
+        })
         .collect()
 }
 
@@ -939,7 +944,7 @@ mod tests {
         let path = tmp_path("library");
         let _ = std::fs::remove_file(&path);
         let mut lib = PresetLibrary::default();
-        let mut tweaked = builtin_preset("opengloves").unwrap();
+        let mut tweaked = builtin_preset("glove_index").unwrap();
         tweaked.preset = "my gloves".into();
         tweaked.bindings[0][2] = Binding::unbound();
         lib.upsert(tweaked.clone()).expect("upsert");
