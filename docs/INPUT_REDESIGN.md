@@ -2,9 +2,11 @@
 
 Status: **implemented; CI-verified, hardware pending**. Every slice below is
 delivered on the PR branch: additive 0x14 transport, shared binding evaluator,
-corrected Partial/Full skeletons, exclusive ownership and the Full suppression
-policy, the Controls capability UI (EN/PT-BR, both themes), and the preset
-lifecycle with legacy migration. GitHub CI (Bridge Tests incl. Slint runtime
+corrected Partial/Full skeletons, the structural Full single-interface
+invariant (unconditional; the old suppression flag was removed), the Controls
+capability UI with skeleton-locked rows and the localized ownership tooltip
+(EN/PT-BR, both themes), and the app-preset-only preset lifecycle (schema v2)
+with legacy migration. GitHub CI (Bridge Tests incl. Slint runtime
 and rendered-evidence assertions, Build Driver Windows Debug/Release, Linux
 Driver, Build Android App) is the only verification performed — **no headset,
 phone, camera or SteamVR hardware was used**. Behavior contracts remain in
@@ -243,7 +245,8 @@ is a maintainer gate, not something these mock tests prove.
 - SteamVR binding UI shows all components on each platform.
 - VRChat Accurate Hands: both hands, all fingers, palm/dorsal/edge views,
   rotations, pinches and full fist; no wrist snaps or premature grip clamp.
-- VRChat-safe produces no duplicate clicks, grabs, jumps or menu actions.
+- VRChat preset produces no duplicate clicks, grabs, jumps or menu actions
+  (the single-interface invariant holds regardless of preset).
 - ALVR-style drives buttons and analog values in a normal game; held gestures
   do not repeat, release and tracking loss clear them.
 - Toggle both capabilities independently at runtime: only one device per hand
