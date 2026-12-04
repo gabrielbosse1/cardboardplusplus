@@ -79,6 +79,13 @@ bool HmdDriver::SettingsApplyHook(const std::string& id, const cbpp::Json& value
         m_handsEnabled.store(on, std::memory_order_relaxed);
         return true;
     }
+    if (id == "input.preset") return true;
+    if (id == "input.capacitive_sensing" || id == "input.full_tracking") {
+        const uint32_t bit = id == "input.capacitive_sensing" ? 1u : 2u;
+        if (value.boolean) m_inputFlags.fetch_or(bit, std::memory_order_relaxed);
+        else m_inputFlags.fetch_and(~bit, std::memory_order_relaxed);
+        return true;
+    }
     if (id == "stream.adaptive_bitrate") {
         // Stored preference; no rate controller consumes it yet, so the
         // requested value is already the effective one.
@@ -109,6 +116,10 @@ bool HmdDriver::SettingsApplyHook(const std::string& id, const cbpp::Json& value
 // Installs the apply hook on the settings store.
 void HmdDriver::WireSettingsApply()
 {
+    uint32_t flags = 0;
+    if (m_settings->GetEffective("input.capacitive_sensing").boolean) flags |= 1;
+    if (m_settings->GetEffective("input.full_tracking").boolean) flags |= 2;
+    m_inputFlags.store(flags, std::memory_order_relaxed);
     m_settings->SetApplyFn([this](const std::string& id, const cbpp::Json& value, std::string& err) {
         return SettingsApplyHook(id, value, err);
     });
@@ -582,6 +593,21 @@ bool HmdDriver::GetSkeletonHand(int handId, SkeletonHand& out)
     out = hand;
     return true;
 }
+// Snapshot input capabilities once per provider frame, so every device uses the
+// same ownership decision even if settings arrive during publication.
+cbpp::InputCapabilities HmdDriver::GetInputCapabilities() const
+{
+    const uint32_t flags = m_inputFlags.load(std::memory_order_relaxed);
+    return {m_handsEnabled.load(std::memory_order_relaxed), (flags & 1) != 0,
+            (flags & 2) != 0};
+}
+bool HmdDriver::GetControllerInput(int handId, cbpp::ControllerInput& out, double& timeOffset)
+{
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::lock_guard<std::mutex> lock(m_inputMutex);
+    return m_controllerInputs.Get(handId, nowMs, out, timeOffset);
+}
 // Reports the virtual window origin/size; the SBS frame is two eye widths wide.
 // Values come from the driver-owned settings (render.*), not hardcodes.
 void HmdDriver::GetWindowBounds( int32_t *pnX, int32_t *pnY, uint32_t *pnWidth, uint32_t *pnHeight )
@@ -815,6 +841,11 @@ void HmdDriver::SensorThreadFunc()
             recvCount++;
             DebugLog("Rotation pkt #%d: quat=(%.3f,%.3f,%.3f,%.3f) ts=%llu",
                 recvCount, quat[0], quat[1], quat[2], quat[3], (unsigned long long)timestamp);
+        } else if (bytesReceived > 0 && buffer[0] == wire::kControllerInputTag) {
+            const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            std::lock_guard<std::mutex> lock(m_inputMutex);
+            m_controllerInputs.Accept(buffer, static_cast<std::size_t>(bytesReceived), nowMs);
         } else if (bytesReceived >= 4 && buffer[0] == 0x13 && m_handsEnabled.load(std::memory_order_relaxed)) {
             // Skeleton packet: [tag=0x13][timestamp_ms u64 LE][hand_id u8][num_bones u8][bone0..boneN as 7�f32 LE]
             // Convention (parent-relative, like Valve's sample driver):

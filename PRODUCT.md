@@ -59,3 +59,10 @@ Implementation status (details in `ARCHITECTURE.md`):
 3. **Guide the normie, skip for the expert.** First-time users get a walkthrough. Experienced users get a skip button. No forced paths.
 4. **Open and hackable.** GPL-licensed, community-driven. Every component is inspectable and modifiable.
 5. **Cheap VR should feel premium.** The UX should be polished, not "good enough for a hack." Dark theme default, light theme option, clean layout.
+
+## Controls input refinement
+
+The Controls surface remains an Operate-mode desktop task surface. Independent
+capacitive curl and Full hand capabilities share always-on bindings. Desktop
+mock tests and CI Slint captures are evidence, not hardware validation. Preserve
+the existing tokens, icons, app identity, EN/PT localization and unrelated tabs.

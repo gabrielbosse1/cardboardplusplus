@@ -1,0 +1,93 @@
+{
+  "jsonid": "input_profile",
+  "controller_type": "cardboardplusplus_controller",
+  "input_bindingui_mode": "controller_handed",
+  "input_source": {
+    "/pose/raw": {
+      "type": "pose",
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 0
+    },
+    "/input/system": {
+      "type": "button",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 1
+    },
+    "/input/trigger": {
+      "type": "trigger",
+      "value": true,
+      "click": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 2
+    },
+    "/input/grip": {
+      "type": "trigger",
+      "value": true,
+      "force": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 3
+    },
+    "/input/a": {
+      "type": "button",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 4
+    },
+    "/input/b": {
+      "type": "button",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 5
+    },
+    "/input/trackpad": {
+      "type": "trackpad",
+      "x": true,
+      "y": true,
+      "force": true,
+      "touch": true,
+      "click": false,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 6
+    },
+    "/input/thumbstick": {
+      "type": "joystick",
+      "x": true,
+      "y": true,
+      "click": true,
+      "touch": true,
+      "binding_image_point": [
+        50,
+        50
+      ],
+      "order": 7
+    }
+  },
+  "compatibility_mode_controller_type": "knuckles"
+}

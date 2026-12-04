@@ -9,6 +9,7 @@
 #include "VulkanContext.h"
 #include "BridgeServer.h"
 #include "DriverSettings.h"
+#include "ControllerInput.h"
 #include "ControlServer.h"
 #include "EncoderProbe.h"
 #include <map>
@@ -147,6 +148,9 @@ private:
     int m_renderH = 1080;
     float m_ipdMeters = 0.064f;
     std::atomic<bool> m_handsEnabled{true};
+    std::atomic<uint32_t> m_inputFlags{2};
+    std::mutex m_inputMutex;
+    cbpp::ControllerInputCache m_controllerInputs;
     // Loads/persists settings, installs the apply hook, and caches render/IPD.
     bool InitializeSettings();
     void WireSettingsApply();
@@ -312,4 +316,6 @@ private:
 public:
     /// Returns a snapshot of the skeleton hand data; called by HandDriver.
     bool GetSkeletonHand(int handId, SkeletonHand& out);
+    cbpp::InputCapabilities GetInputCapabilities() const;
+    bool GetControllerInput(int handId, cbpp::ControllerInput& out, double& timeOffset);
 };

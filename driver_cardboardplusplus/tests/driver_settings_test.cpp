@@ -57,6 +57,65 @@ int main() {
         Check(allLocalized, "every setting carries en + pt-BR labels and descriptions");
     }
 
+    {
+        const auto dir = TempDir("input_capabilities");
+        DriverSettings s(dir);
+        for (const char* id : {"input.capacitive_sensing", "input.full_tracking", "input.preset"}) {
+            const auto* desc = s.Find(id);
+            Check(desc && desc->apply_mode == ApplyMode::Hot, "input settings apply without SteamVR restart");
+        }
+        Check(!s.Find("input.app_derives_gestures"),
+              "the suppression flag is gone: Full-ownership is structural, not an option");
+        Check(s.GetEffective("input.full_tracking").boolean && s.GetEffective("input.preset").text == "full_hand",
+              "shipped default is the neutral full-hand preset with Full on");
+        s.RequestChange("input.capacitive_sensing", Json::OfBool(true));
+        s.RequestChange("input.full_tracking", Json::OfBool(false));
+        s.RequestChange("input.preset", Json::OfStr("glove_index"));
+        DriverSettings loaded(dir);
+        loaded.Load();
+        Check(loaded.GetEffective("input.capacitive_sensing").boolean && !loaded.GetEffective("input.full_tracking").boolean,
+              "independent input capabilities persist");
+        Check(loaded.GetEffective("input.preset").text == "glove_index", "input preset identity persists independently of stream presets");
+        Check(loaded.RequestChange("input.full_tracking", Json::OfInt(1)).result == SetValueResult::BadType,
+              "input capability type validation");
+        Check(loaded.RequestChange("input.preset", Json::OfStr("unrecognized")).result == SetValueResult::OutOfRange,
+              "unknown input preset rejected");
+        Check(loaded.RequestChange("input.preset", Json::OfStr("full_hand")).result == SetValueResult::Ok,
+              "full_hand preset accepted");
+        Check(loaded.RequestChange("input.preset", Json::OfStr("vrchat_safe")).result == SetValueResult::OutOfRange &&
+              loaded.RequestChange("input.preset", Json::OfStr("controller_only")).result == SetValueResult::OutOfRange &&
+              loaded.RequestChange("input.preset", Json::OfStr("default")).result == SetValueResult::OutOfRange &&
+              loaded.RequestChange("input.preset", Json::OfStr("vrchat")).result == SetValueResult::OutOfRange &&
+              loaded.RequestChange("input.preset", Json::OfStr("alvr_style")).result == SetValueResult::OutOfRange &&
+              loaded.RequestChange("input.preset", Json::OfStr("opengloves")).result == SetValueResult::OutOfRange,
+              "removed app-named preset identities are rejected");
+    }
+
+    {
+        // Legacy app-named identities migrate on load, preserving the
+        // persisted selection instead of resetting to the default.
+        const auto dir = TempDir("preset_identity_migration");
+        {
+            DriverSettings s(dir);
+            s.RequestChange("input.preset", Json::OfStr("gesture_controller"));
+        }
+        const std::string file = dir + "/driver_settings.json";
+        std::string text = ReadFile(file);
+        const auto pos = text.find("gesture_controller");
+        Check(pos != std::string::npos, "persisted settings carry the preset identity");
+        text.replace(pos, 18, "alvr_style");
+        WriteFile(file, text);
+        DriverSettings loaded(dir);
+        loaded.Load();
+        Check(loaded.GetEffective("input.preset").text == "gesture_controller",
+              "legacy alvr_style identity migrates to gesture_controller on load");
+        WriteFile(file, "{\"schema_version\":1,\"settings\":{\"input.preset\":\"vrchat\"}}");
+        DriverSettings loaded2(dir);
+        loaded2.Load();
+        Check(loaded2.GetEffective("input.preset").text == "full_hand",
+              "legacy vrchat identity migrates to full_hand on load");
+    }
+
     // --- defaults are effective ---
     {
         DriverSettings s("");

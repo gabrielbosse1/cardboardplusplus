@@ -54,8 +54,9 @@ document and those disagree, the code and those documents win.
     sidecar (`bridge/crates/cardboard-bridge/mediapipe_server.py`, TCP 42073);
     on-phone inference is a future option, not the current path. The hand data is sent back to the
     SteamVR driver, which publishes two hand devices with pose and a 31-bone
-    skeleton. Gesture-to-button input is not implemented: the **Controls** tab
-    saves bindings locally only.
+    skeleton. Gesture-to-button input is implemented (CI-verified): the
+    **Controls** tab evaluates bindings live, applies presets and persists
+    them (see [INPUT_REDESIGN.md](INPUT_REDESIGN.md)).
   - **General**: automatic installers. The Bridge ships with the compiled driver
     and the compiled Android APK(s); from here the user can install/update the
     SteamVR driver and install the APK on the phone over ADB. It is a one-click
@@ -118,7 +119,11 @@ document and those disagree, the code and those documents win.
 
 ## Input: controllers and gestures (planned)
 
-**Status: PLANNED. None of this is implemented yet.**
+**Status: hand-input redesign implemented and CI-verified (no hardware yet);
+gamepad/Touch mapping remains future work.** The concrete hand-input design is
+[INPUT_REDESIGN.md](INPUT_REDESIGN.md); implemented status is in
+[ARCHITECTURE.md](../ARCHITECTURE.md#9-input-capability-redesign-delivered-in-ci-hardware-pending).
+The gamepad/Touch mapping below remains future work, not implemented input.
 
 The goal is configurable VR input from two sources that work together:
 
@@ -143,15 +148,15 @@ The goal is configurable VR input from two sources that work together:
 
 Starting point in the code today:
 
-- The driver's two hand devices are published as Valve Index ("knuckles")
-  controllers with a skeleton only and no buttons (`HandDriver.cpp`). The
-  comment there records a constraint the Quest switch must solve: an
-  `oculus_touch` device without a matching render model makes SteamVR draw
-  a Vive wand.
+- The driver has fixed buttons-only, Partial and Full variants per hand,
+  real boolean/scalar components, and a versioned controller-state receiver.
+  Controller variants have a knuckles-compatible Cardboard++ profile; Full
+  hands have a distinct identity. Bridge evaluation does not drive them yet.
 - The Controls tab binding editor targets a Valve Index layout and saves to
   `gesture_bindings.json` in the Bridge data dir only; nothing is sent to the
   driver.
-- No component reads gamepads, and no wire message carries controller input.
+- No component reads gamepads; controller input has an additive sensor-channel
+  packet and bridge codec, but no live binding evaluator.
   (`MT_CONTROLLER_INPUT` in the SHM layout is unused and points driver →
   Bridge, so it is not a transport for this.)
 

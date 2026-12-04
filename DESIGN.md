@@ -129,3 +129,88 @@ The obsolete **Driver Settings** tab is removed completely. Its 18 schema settin
   - Keyboard `FocusScope` + visible `2px` `Theme.focus-ring` on custom interactive controls (tabs, buttons, toggles, segmented buttons, steppers).
   - Semantic `accessible-role` and localized `accessible-label` / `accessible-checked` / `accessible-value` attributes on custom Slint controls.
   - Non-color state cues (every status dot or state color is paired with explicit localized text).
+
+## Controls refinement — extracted incumbent contract
+
+Operate mode; refine, do not replace the application identity. The Controls
+surface reuses `ToggleRow`, `Dropdown`, `StepperRow`, `ActionButton`,
+`SectionHeader`, `InlineBanner`, and the existing Knuckles image layers. No
+new palette, font, icon style, gradients or unrelated-tab changes.
+
+- Preserve the 18/20px page inset, 16px panel inset, 14px section spacing,
+  36px binding rows, 12/13px typography, and `Theme` semantic state tokens.
+- Capabilities precede bindings. Bindings are a locked informational row,
+  never a disabled switch that suggests they can be turned off.
+- Both capabilities off means buttons/axes only. Full takes skeletal ownership;
+  capacitive curls remain an independent observation capability.
+- The 25 leaves per hand share a collision-free `hand*32+target+1` hover token.
+  Diagram clicks cycle the corresponding leaves; keyboard-accessible rows
+  are the equivalent path for every diagram hotspot.
+- Green row feedback/bars and the existing highlight layers show live values.
+  Missing tracking clears the preview; offline settings and persistence errors
+  are explicit, not silently represented as applied.
+- Response options use progressive disclosure in a scrollable, bounded editor.
+  EN/PT and both themes must be rendered at 1180×760 and 900×600 in CI.
+
+Impeccable source: pbakaus/impeccable, manual SKILL.md flow. The launcher
+could not fetch its engine from the sandbox's blocked release-assets host;
+context/document/extract and critique/audit/polish/harden/adapt/clarify are
+performed from the skill references against the incumbent sources and CI
+renders, not claimed as an executed detector pass.
+
+## Controls refinement — structural Full-ownership affordance (v2)
+
+Operate-mode refinement of the same incumbent world; no new tokens, colors or
+patterns were introduced. Contract additions:
+
+- Presets are neutral input styles (Full hand tracking — shipped default,
+  Gesture controller, Glove / Index compatible; localized labels, raw ids for
+  user presets). Capability states live in the toggles, never the preset
+  menu. App compatibility (VRChat / ALVR / OpenGloves) stays in the docs, not
+  in labels.
+- Full single-interface ownership is structural. While Full hand tracking is
+  on, every gesture-derived binding row (all targets except System click/touch
+  and the five curl telemetry rows) renders as a real disabled state:
+  `Theme.control-disabled` surface, disabled text tokens, no live bar, chevron
+  replaced by the drawn `icons/info.svg` in `Theme.accent`. Rows stay visible
+  and remain accessible-enabled (their remaining action is the explanation).
+- The blue info icon opens `InputInfoTip`, a non-blocking popover in the
+  Gesture Editor's popover language (popover-bg/border/radius-lg, 380px,
+  word-wrapped, clamped to the window). Hover opens it unpinned (it closes
+  when the pointer leaves the trigger); click or keyboard Space/Enter pins it;
+  Escape, another trigger, or a capabilities change dismisses it. The tooltip
+  copy names the problem and the recovery, EN + PT.
+- The bindings section header carries the same icon while Full is on, so the
+  explanation is reachable without hunting a grayed row.
+- Re-enabling (Full off) restores rows immediately; stored bindings are never
+  cleared by capability changes, so no data loss is possible.
+
+Impeccable pass (manual reference flow, launcher engine blocked as above):
+critique/audit/polish/harden were applied to the changed surface only —
+P0 fixed (locked rows must not be accessibility-disabled: the explanation is
+their remaining action), P1 fixed (unpinned tips re-anchor when moving between
+row icons; the editor closes when the edited row becomes locked). Contrast
+relies on the existing AA-verified text tokens; the icon is drawn SVG in the
+alert.svg stroke language, never a Unicode glyph; evidence via the CI render
+harness at both shipped sizes, EN/PT, both themes, tooltip-open included.
+
+## Controls copy pass — neutral preset identities (v3)
+
+Refinement of the same surface; no token, layout or component changes:
+
+- Preset identities renamed to neutral, behavior-describing ids:
+  `full_hand`, `gesture_controller`, `glove_index` (library schema v3; every
+  legacy app-named identity and retired "— built-in" display suffix migrates
+  without data loss).
+- The preset menu shows localized behavior names only; code-defined entries
+  are marked with the drawn `icons/lock.svg` (alert/info stroke language),
+  never a "— built-in" text suffix. The shipped default/Reset fallback is
+  `full_hand` (documented in INPUT_REDESIGN.md).
+- The ownership tooltip is app-agnostic: it names the problem (duplicate
+  input) and the recovery (turn off Full hand tracking), EN + PT. A muted
+  hint line under the preset row describes the three input styles in
+  behavior terms.
+- Copy-floor check applied: controls name their action, errors and empty
+  states name problem and recovery, no marketing vocabulary in user-facing
+  strings (enforced by a banned-word assertion over the Controls i18n
+  values in the Slint runtime test).

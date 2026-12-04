@@ -1,0 +1,129 @@
+//! Stateful landmark bindings. No UI or network side effects: the camera loop
+//! owns one evaluator and sends its complete snapshots on the sensor socket.
+use crate::{gestures::{GestureStore, Binding, Cond, TARGETS}, net::{controller_input::ControllerInput, mediapipe::Landmark}};
+
+/// Existing target indices are retained for migration. Added rows cover every
+/// Index leaf. Positive entries address booleans; negative entries scalars.
+pub const OUTPUTS: [i32; TARGETS] = [3,-2,6,8,10,11,-4,-5,-7,-8,-3,-1,1,2,4,5,7,9,-6,12,-9,-10,-11,-12,-13];
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Observation { pub sources: [f32; 12] }
+impl Observation {
+    pub fn from_landmarks(p: &[Landmark;21]) -> Option<Self> {
+        if p.iter().any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite()) { return None; }
+        let v = |a:usize,b:usize| [p[b].x-p[a].x,p[b].y-p[a].y,p[b].z-p[a].z];
+        let len = |a:[f32;3]| a.iter().map(|x|x*x).sum::<f32>().sqrt();
+        let scale = len(v(5,17));
+        if scale < 0.005 { return None; }
+        let mut s = [0.;12];
+        for (source,tip) in [(0,8),(6,12),(7,16),(8,20)] {
+            s[source] = (1. - len(v(4,tip)) / (scale * 0.65)).clamp(0.,1.);
+        }
+        for (source,base) in [(5,1),(1,5),(2,9),(3,13),(4,17)] {
+            let mut angle = 0.;
+            for j in base..base+2 {
+                let a=v(j,j+1); let b=v(j+1,j+2); let n=len(a)*len(b);
+                if n < 1e-9 { return None; }
+                angle += (a.iter().zip(b).map(|(x,y)| x*y).sum::<f32>()/n).clamp(-1.,1.).acos();
+            }
+            s[source]=(angle/std::f32::consts::PI).clamp(0.,1.);
+        }
+        // Wrist-relative thumb displacement in palm-width units; signed axes
+        // remain rotation independent from finger flexion sources.
+        s[9]=((p[4].x-p[9].x)/scale).clamp(-1.,1.);
+        s[10]=((p[9].y-p[4].y)/scale).clamp(-1.,1.);
+        s[11]=s[2].min(s[3]).min(s[4]);
+        Some(Self { sources:s })
+    }
+}
+#[derive(Clone, Copy, Debug, Default)]
+struct Row { clauses:[bool;5], active:bool, candidate:bool, since:u64, armed:bool }
+pub struct Evaluator { rows:[[Row;TARGETS];2], config:Option<GestureStore>, last:[Option<u64>;2], session:u64, seq:[u32;2] }
+impl Evaluator {
+    pub fn new(session:u64)->Self { Self { rows:[[Row::default();TARGETS];2],config:None,last:[None;2],session:session.max(1),seq:[0;2] } }
+    pub fn evaluate(&mut self, store:&GestureStore, hand:usize, observation:Option<Observation>, now_ms:u64)->ControllerInput {
+        if self.config.as_ref()!=Some(store) {
+            self.rows=[[Row::default();TARGETS];2]; self.config=Some(store.clone()); self.last=[None;2];
+        }
+        let fresh=self.last[hand].is_some_and(|t|now_ms.saturating_sub(t)<350);
+        if observation.is_none() || !fresh { self.rows[hand]=[Row::default();TARGETS]; }
+        self.last[hand]=observation.map(|_|now_ms);
+        self.seq[hand]=self.seq[hand].checked_add(1).unwrap_or_else(|| {self.session=self.session.wrapping_add(1).max(1);1});
+        let mut out=ControllerInput {session:self.session,sequence:self.seq[hand],age_us:0,hand:hand as u8,tracked:observation.is_some(),buttons:0,scalars:[0.;13]};
+        let Some(obs)=observation else {return out};
+        for (t,&output) in OUTPUTS.iter().enumerate() {
+            let binding=&store.bindings[hand][t]; let row=&mut self.rows[hand][t];
+            let mut main=true; let mut any=false;
+            for (i,c) in binding.conds.iter().chain(std::iter::once(&binding.alt)).enumerate() {
+                let value=if (0..12).contains(&c.kind) {obs.sources[c.kind as usize]}else{0.};
+                let threshold=if row.clauses[i] { (c.thresh-binding.hysteresis).max(0) }else{c.thresh} as f32/100.;
+                row.clauses[i]=c.kind>=0 && value>=threshold;
+                if i<4 && c.kind>=0 {any=true;main &= row.clauses[i];}
+            }
+            let desired=(any && main)||row.clauses[4];
+            if desired!=row.candidate {row.candidate=desired;row.since=now_ms;}
+            let previous=row.active;
+            if now_ms.saturating_sub(row.since)>=binding.debounce_ms as u64 {row.active=desired;}
+            if !desired && !row.active && now_ms.saturating_sub(row.since)>=binding.debounce_ms as u64 {row.armed=true;}
+            let firing=row.active && row.armed && (!binding.edge || !previous);
+            let mut value=if binding.source>=0 {
+                let raw=obs.sources[binding.source.clamp(0,11) as usize];
+                let dz=binding.deadzone as f32/100.;
+                let scaled=((raw.abs()-dz)/(1.-dz)).clamp(0.,1.)*raw.signum();
+                scaled * binding.gain as f32/100.
+            }else if firing {1.}else{0.};
+            if binding.source>=0 && (any || binding.alt.kind>=0) && !firing {value=0.;}
+            if output>0 {if firing {out.buttons|=1<<(output-1);}}
+            else {out.scalars[(-output-1) as usize]=value.clamp(if matches!(output,-4|-5|-7|-8){-1.}else{0.},1.);}
+        }
+        out
+    }
+}
+impl Binding {
+    /// A source-only row is a continuous analog mapping. Conditions, when
+    /// present, gate it with the same hysteresis/rearm contract as buttons.
+    pub fn analog(source:i32)->Self {Self {source,..Self::unbound()} }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn obs(x:f32)->Option<Observation> {Some(Observation{sources:[x;12]})}
+    #[test] fn and_or_hysteresis_debounce_edge_and_rearm() {
+        let mut s=GestureStore::defaults();
+        s.bindings[0][0]=Binding{conds:[Cond::new(0,70),Cond::OFF,Cond::OFF,Cond::OFF],..Binding::unbound()};
+        let b=&mut s.bindings[0][0]; b.debounce_ms=10;b.hysteresis=20;
+        let mut e=Evaluator::new(1);
+        assert_eq!(e.evaluate(&s,0,obs(1.),0).buttons,0); // acquire held: disarmed
+        e.evaluate(&s,0,obs(0.),10);e.evaluate(&s,0,obs(0.),20);
+        assert_eq!(e.evaluate(&s,0,obs(0.8),30).buttons & 4,0);
+        assert_ne!(e.evaluate(&s,0,obs(0.8),40).buttons & 4,0);
+        assert_ne!(e.evaluate(&s,0,obs(0.6),50).buttons & 4,0);
+        e.evaluate(&s,0,obs(0.3),60);
+        assert_eq!(e.evaluate(&s,0,obs(0.3),70).buttons & 4,0);
+        assert_eq!(e.evaluate(&s,0,None,80).buttons,0);
+        assert_eq!(e.evaluate(&s,0,obs(1.),90).buttons,0);
+        s.bindings[0][0].alt=Cond::new(2,50);s.bindings[0][0].edge=true;
+        e.evaluate(&s,0,obs(0.),100);e.evaluate(&s,0,obs(0.),110);
+        e.evaluate(&s,0,obs(0.6),120);
+        assert_ne!(e.evaluate(&s,0,obs(0.6),130).buttons & 4,0);
+        assert_eq!(e.evaluate(&s,0,obs(0.6),140).buttons & 4,0);
+    }
+    #[test] fn every_leaf_encodes_and_udp_delivers() {
+        let mut s=GestureStore::defaults();
+        for b in &mut s.bindings[0] {*b=Binding{conds:[Cond::new(0,70),Cond::OFF,Cond::OFF,Cond::OFF],debounce_ms:0,..Binding::unbound()};}
+        let mut e=Evaluator::new(42); e.evaluate(&s,0,obs(0.),0);
+        let p=e.evaluate(&s,0,obs(1.),1);
+        assert_eq!(p.buttons,4095); assert_eq!(p.scalars,[1.;13]);
+        let rx=std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST,crate::net::SENSOR_PORT)).unwrap();
+        rx.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        let tx=std::net::UdpSocket::bind("127.0.0.1:0").unwrap();p.send(&tx).unwrap();
+        let mut bytes=[0;80];assert_eq!(rx.recv(&mut bytes).unwrap(),80);assert_eq!(bytes,p.encode().unwrap());
+    }
+    #[test] fn analog_deadzone_signed_and_expiry() {
+        let mut s=GestureStore::defaults();s.bindings[0][6]=Binding::analog(9);s.bindings[0][6].deadzone=20;
+        let mut e=Evaluator::new(1);
+        assert_eq!(e.evaluate(&s,0,obs(0.1),0).scalars[3],0.);
+        assert!((e.evaluate(&s,0,obs(-0.6),10).scalars[3]+0.5).abs()<1e-6);
+        assert_eq!(e.evaluate(&s,0,obs(1.),400).buttons,0);
+        assert_eq!(e.evaluate(&s,0,None,401).scalars,[0.;13]);
+    }
+}

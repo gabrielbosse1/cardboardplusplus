@@ -282,7 +282,7 @@ fn vnorm(v: [f32; 3]) -> f32 {
 
 fn vnormalize(v: [f32; 3]) -> [f32; 3] {
     let l = vnorm(v);
-    if l < 1e-9 {
+    if !l.is_finite() || l < 1e-9 {
         return [0.0; 3];
     }
     [v[0] / l, v[1] / l, v[2] / l]
@@ -442,7 +442,14 @@ fn mat_to_quat(m: [[f32; 3]; 3]) -> [f32; 4] {
 /// 352° of a full turn, and both rules flip there. Only continuity with the
 /// previous frame cannot flip mid-motion, because the previous frame is what
 /// defines the sign.
+fn unit_quat(q: [f32;4])->[f32;4] {
+    let n=q.iter().map(|v|v*v).sum::<f32>().sqrt();
+    if !n.is_finite() || n<1e-9 {return [1.,0.,0.,0.];}
+    q.map(|v|v/n)
+}
+
 fn match_sign_to_previous(q: [f32; 4], prev: [f32; 4]) -> [f32; 4] {
+    let q=unit_quat(q);
     let dot = q[0] * prev[0] + q[1] * prev[1] + q[2] * prev[2] + q[3] * prev[3];
     if dot < 0.0 {
         [-q[0], -q[1], -q[2], -q[3]]
@@ -525,11 +532,12 @@ fn normalize_segments(positions: &mut [[f32; 3]; NUM_BONES], is_right_hand: bool
         // already moved. Rescaling a segment about its parent carries the next
         // segment's start point with it, so reading the direction back out of
         // the moved chain bends every joint downstream of it.
-        let d = vsub(orig[b], orig[a]);
-        let l = vnorm(d);
-        if want < 1e-9 || l < 1e-9 {
-            continue;
+        let mut d = vsub(orig[b], orig[a]);
+        let mut l = vnorm(d);
+        if !l.is_finite() || l < 1e-9 {
+            d=vsub(bind_pos[b],bind_pos[a]);l=vnorm(d);
         }
+        if want < 1e-9 || l < 1e-9 {continue;}
         let k = want / l;
         positions[b] = [
             positions[a][0] + d[0] * k,
@@ -782,13 +790,52 @@ pub fn compute_world_bones_tracked(
     palm: Option<[f32; 3]>,
     prev_orientations: &[[f32; 4]; NUM_BONES],
 ) -> [BoneTransform; NUM_BONES] {
-    compute_world_bones_with_palm(
-        image_landmarks,
-        world_landmarks,
-        is_right_hand,
-        palm,
-        Some(prev_orientations),
-    )
+    let mut bones = compute_world_bones_with_palm(image_landmarks, world_landmarks,
+        is_right_hand, palm, Some(prev_orientations));
+    let bind=if is_right_hand {&BIND_QUAT_RIGHT}else{&BIND_QUAT_LEFT};
+    for i in 2..26 {
+        if let Some((_,_))=ORIENT_SEG[i] {
+            let parent=PARENT[i] as usize;
+            let rest=unit_quat(quat_mul(quat_conj(bind[parent]),bind[i]));
+            let delta=unit_quat(quat_mul(bones[i].orientation,quat_conj(rest)));
+            let bounded=limit_joint(delta,i);
+            bones[i].orientation=match_sign_to_previous(quat_mul(bounded,rest),prev_orientations[i]);
+        }
+    }
+    // Recompose auxiliary nodes after limits; they are root children at the
+    // LAST KNUCKLE, never the static end/tip (OpenVR skeleton contract).
+    let mut pos=[[0.;3];NUM_BONES];let mut rot=[[1.,0.,0.,0.];NUM_BONES];
+    for i in 1..26 {let p=PARENT[i] as usize;
+        pos[i]=std::array::from_fn(|k|pos[p][k]+quat_rot_vec(rot[p],bones[i].position)[k]);
+        rot[i]=unit_quat(quat_mul(rot[p],bones[i].orientation));
+    }
+    for (a,k) in [(26,4),(27,9),(28,14),(29,19),(30,24)] {
+        bones[a].position=pos[k];bones[a].orientation=match_sign_to_previous(rot[k],prev_orientations[a]);
+    }
+    bones
+}
+
+/// Anatomical envelope in Valve parent space. Swing/twist are bounded in
+/// log-quaternion coordinates, avoiding Euler branch cuts at dorsal views.
+/// Thumb opposition has a wider lateral cone than the four hinged fingers.
+fn limit_joint(q:[f32;4], bone:usize)->[f32;4] {
+    if METACARPAL_BONES.contains(&bone) || bone==2 {return unit_quat(q);}
+    let q=match_sign_to(q,[1.,0.,0.,0.]);
+    let n=vnorm([q[1],q[2],q[3]]);
+    if n<1e-7 {return [1.,0.,0.,0.];}
+    let angle=2.*n.atan2(q[0]);
+    let mut v=[q[1]*angle/n,q[2]*angle/n,q[3]*angle/n];
+    let lateral=if bone<6 {1.22}else{0.61};
+    let side=(v[0]*v[0]+v[1]*v[1]).sqrt();
+    if side>lateral {v[0]*=lateral/side;v[1]*=lateral/side;}
+    let parent=PARENT[bone] as usize;
+    let rest=unit_quat(quat_mul(quat_conj(BIND_QUAT_LEFT[parent]),BIND_QUAT_LEFT[bone]));
+    let rest_flex=2.*rest[3].abs().atan2(rest[0].abs());
+    let maximum=if bone<6 {85f32}else if [7,12,17,22].contains(&bone){95.}else if [8,13,18,23].contains(&bone){110.}else{85.};
+    v[2]=v[2].clamp(-rest_flex-15f32.to_radians(),maximum.to_radians()-rest_flex);
+    let a=vnorm(v);if a<1e-7 {return [1.,0.,0.,0.];}
+    let k=(a*0.5).sin()/a;
+    [(a*0.5).cos(),v[0]*k,v[1]*k,v[2]*k]
 }
 
 /// Same skeleton with a caller-supplied palm normal in MediaPipe axes (same
@@ -806,6 +853,15 @@ pub fn compute_world_bones_with_palm(
     palm: Option<[f32; 3]>,
     prev_orientations: Option<&[[f32; 4]; NUM_BONES]>,
 ) -> [BoneTransform; NUM_BONES] {
+    if image_landmarks.iter().chain(world_landmarks).any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite()) {
+        let bp=if is_right_hand {&BIND_POS_RIGHT}else{&BIND_POS_LEFT};
+        let bq=if is_right_hand {&BIND_QUAT_RIGHT}else{&BIND_QUAT_LEFT};
+        return std::array::from_fn(|i| {
+            if i==0 {return BoneTransform::default();}
+            let p=PARENT[i] as usize;let q=quat_conj(unit_quat(bq[p]));
+            BoneTransform {position:quat_rot_vec(q,vsub(bp[i],bp[p])),orientation:unit_quat(quat_mul(q,bq[i]))}
+        });
+    }
     // Convert world landmarks to OpenVR space:
     //   MediaPipe: +X right, +Y down, +Z away from camera (smaller = closer)
     //   OpenVR:    +X right, +Y up,   +Z toward the user (nearer the head)
@@ -902,13 +958,13 @@ pub fn compute_world_bones_with_palm(
         // and orient it out of the palm the same way, since its winding comes
         // from the caller rather than from these tables.
         Some(p) if vnorm(p) > 1e-9 => {
-            let n = vnormalize([p[0], -p[1], -p[2]]);
-            let thumb = vnormalize(vsub(positions[BONE_THUMB0], positions[BONE_WRIST]));
-            Some(if vdot(n, thumb) > 0.0 {
-                [-n[0], -n[1], -n[2]]
-            } else {
-                n
-            })
+            // The slot already resolves the normal's hemisphere. Re-orienting
+            // it from the moving thumb here flips a flat hand at dot == 0.
+            let n=vnormalize([p[0], -p[1], -p[2]]);
+            // Stateless callers may supply an unoriented plane; preserve that
+            // API. Tracked callers supply the slot's resolved hemisphere.
+            let thumb=vnormalize(vsub(positions[BONE_THUMB0],positions[BONE_WRIST]));
+            Some(if prev_orientations.is_none() && vdot(n,thumb)>0. {n.map(|x|-x)}else{n})
         }
         _ => palm_plane_normal(&positions),
     };
@@ -934,11 +990,11 @@ pub fn compute_world_bones_with_palm(
     normalize_segments(&mut positions, is_right_hand);
 
     // Aux bones = their tips
-    positions[BONE_AUX_THUMB] = positions[BONE_THUMB3];
-    positions[BONE_AUX_INDEX] = positions[BONE_INDEX4];
-    positions[BONE_AUX_MIDDLE] = positions[BONE_MIDDLE4];
-    positions[BONE_AUX_RING] = positions[BONE_RING4];
-    positions[BONE_AUX_PINKY] = positions[BONE_PINKY4];
+    positions[BONE_AUX_THUMB] = positions[BONE_THUMB2];
+    positions[BONE_AUX_INDEX] = positions[BONE_INDEX3];
+    positions[BONE_AUX_MIDDLE] = positions[BONE_MIDDLE3];
+    positions[BONE_AUX_RING] = positions[BONE_RING3];
+    positions[BONE_AUX_PINKY] = positions[BONE_PINKY3];
 
     // Model-space orientations: Valve bind quat rotated by the delta that
     // takes each bind segment onto the live segment (hand_tracker.py's
@@ -1023,23 +1079,14 @@ pub fn compute_world_bones_with_palm(
         }
     }
 
-    // Aux bones (26-30) are Root children with no ORIENT_SEG of their own, so
-    // the None branch above would hand every one of them the pinky's tip
-    // frame. Each aux tracks its own finger's tip instead; bind quats for
-    // aux/tip pairs are identical in the GLB, so sharing the tip's model-space
-    // frame keeps orientation and position in sync.
-    //
-    // The aux node is a Root child whose bind origin sits on the DIP (see
-    // finger_*_aux in vr_glove_*_model_slim.glb), not a phalanx in the chain.
-    // It exists to be pushed out to the fingertip: SteamVR skins with
-    // M @ IBM, so parking aux on its own bind origin makes that transform
-    // exactly identity and the fingertip geometry it drives stops moving.
+    // Root-child auxiliaries carry the distal joint (last knuckle), not the
+    // rigid terminal tip. Keep this identical to Partial and GripLimit.
     const AUX_TIP: [(usize, usize); 5] = [
-        (BONE_AUX_THUMB, BONE_THUMB3),
-        (BONE_AUX_INDEX, BONE_INDEX4),
-        (BONE_AUX_MIDDLE, BONE_MIDDLE4),
-        (BONE_AUX_RING, BONE_RING4),
-        (BONE_AUX_PINKY, BONE_PINKY4),
+        (BONE_AUX_THUMB, BONE_THUMB2),
+        (BONE_AUX_INDEX, BONE_INDEX3),
+        (BONE_AUX_MIDDLE, BONE_MIDDLE3),
+        (BONE_AUX_RING, BONE_RING3),
+        (BONE_AUX_PINKY, BONE_PINKY3),
     ];
     for (aux, tip) in AUX_TIP {
         frames[aux] = frames[tip];
@@ -1070,6 +1117,7 @@ pub fn compute_world_bones_with_palm(
     // roll from crossing a quaternion sign boundary. Done last, on the values
     // actually sent, because these parent-relative quats are what SteamVR
     // interpolates between.
+    for bone in &mut bones {bone.orientation=unit_quat(bone.orientation);}
     if let Some(prev) = prev_orientations {
         for i in 0..NUM_BONES {
             bones[i].orientation = match_sign_to_previous(bones[i].orientation, prev[i]);
@@ -1089,6 +1137,7 @@ pub fn compute_world_bones_with_palm(
 const HAND_PITCH_DEG: f32 = 0.0;
 
 pub fn apply_head_pose(bones: &mut [BoneTransform; NUM_BONES], head_quat: [f32; 4]) {
+    let head_quat=unit_quat(head_quat);
     // Quaternion for rotation around X axis: (cos(θ/2), sin(θ/2), 0, 0).
     let pitch_rad = HAND_PITCH_DEG.to_radians();
     let half = pitch_rad * 0.5;
@@ -1210,6 +1259,108 @@ mod tests {
             fake_landmark(0.58, 0.44, 0.01), // 19 PINKY_DIP
             fake_landmark(0.58, 0.38, 0.01), // 20 PINKY_TIP
         ]
+    }
+
+    // Procedural, metric fixtures: articulated segments, not flat projected
+    // screen coordinates. Every axis rotation is applied before reconstruction.
+    fn orientation_fixture(pose:usize)->[Landmark;21] {
+        let mut p=metric_hand();
+        for (finger,base) in [1usize,5,9,13,17].into_iter().enumerate() {
+            let bent=match pose {0=>false,1=>true,2..=5=>finger==pose-1,6=>finger!=1,7=>finger!=0,_=>false};
+            if !bent {continue;}
+            let old=p;
+            for j in 1..4 {
+                let d=[old[base+j].x-old[base+j-1].x,old[base+j].y-old[base+j-1].y,old[base+j].z-old[base+j-1].z];
+                let a=(j as f32*45.).to_radians();
+                let q=[(a/2.).cos(),(a/2.).sin(),0.,0.];let d=quat_rot_vec(q,d);
+                p[base+j]=Landmark{x:p[base+j-1].x+d[0],y:p[base+j-1].y+d[1],z:p[base+j-1].z+d[2]};
+            }
+        }
+        if (2..=5).contains(&pose) {
+            // Thumb opposition toward each fingertip, including its own IP
+            // articulation; no coincident landmarks or projected zero lengths.
+            let target=p[pose*4];let cmc=p[1];
+            for j in 2..=4 {let t=(j-1) as f32/3.;
+                p[j]=Landmark{x:cmc.x+(target.x-cmc.x)*t,y:cmc.y+(target.y-cmc.y)*t,z:cmc.z+(target.z-cmc.z)*t+0.002};}
+        }
+        p
+    }
+    #[test]
+    fn orientation_fixture_matrix_finite_unit_lengths_limits_and_fk() {
+        for right in [false,true] {for pose in 0..8 {for axis in 0..3 {for view in [0f32,90.,180.] {
+            let mut prev=[[1.,0.,0.,0.];NUM_BONES];let mut lengths=None;
+            for degrees in [0f32,45.,90.,135.,180.] {
+                let mut p=orientation_fixture(pose);
+                let a=degrees.to_radians()/2.;let mut q=[a.cos(),0.,0.,0.];q[axis+1]=a.sin();
+                let a=view.to_radians()/2.;q=quat_mul(q,[a.cos(),0.,a.sin(),0.]);
+                for l in &mut p {let v=quat_rot_vec(q,[if right {-l.x}else{l.x},l.y,l.z]);*l=Landmark{x:v[0],y:v[1],z:v[2]};}
+                let b=compute_world_bones_tracked(&image_hand(),&p,right,None,&prev);
+                let ls=b.map(|b|vnorm(b.position));
+                if let Some(old)=lengths {let old:[f32;NUM_BONES]=old;
+                    for i in 2..26 {assert!((ls[i]-old[i]).abs()<2e-4,"length pose={pose} bone={i}");}}
+                lengths=Some(ls);
+                for i in 0..NUM_BONES {
+                    assert!(b[i].position.iter().chain(&b[i].orientation).all(|x|x.is_finite()));
+                    assert!((b[i].orientation.iter().map(|x|x*x).sum::<f32>()-1.).abs()<1e-5);
+                    assert!(b[i].orientation.iter().zip(prev[i]).map(|(a,b)|a*b).sum::<f32>()>=-1e-6);
+                }
+                assert_eq!(b[0].orientation,[1.,0.,0.,0.]);
+                let (pos,rot)=compose_chain(&b);
+                for (aux,k) in [(26,4),(27,9),(28,14),(29,19),(30,24)] {
+                    assert!(vnorm(vsub(pos[aux],pos[k]))<1e-4);
+                    assert!(rot[aux].iter().zip(rot[k]).map(|(a,b)|a*b).sum::<f32>().abs()>0.9999);
+                }
+                let bind=if right {&BIND_QUAT_RIGHT}else{&BIND_QUAT_LEFT};
+                for i in 2..26 {if ORIENT_SEG[i].is_none(){continue;}
+                    let rest=unit_quat(quat_mul(quat_conj(bind[PARENT[i] as usize]),bind[i]));
+                    let d=unit_quat(quat_mul(b[i].orientation,quat_conj(rest)));let lim=limit_joint(d,i);
+                    assert!(d.iter().zip(lim).map(|(a,b)|a*b).sum::<f32>().abs()>0.9999,"limit bone={i}");
+                }
+                prev=b.map(|b|b.orientation);
+            }
+        }}}}
+    }
+    #[test]
+    fn angle_glitch_golden_rigid_turn_cannot_change_finger_articulation() {
+        // Golden articulation is the captured flat hand, turned through the
+        // formerly glitching edge/dorsal angles. Golden relative dot = 1.
+        for right in [false,true] {
+            let p=captured_world();
+            let identity=[[1.,0.,0.,0.];31];
+            let baseline=compute_world_bones_tracked(&image_hand(),&p,right,None,&identity);
+            for degrees in [0f32,45.,90.,135.,180.] {for axis in 0..3 {
+                let a=degrees.to_radians()/2.;let mut q=[a.cos(),0.,0.,0.];q[axis+1]=a.sin();
+                let p=p.map(|l| {let v=quat_rot_vec(q,[l.x,l.y,l.z]);Landmark{x:v[0],y:v[1],z:v[2]}});
+                let turned=compute_world_bones_tracked(&image_hand(),&p,right,None,&identity);
+                for i in 2..26 {let dot=baseline[i].orientation.iter().zip(turned[i].orientation).map(|(a,b)|a*b).sum::<f32>().abs();
+                    assert!(dot>0.9999,"angle glitch {degrees} axis={axis} bone={i} dot={dot}");}
+            }}
+        }
+    }
+    #[test]
+    fn curls_are_mirror_symmetric_bounded_and_monotonic() {
+        use crate::input_eval::Observation;
+        let mut previous=0.;
+        for deg in [0f32,15.,30.,45.,60.,75.,90.] {
+            let mut p=metric_hand();let old=p;
+            for base in [1usize,5,9,13,17] {for j in 1..4 {
+                let a=(deg*j as f32).to_radians()/2.;let d=quat_rot_vec([a.cos(),a.sin(),0.,0.],
+                    [old[base+j].x-old[base+j-1].x,old[base+j].y-old[base+j-1].y,old[base+j].z-old[base+j-1].z]);
+                p[base+j]=Landmark{x:p[base+j-1].x+d[0],y:p[base+j-1].y+d[1],z:p[base+j-1].z+d[2]};
+            }}
+            let left=Observation::from_landmarks(&p).unwrap();let right=Observation::from_landmarks(&p.map(|l|Landmark{x:-l.x,..l})).unwrap();
+            for i in 0..9 {assert!((0. ..=1.).contains(&left.sources[i]));assert!((left.sources[i]-right.sources[i]).abs()<1e-5);}
+            assert!(left.sources[1]+0.05>=previous);previous=left.sources[1];
+        }
+    }
+
+    #[test]
+    fn nonfinite_and_collapsed_input_never_poison_quaternions() {
+        for bad in [f32::NAN,f32::INFINITY,0.] {
+            let p=[Landmark{x:bad,y:0.,z:0.};21];
+            let b=compute_world_bones_tracked(&image_hand(),&p,false,None,&[[1.,0.,0.,0.];31]);
+            assert!(b.iter().all(|b|b.position.iter().chain(&b.orientation).all(|v|v.is_finite())));
+        }
     }
 
     #[test]
@@ -1894,18 +2045,15 @@ let (_, wrot) = compose_chain(&bones);
         assert_bind_delta_maps_segments(&bones_r, true, "metric");
     }
 
-    /// Each aux bone's composed transform must equal its finger's tip. Aux
-    /// sits outside the phalanx chain (Root child, bind origin on the DIP),
-    /// so it only reaches the fingertip if fed the tip; on its own bind
-    /// origin its M @ IBM is identity and the fingertip geometry is frozen.
+    /// Auxiliaries are root children at their finger's distal joint.
     #[test]
     fn aux_frames_match_their_tips() {
         let pairs = [
-            (BONE_AUX_THUMB, BONE_THUMB3),
-            (BONE_AUX_INDEX, BONE_INDEX4),
-            (BONE_AUX_MIDDLE, BONE_MIDDLE4),
-            (BONE_AUX_RING, BONE_RING4),
-            (BONE_AUX_PINKY, BONE_PINKY4),
+            (BONE_AUX_THUMB, BONE_THUMB2),
+            (BONE_AUX_INDEX, BONE_INDEX3),
+            (BONE_AUX_MIDDLE, BONE_MIDDLE3),
+            (BONE_AUX_RING, BONE_RING3),
+            (BONE_AUX_PINKY, BONE_PINKY3),
         ];
         for is_right in [false, true] {
             let bones = compute_world_bones(&image_hand(), &metric_hand(), is_right);
@@ -1923,40 +2071,12 @@ let (_, wrot) = compose_chain(&bones);
         }
     }
 
-    /// Each aux must sit off its own bind origin. Valve parents the aux node
-    /// to Root with its bind position on the finger's DIP, so a live aux
-    /// parked on the DIP cancels that joint's skinning delta (M @ IBM == I)
-    /// and the fingertip geometry stops following the hand. Bend only the
-    /// tip: the DIP holds still, so an aux that travels with the tip is
-    /// reaching past the knuckle, and one parked on the DIP travels not at
-    /// all.
     #[test]
-    fn aux_leaves_its_bind_origin_when_the_finger_curls() {
-        let mut wlm = metric_hand();
-        for tip in [INDEX_TIP, MIDDLE_TIP, RING_TIP, PINKY_TIP] {
-            wlm[tip].z -= 0.03;
-        }
-        let (sp, _) = compose_chain(&compute_world_bones(&image_hand(), &metric_hand(), false));
-        let (cp, _) = compose_chain(&compute_world_bones(&image_hand(), &wlm, false));
-        for (aux, tip, dip) in [
-            (BONE_AUX_INDEX, BONE_INDEX4, BONE_INDEX3),
-            (BONE_AUX_MIDDLE, BONE_MIDDLE4, BONE_MIDDLE3),
-            (BONE_AUX_RING, BONE_RING4, BONE_RING3),
-            (BONE_AUX_PINKY, BONE_PINKY4, BONE_PINKY3),
-        ] {
-            let aux_travel = vnorm(vsub(cp[aux], sp[aux]));
-            let dip_travel = vnorm(vsub(cp[dip], sp[dip]));
-            let tip_travel = vnorm(vsub(cp[tip], sp[tip]));
-            assert!(dip_travel < 1e-4, "DIP {dip} should hold still, got {dip_travel}");
-            assert!(
-                (aux_travel - tip_travel).abs() < 1e-4,
-                "aux {aux} travel {aux_travel} should follow tip {tip} travel {tip_travel}"
-            );
-            assert!(
-                aux_travel > dip_travel + 0.01,
-                "aux {aux} travel {aux_travel} should clear its bind origin on the DIP"
-            );
-        }
+    fn aux_stays_on_last_knuckle_when_only_tip_moves() {
+        let mut wlm=metric_hand();wlm[INDEX_TIP].z-=0.03;
+        let (p,_)=compose_chain(&compute_world_bones(&image_hand(),&wlm,false));
+        assert!(vnorm(vsub(p[BONE_AUX_INDEX],p[BONE_INDEX3]))<1e-5);
+        assert!(vnorm(vsub(p[BONE_AUX_INDEX],p[BONE_INDEX4]))>0.01);
     }
 
     /// apply_head_pose with identity head quat applies only the pitch

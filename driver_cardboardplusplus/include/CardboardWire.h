@@ -35,6 +35,32 @@ namespace wire {
 // Bridge -> driver sensor forward (rotation quats originating on the phone).
     static constexpr int kSensorPort = 42074;
 
+// Bridge -> driver controller snapshots on kSensorPort. Explicit LE bytes,
+// independent of C++ structure padding; unknown tags/versions are ignored.
+// v1 offsets: tag u8 @0, version u8 @1, byte count u16 @2, session u64 @4,
+// sequence u32 @12, sample age us u32 @16, hand u8 @20, flags u8 @21,
+// reserved zero u16 @22, boolean mask u32 @24, 13 IEEE f32 scalars @28.
+// Flag bit 0 means tracked; other flags and unused boolean bits must be zero.
+// Session is nonzero, sequences increase without wrap, ages are below timeout.
+// Finger scalars are normalized [0,1]; X/Y axes alone are normalized [-1,1].
+    static constexpr unsigned char kControllerInputTag = 0x14;
+    static constexpr unsigned char kControllerInputVersion = 1;
+    static constexpr std::size_t kControllerBooleanCount = 12;
+    static constexpr std::size_t kControllerScalarCount = 13;
+    static constexpr std::size_t kControllerInputBytes = 80;
+    static constexpr unsigned int kControllerInputTimeoutMs = 350;
+    static constexpr unsigned int kControllerTrackedFlag = 1;
+
+    enum ControllerBoolean : unsigned int {
+        SystemClick, SystemTouch, TriggerClick, TriggerTouch, GripTouch,
+        AClick, ATouch, BClick, BTouch, TrackpadTouch, StickClick, StickTouch
+    };
+    enum ControllerScalar : unsigned int {
+        TriggerValue, GripValue, GripForce, TrackpadX, TrackpadY, TrackpadForce,
+        StickX, StickY, FingerThumb, FingerIndex, FingerMiddle, FingerRing,
+        FingerPinky
+    };
+
 // How the discovery loop dispatches a datagram. The order here MUST match the
 // discovery loop's if-chain (Cap, Hello, Preview, Cfg, KeyframeReq, phone
 // beacon) - the tests pin it. KEYFRAME_REQ misrouted or swallowed means the

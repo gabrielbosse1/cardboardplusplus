@@ -803,6 +803,7 @@ impl AppCore {
         {
             let mut s = state.lock().expect("state lock");
             s.gestures = crate::gestures::GestureStore::load();
+            s.input_presets = crate::gestures::PresetLibrary::load();
             s.push_log(format!("bridge build {}", bridge_core::driver_install::BUILD_COUNT));
             s.push_log(format!(
                 "driver discovery: sending BRIDGE_HELLO on udp {DRIVER_DISCOVERY_PORT} (waits for BRIDGE_ACK protocol support)"
@@ -1364,45 +1365,124 @@ impl AppCore {
     }
 
     /// Writes the edited binding (called by `set-gesture-target`).
-    pub fn gesture_set(&self, hand: i32, target: i32, kinds: [i32; 5], threshes: [i32; 5]) {
-        if let Ok(mut s) = self.state.lock() {
-            s.gestures.set_binding(hand, target, kinds, threshes);
+    fn input_change(&self,change:impl FnOnce(&mut crate::gestures::GestureStore)) {
+        if let Ok(mut s)=self.state.lock() {
+            let before=s.gestures.clone();change(&mut s.gestures);
+            if s.gestures!=before {
+                s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
+                s.gestures.preset="custom".into();
+                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            }
         }
     }
+    pub fn gesture_set(&self,hand:i32,target:i32,kinds:[i32;5],threshes:[i32;5]) {
+        self.input_change(|s| {s.set_binding(hand,target,kinds,threshes);if s.mirror {s.mirror_from(hand.clamp(0,1) as usize);}});
+    }
+    pub fn gesture_set_mirror(&self,on:bool) {self.input_change(|s|s.set_mirror(on));}
+    pub fn gesture_reset(&self) {self.input_change(|s|s.reset_defaults());}
+    pub fn input_undo(&self) {
+        if let Ok(mut s)=self.state.lock() {if let Some(old)=s.input_undo.pop() {s.gestures=old;
+            s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();}}
+    }
+    pub fn input_caps(&self,capacitive:bool,full:bool) {
+        self.input_change(|s| {s.capacitive=capacitive;s.full=full;});
+    }
 
-    /// Mirror toggle: record the flag and copy left → right when enabled.
-    pub fn gesture_set_mirror(&self, on: bool) {
-        if let Ok(mut s) = self.state.lock() {
-            s.gestures.set_mirror(on);
+    /// Applies a built-in or user-saved preset by name. Restart/live parity:
+    /// both paths produce the same store (`builtin_preset` for built-ins, the
+    /// persisted library for customs). Pushes undo and autosaves.
+    pub fn input_preset_apply(&self,name:&str)->Result<(),String> {
+        if let Ok(mut s)=self.state.lock() {
+            let store=crate::gestures::builtin_preset(name)
+                .map(Ok)
+                .unwrap_or_else(|| s.input_presets.get(name).ok_or_else(|| "unknown preset".to_string()))?;
+            let before=s.gestures.clone();
+            s.gestures=store;
+            if s.gestures!=before {
+                s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
+                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            }
+            return Ok(());
         }
+        Err("state lock".into())
     }
 
-    /// Reset gesture bindings to defaults (mode + mirror untouched).
-    pub fn gesture_reset(&self) {
-        if let Ok(mut s) = self.state.lock() {
-            s.gestures.reset_defaults();
+    /// Dropdown content: (name, is_builtin) plus the currently applied preset
+    /// name. Built from the in-memory library — no disk IO on the UI tick.
+    pub fn input_presets_ui(&self)->(Vec<(String,bool)>,String) {
+        let s=self.state.lock().unwrap();
+        let mut names:Vec<(String,bool)>=crate::gestures::BUILTIN_PRESETS.iter().map(|n|((*n).to_string(),true)).collect();
+        names.extend(s.input_presets.presets.iter().map(|p|(p.name.clone(),false)));
+        (names,s.gestures.preset.clone())
+    }
+
+    /// Saves the current store as a named custom preset and makes it current.
+    pub fn input_preset_save_as(&self,name:&str)->Result<(),String> {
+        let name=crate::gestures::valid_preset_name(name)?;
+        if let Ok(mut s)=self.state.lock() {
+            let mut store=s.gestures.clone();store.preset=name.clone();
+            s.input_presets.upsert(store)?;
+            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            s.gestures.preset=name;
+            s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            return Ok(());
         }
+        Err("state lock".into())
     }
 
-    /// Apply: fold the UI's input-mode/mirror into the store and persist
-    /// `<user_data>/gesture_bindings.json`.
-    pub fn gesture_persist(&self, input_mode: i32, mirror: bool) -> Result<(), String> {
-        {
-            let mut s = self.state.lock().map_err(|e| e.to_string())?;
-            s.gestures.input_mode = input_mode.clamp(0, 2);
-            s.gestures.mirror = mirror;
-            s.gestures.save().map_err(|e| e.to_string())?
+    /// Deletes a custom preset. If it was the current one the store is marked
+    /// `custom` (its content stays applied until something else is applied).
+    pub fn input_preset_delete(&self,name:&str)->Result<bool,String> {
+        if let Ok(mut s)=self.state.lock() {
+            let removed=s.input_presets.remove(name)?;
+            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            if removed && s.gestures.preset==name {
+                s.gestures.preset="custom".into();
+                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            }
+            return Ok(removed);
         }
-        Ok(())
+        Err("state lock".into())
     }
 
-    /// Startup seed: (input_mode, mirror) for the Controls UI.
-    pub fn gesture_seed(&self) -> (i32, bool) {
-        self.state
-            .lock()
-            .map(|s| (s.gestures.input_mode, s.gestures.mirror))
-            .unwrap_or((1, true))
+    /// Export/import share one transfer file under the temp dir, mirroring the
+    /// settings profile Import/Export buttons (no file dialog in the hub UI).
+    pub fn input_preset_export(&self)->Result<(usize,String),String> {
+        let path=input_presets_transfer_path();
+        if let Ok(s)=self.state.lock() {
+            let n=s.input_presets.export_to(Some(&s.gestures),&path).map_err(|e|e.to_string())?;
+            return Ok((n,path.display().to_string()));
+        }
+        Err("state lock".into())
     }
+
+    pub fn input_preset_import(&self)->Result<(usize,usize),String> {
+        let path=input_presets_transfer_path();
+        if let Ok(mut s)=self.state.lock() {
+            let (imported,skipped)=s.input_presets.import_from(&path)?;
+            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            return Ok((imported,skipped));
+        }
+        Err("state lock".into())
+    }
+    pub fn input_options(&self,hand:i32,target:i32)->crate::gestures::Binding {
+        self.state.lock().map(|s|s.gestures.bindings[hand.clamp(0,1) as usize][target.clamp(0,24) as usize]).unwrap_or_default()
+    }
+    pub fn input_set_options(&self,hand:i32,target:i32,source:i32,hysteresis:i32,debounce:i32,deadzone:i32,gain:i32,edge:bool) {
+        self.input_change(|s| {let h=hand.clamp(0,1) as usize;let t=target.clamp(0,24) as usize;
+            let b=&mut s.bindings[h][t]; b.source=source.clamp(-1,11);b.hysteresis=hysteresis.clamp(0,50);
+            b.debounce_ms=debounce.clamp(0,500) as u32;b.deadzone=deadzone.clamp(0,95);b.gain=gain.clamp(-200,200);b.edge=edge;
+            if s.mirror {s.mirror_from(h);}});
+    }
+    pub fn input_ui(&self)->(crate::gestures::GestureStore,Vec<f32>,String,bool,bool) {
+        let s=self.state.lock().unwrap();let live=s.input_seen.is_some_and(|t|t.elapsed().as_millis()<350);
+        (s.gestures.clone(),if live {s.input_live.iter().flatten().copied().collect()}else{vec![0.;50]},s.input_error.clone(),live,!s.input_undo.is_empty())
+    }
+    pub fn gesture_persist(&self,mirror:bool)->Result<(),String> {
+        self.gesture_set_mirror(mirror);
+        self.state.lock().map_err(|e|e.to_string())?.gestures.save().map_err(|e|e.to_string())
+    }
+
     /// Refreshes whether the compiled driver DLL exists at the expected path.
     /// Polled by the wizard watcher and hub slow loop for the install pill.
     pub fn refresh_driver_present(&self) -> bool {
@@ -2050,6 +2130,11 @@ fn steamvr_drivers_dir() -> String {
 #[cfg(windows)]
 fn steamvr_root() -> String {
     paths::steamvr_root_from_drivers_dir(&steamvr_drivers_dir())
+}
+/// Shared input-preset transfer file for the Export/Import buttons (same
+/// pattern as the settings profile transport in main.rs).
+fn input_presets_transfer_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("cbpp-input-presets.json")
 }
 /// Installed driver artifact: <slot>/bin/win64/<dll> or bin/linux64/<so>.
 /// Presence of this file drives the install pill.

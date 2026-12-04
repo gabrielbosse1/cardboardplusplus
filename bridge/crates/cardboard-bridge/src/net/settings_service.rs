@@ -281,7 +281,22 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
 /// periodically. Returns Err when the transport dies.
 fn ready_session(state: &SharedState, rx: &Receiver<SettingsCommand>, client: &mut SettingsClient) -> Result<(), ClientError> {
     let mut last_refresh = Instant::now();
+    let mut input_attempt=Instant::now()-Duration::from_secs(3);
     loop {
+        if input_attempt.elapsed()>=Duration::from_secs(2) {
+            let desired=state.lock().ok().and_then(|s| {
+                let profile=s.gestures.driver_profile();let settings=profile["settings"].as_object()?;
+                if settings.keys().any(|id|!s.settings.rows.iter().any(|r|&r.cap.id==id)) {return None;}
+                settings.iter().any(|(id,v)|s.settings.rows.iter().any(|r|&r.cap.id==id && &r.requested!=v)).then_some(profile)
+            });
+            if let Some(profile)=desired {
+                match client.import_profile(&profile,REQUEST_TIMEOUT) {
+                    Ok(_)=>{refresh_full_state(state,client);if let Ok(mut s)=state.lock(){s.input_error.clear();}},
+                    Err(e)=>{if let Ok(mut s)=state.lock(){s.input_error=e.to_string();}},
+                }
+            }
+            input_attempt=Instant::now();
+        }
         // Commands first so an impatient user is served even when broadcasts
         // are chatty.
         match rx.try_recv() {

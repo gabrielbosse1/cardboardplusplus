@@ -1,45 +1,38 @@
 #pragma once
 #include "openvr_driver.h"
 #include "GripLimit.h"
+#include "HandInputComponents.h"
 #include <atomic>
 #include <cstdint>
 using namespace vr;
-// Forward declaration; full definition lives in HmdDriver.h.
 class HmdDriver;
-// Virtual hand-tracker device: receives skeleton bone data from the bridge
-// (via HmdDriver::GetSkeletonHand) and publishes it to SteamVR as a
-// skeletal-input hand/controller. Spawned once by DeviceProvider on the first
-// skeleton data and registered until driver shutdown; while no data arrives it
-// publishes a disconnected pose.
-class HandDriver : public ITrackedDeviceServerDriver
-{
+
+// Permanent per-hand variant. DeviceProvider publishes inactive variants before
+// the selected one; fixed skeleton fidelity never changes after activation.
+class HandDriver : public ITrackedDeviceServerDriver {
 public:
     static constexpr int BONE_COUNT = 31;
-    HandDriver(HmdDriver* hmd, int handId);
-    // SteamVR device lifecycle
-    EVRInitError Activate(uint32_t unObjectId);
-    void Deactivate();
-    void EnterStandby();
-    void* GetComponent(const char* pchComponentNameAndVersion);
-    void DebugRequest(const char* pchRequest, char* pchResponseBuffer, uint32_t unResponseBufferSize);
-    DriverPose_t GetPose();
-    // Called by DeviceProvider::RunFrame each frame to push latest skeleton
-    void RunFrame();
-    // True when this device is registered with SteamVR
+    HandDriver(HmdDriver* hmd, int handId, cbpp::HandDeviceKind kind);
+    EVRInitError Activate(uint32_t unObjectId) override;
+    void Deactivate() override;
+    void EnterStandby() override;
+    void* GetComponent(const char* name) override;
+    void DebugRequest(const char*, char* response, uint32_t size) override;
+    DriverPose_t GetPose() override;
+    void RunFrame(const cbpp::InputCapabilities& capabilities);
     bool IsActive() const { return m_active; }
-    int HandId() const { return m_handId; }
+    static const char* Serial(int hand, cbpp::HandDeviceKind kind);
 private:
     HmdDriver* m_hmd;
-    int m_handId; // 0=left, 1=right
+    int m_handId;
+    cbpp::HandDeviceKind m_kind;
     uint32_t m_deviceId = k_unTrackedDeviceIndexInvalid;
-    VRInputComponentHandle_t m_skeletalHandle{0};
+    VRInputComponentHandle_t m_skeletalHandle = 0;
     std::atomic<bool> m_active{false};
-    DriverPose_t m_pose = {};
-    // Bone cache for the current frame
+    DriverPose_t m_pose{};
     VRBoneTransform_t m_bones[BONE_COUNT]{};
-    // Most-closed pose this hand may reach, in the parent's frame. SteamVR uses
-    // it as the reference for curl/splay and as the ceiling for skeletal
-    // motion, so a null value leaves the Index controller's fist in place and
-    // caps MCP flexion short of a real fist.
     VRBoneTransform_t m_gripLimit[BONE_COUNT]{};
+    cbpp::HandInputComponents<vr::IVRDriverInput> m_inputs;
+    uint32_t m_policyBits = 0xffffffffu;
+    bool m_skeletonErrorReported = false;
 };

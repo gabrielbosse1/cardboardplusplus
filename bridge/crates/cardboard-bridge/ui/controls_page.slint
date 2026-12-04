@@ -1,4 +1,5 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { Dropdown } from "dropdown.slint";
 import { BridgeState } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
@@ -26,8 +27,14 @@ component HandDiagramView inherits Rectangle {
     in property <image> thumbstick-source;
     in property <image> system-source;
     in property <int> part: 0;
+    in property <int> hand;
+    callback picked(int);
 
     background: transparent;
+    Rectangle {
+        width: Math.min(parent.width,parent.height*548/798);
+        height:self.width*798/548;
+        x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
     Image { source: root.base-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; }
     Image { source: root.trigger-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 1; }
     Image { source: root.palm-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 2; }
@@ -36,6 +43,18 @@ component HandDiagramView inherits Rectangle {
     Image { source: root.trackpad-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 5; }
     Image { source: root.thumbstick-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 6; }
     Image { source: root.system-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 7; }
+        for region in [
+            {part:1,x:0.58,y:0.29,w:0.20,h:0.07}, {part:2,x:0.48,y:0.37,w:0.20,h:0.39},
+            {part:3,x:0.75,y:0.24,w:0.10,h:0.07}, {part:4,x:0.83,y:0.18,w:0.10,h:0.07},
+            {part:5,x:0.66,y:0.15,w:0.13,h:0.13}, {part:6,x:0.59,y:0.11,w:0.13,h:0.08},
+            {part:7,x:0.69,y:0.29,w:0.08,h:0.05}
+        ] : TouchArea {
+            x: (root.hand==0 ? region.x : 1 - region.x - region.w)*parent.width;
+            y:region.y*parent.height;width:region.w*parent.width;height:region.h*parent.height;
+            mouse-cursor:pointer;clicked=>{root.picked(region.part);}
+        }
+    }
+
 }
 
 // Paired Left + Right Valve Index controller diagram inside a dark optical well so
@@ -43,6 +62,7 @@ component HandDiagramView inherits Rectangle {
 component KnucklesPairDiagram inherits Rectangle {
     in property <int> left-part: 0;
     in property <int> right-part: 0;
+    callback picked(int,int);
 
     border-radius: Theme.radius-lg;
     background: Theme.diagram-bg;
@@ -64,7 +84,7 @@ component KnucklesPairDiagram inherits Rectangle {
             trackpad-source: @image-url("icons/knu_left_trackpad_hl.png");
             thumbstick-source: @image-url("icons/knu_left_thumbstick_hl.png");
             system-source: @image-url("icons/knu_left_system_hl.png");
-            part: root.left-part;
+            part: root.left-part;hand:0;picked(p)=>{root.picked(0,p);}
         }
         HandDiagramView {
             horizontal-stretch: 1;
@@ -77,7 +97,7 @@ component KnucklesPairDiagram inherits Rectangle {
             trackpad-source: @image-url("icons/knu_right_trackpad_hl.png");
             thumbstick-source: @image-url("icons/knu_right_thumbstick_hl.png");
             system-source: @image-url("icons/knu_right_system_hl.png");
-            part: root.right-part;
+            part: root.right-part;hand:1;picked(p)=>{root.picked(1,p);}
         }
     }
 }
@@ -88,29 +108,78 @@ component BindingRow inherits Rectangle {
     in property <int> target-idx;
     in property <string> label;
     in property <bool> selected: false;
-    // Unique hover token shared with the page (0 = none): hand*16+target+1.
+    // Structural Full-ownership lock: while Full hand tracking is active the
+    // skeleton owns gesture-derived actions, so this row's binding cannot be
+    // edited or fired. System rows (12/13) and curl telemetry (20..24) stay
+    // editable — they are not gesture-derived interfaces.
+    in property <bool> skeleton-locked: false;
+    // Unique hover token shared with the page (0 = none): hand*32+target+1.
     in-out property <int> hover-token;
 
     property <string> raw-summary: BridgeState.row-summary(root.hand, root.target-idx, BridgeState.gesture-generation);
-    property <bool> is-bound: BridgeState.row-bound(root.hand, root.target-idx);
-    property <string> summary-text: root.raw-summary == "unbound" ? I18n.unbound-label : root.raw-summary;
+    property <bool> is-bound: BridgeState.row-bound(root.hand, root.target-idx, BridgeState.gesture-generation);
+    property <string> summary-text: root.skeleton-locked ? I18n.input-skeleton-inactive
+        : root.is-bound ? I18n.input-sources[BridgeState.row-kind(root.hand,root.target-idx,BridgeState.gesture-generation)+1] : I18n.unbound-label;
+    property <float> value: BridgeState.input-live.length == 50 ? BridgeState.input-live[root.hand*25+root.target-idx] : 0;
+
+    // Opens the shared ownership explanation anchored to this row.
+    function show-info() {
+        BridgeState.input-info-token = root.my-token;
+        BridgeState.input-info-x = root.absolute-position.x;
+        BridgeState.input-info-y = root.absolute-position.y + root.height;
+        BridgeState.input-info-open = true;
+        BridgeState.input-info-pinned = false;
+    }
+
+    // Click/keyboard toggle: open pinned, or close when already pinned here.
+    function toggle-info() {
+        if BridgeState.input-info-open && BridgeState.input-info-pinned
+            && BridgeState.input-info-token == root.my-token {
+            BridgeState.input-info-open = false;
+            BridgeState.input-info-token = 0;
+            BridgeState.input-info-pinned = false;
+        } else {
+            root.show-info();
+            BridgeState.input-info-pinned = true;
+        }
+    }
+
+    function close-info-if-mine() {
+        if BridgeState.input-info-token == root.my-token && !BridgeState.input-info-pinned {
+            BridgeState.input-info-open = false;
+            BridgeState.input-info-token = 0;
+        }
+    }
 
     height: 36px;
     border-radius: Theme.radius-md;
     background: root.selected ? Theme.accent-subtle
-              : ta.has-hover ? Theme.control-hover
-              : Theme.surface-subtle;
+              : root.skeleton-locked ? Theme.control-disabled
+              : Math.abs(root.value) > 0.01 ? Theme.ok-subtle
+              : ta.has-hover ? Theme.control-hover : Theme.surface-subtle;
     border-width: fs.has-focus ? 2px : 1px;
     border-color: fs.has-focus ? Theme.focus-ring
                 : root.selected ? Theme.accent
                 : Theme.border;
     accessible-role: button;
-    accessible-label: root.label + ": " + root.summary-text;
+    accessible-label: root.label + ": " + root.summary-text
+        + (root.skeleton-locked ? (" (" + I18n.input-info-label + ")") : "");
 
     fs := FocusScope {
         width: 100%;
         height: 100%;
         key-pressed(event) => {
+            if root.skeleton-locked && (event.text == " " || event.text == "\n") {
+                root.toggle-info();
+                return accept;
+            }
+            if root.skeleton-locked && event.text == Key.Escape
+                && BridgeState.input-info-token == root.my-token {
+                BridgeState.input-info-open = false;
+                BridgeState.input-info-token = 0;
+                BridgeState.input-info-pinned = false;
+                return accept;
+            }
             if event.text == " " || event.text == "\n" {
                 BridgeState.editor-anchor-x = root.absolute-position.x;
                 BridgeState.editor-anchor-y = root.absolute-position.y + root.height;
@@ -123,13 +192,17 @@ component BindingRow inherits Rectangle {
         ta := TouchArea {
             width: 100%;
             height: 100%;
-            mouse-cursor: pointer;
+            mouse-cursor: root.skeleton-locked ? help : pointer;
             clicked => {
                 fs.focus();
-                BridgeState.editor-anchor-x = root.absolute-position.x;
-                BridgeState.editor-anchor-y = root.absolute-position.y + root.height;
-                BridgeState.editor-anchor-w = root.width;
-                BridgeState.select-gesture-target(root.hand, root.target-idx);
+                if (root.skeleton-locked) {
+                    root.toggle-info();
+                } else {
+                    BridgeState.editor-anchor-x = root.absolute-position.x;
+                    BridgeState.editor-anchor-y = root.absolute-position.y + root.height;
+                    BridgeState.editor-anchor-w = root.width;
+                    BridgeState.select-gesture-target(root.hand, root.target-idx);
+                }
             }
         }
     }
@@ -138,15 +211,18 @@ component BindingRow inherits Rectangle {
     // rows sharing a diagram part (trackpad-x/y both → part 5) can't clear
     // each other: a leaving row only clears its own token.
     property <bool> has-hover: ta.has-hover;
-    property <int> my-token: root.hand * 16 + root.target-idx + 1;
+    property <int> my-token: root.hand * 32 + root.target-idx + 1;
     changed has-hover => {
         if ta.has-hover {
             root.hover-token = root.my-token;
-        } else if root.hover-token == root.my-token {
-            root.hover-token = 0;
+        } else {
+            if root.hover-token == root.my-token { root.hover-token = 0; }
+            // Pointer left the row: an unpinned tooltip closes with it.
+            root.close-info-if-mine();
         }
     }
 
+    Rectangle {x: 10px;y: parent.height - 4px;height: 2px;width: root.skeleton-locked ? 0px : (parent.width - 20px)*Math.abs(root.value);background:Theme.ok;}
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 8px;
@@ -157,12 +233,12 @@ component BindingRow inherits Rectangle {
                 width: 6px;
                 height: 6px;
                 border-radius: 3px;
-                background: root.is-bound ? Theme.accent : Theme.text-disabled;
+                background: root.skeleton-locked ? Theme.text-disabled : Math.abs(root.value)>0.01 ? Theme.ok : root.is-bound ? Theme.accent : Theme.text-disabled;
             }
         }
         Text {
             text: root.label;
-            color: Theme.text-primary;
+            color: root.skeleton-locked ? Theme.text-disabled : Theme.text-primary;
             font-size: 12px;
             font-weight: 600;
             vertical-alignment: center;
@@ -170,7 +246,7 @@ component BindingRow inherits Rectangle {
         Rectangle { horizontal-stretch: 1; }
         Text {
             text: root.summary-text;
-            color: root.is-bound ? Theme.text-secondary : Theme.text-muted;
+            color: root.skeleton-locked ? Theme.text-disabled : root.is-bound ? Theme.text-secondary : Theme.text-muted;
             font-size: 11px;
             font-family: Theme.font-mono;
             vertical-alignment: center;
@@ -178,7 +254,29 @@ component BindingRow inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            Image {
+            if root.skeleton-locked : info-ta := TouchArea {
+                width: 18px;
+                height: 18px;
+                mouse-cursor: help;
+                accessible-role: button;
+                accessible-label: I18n.input-info-label;
+                // Hover opens (unpinned); click pins (or toggles off).
+                changed has-hover => {
+                    if info-ta.has-hover && (!BridgeState.input-info-open || !BridgeState.input-info-pinned) {
+                        root.show-info();
+                    }
+                }
+                clicked => { fs.focus(); root.toggle-info(); }
+                Image {
+                    source: @image-url("icons/info.svg");
+                    width: 14px;
+                    height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: Theme.accent;
+                }
+            }
+            if !root.skeleton-locked : Image {
                 source: @image-url("icons/chevron-right.svg");
                 width: 14px;
                 height: 14px;
@@ -188,7 +286,7 @@ component BindingRow inherits Rectangle {
     }
 }
 
-// Column of all 12 Valve Index controller targets for one hand.
+// Column of all 25 Valve Index controller targets for one hand.
 component HandBindingsColumn inherits VerticalLayout {
     in property <int> hand;
     in property <string> heading;
@@ -207,6 +305,19 @@ component HandBindingsColumn inherits VerticalLayout {
         I18n.tgt-stick-y,
         I18n.tgt-grip-force,
         I18n.tgt-trigger-val,
+        I18n.tgt-system-click,
+        I18n.tgt-system-touch,
+        I18n.tgt-trigger-touch,
+        I18n.tgt-grip-touch,
+        I18n.tgt-a-touch,
+        I18n.tgt-b-touch,
+        I18n.tgt-trackpad-force,
+        I18n.tgt-stick-touch,
+        I18n.tgt-thumb-curl,
+        I18n.tgt-index-curl,
+        I18n.tgt-middle-curl,
+        I18n.tgt-ring-curl,
+        I18n.tgt-pinky-curl,
     ];
 
     spacing: 6px;
@@ -220,14 +331,61 @@ component HandBindingsColumn inherits VerticalLayout {
         font-weight: 600;
     }
 
-    for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : BindingRow {
+    for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24] : BindingRow {
         hand: root.hand;
         target-idx: idx;
         label: root.names[idx];
-        selected: BridgeState.editor-open
+        // Structural lock: gesture-derived rows while the Full skeleton owns
+        // the hand. System click/touch (12/13) and curl telemetry (20..24)
+        // are not gesture-derived interfaces and stay editable.
+        skeleton-locked: BridgeState.input-full && !(idx == 12 || idx == 13 || idx >= 20);
+        selected: BridgeState.input-has-selection
             && BridgeState.sel-hand == root.hand
             && BridgeState.sel-target == idx;
         hover-token <=> root.hover-token;
+    }
+}
+
+// Non-blocking structural-ownership explanation, anchored next to the
+// trigger (a skeleton-locked row or the section header). Same popover
+// language as the Gesture Editor; informational only.
+export component InputInfoTip inherits Rectangle {
+    width: 380px;
+    height: tip-inner.preferred-height;
+    background: Theme.popover-bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-lg;
+
+    tip-inner := VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Image {
+                source: @image-url("icons/info.svg");
+                width: 16px;
+                height: 16px;
+                vertical-alignment: center;
+                colorize: Theme.accent;
+            }
+            Text {
+                text: I18n.input-info-label;
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+        }
+        Text {
+            text: I18n.input-full-info;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
     }
 }
 
@@ -239,26 +397,15 @@ component ConditionEditor inherits VerticalLayout {
 
     spacing: 6px;
 
-    SegmentedTrack {
-        for opt in [
-            { id: -1, name: I18n.cond-off },
-            { id: 0,  name: I18n.cond-pinch },
-            { id: 1,  name: I18n.cond-index },
-            { id: 2,  name: I18n.cond-middle },
-            { id: 3,  name: I18n.cond-ring },
-            { id: 4,  name: I18n.cond-pinky },
-        ] : SegmentOption {
-            text: opt.name;
-            active: root.kind == opt.id;
-            horizontal-stretch: 1;
-            clicked => {
-                root.kind = opt.id;
-                root.edited();
-            }
-        }
+    Dropdown {
+        items: BridgeState.input-sources;
+        current-index: root.kind+1;
+        accessible-name: I18n.editor-all-must-hold;
+        item-text(it) => {return I18n.input-sources[BridgeState.source-kind(it.id)+1];}
+        picked(it) => {root.kind=BridgeState.source-kind(it.id);root.edited();}
     }
 
-    if root.kind >= 1 : StepperRow {
+    if root.kind >= 0 : StepperRow {
         label: I18n.cond-min-curl;
         value: root.thresh;
         min: 5;
@@ -280,6 +427,7 @@ component ConditionEditor inherits VerticalLayout {
 
 // Anchored gesture editor dialog: fully themed in Black/White and localized in EN/PT-BR.
 export component GestureEditor inherits Rectangle {
+    function options() {BridgeState.input-options(BridgeState.sel-source,BridgeState.sel-hysteresis,BridgeState.sel-debounce,BridgeState.sel-deadzone,BridgeState.sel-gain,BridgeState.sel-edge);}
     function push() {
         BridgeState.set-gesture-target(
             BridgeState.sel-c0-kind, BridgeState.sel-c0-thresh,
@@ -302,10 +450,23 @@ export component GestureEditor inherits Rectangle {
         I18n.tgt-stick-y,
         I18n.tgt-grip-force,
         I18n.tgt-trigger-val,
+        I18n.tgt-system-click,
+        I18n.tgt-system-touch,
+        I18n.tgt-trigger-touch,
+        I18n.tgt-grip-touch,
+        I18n.tgt-a-touch,
+        I18n.tgt-b-touch,
+        I18n.tgt-trackpad-force,
+        I18n.tgt-stick-touch,
+        I18n.tgt-thumb-curl,
+        I18n.tgt-index-curl,
+        I18n.tgt-middle-curl,
+        I18n.tgt-ring-curl,
+        I18n.tgt-pinky-curl,
     ];
 
     width: 452px;
-    height: content.preferred-height + 42px;
+    height: 490px;
     border-radius: Theme.radius-lg;
     background: Theme.popover-bg;
     border-width: 1px;
@@ -315,10 +476,13 @@ export component GestureEditor inherits Rectangle {
 
     TouchArea { width: 100%; height: 100%; }
 
+    ScrollView {
+        x: 12px; y: 12px; width: parent.width - 24px; height: parent.height - 24px;
+        horizontal-scrollbar-policy: always-off;
+        viewport-width: self.visible-width;
+        viewport-height: content.preferred-height;
     content := VerticalLayout {
-        x: 16px;
-        y: 16px;
-        width: parent.width - 32px;
+        width: parent.visible-width;
         padding-bottom: 8px;
         spacing: 10px;
 
@@ -330,7 +494,7 @@ export component GestureEditor inherits Rectangle {
                 Text {
                     text: (BridgeState.sel-hand == 0 ? I18n.editor-left-hand : I18n.editor-right-hand)
                         + " · "
-                        + (BridgeState.sel-target >= 0 && BridgeState.sel-target < 12
+                        + (BridgeState.sel-target >= 0 && BridgeState.sel-target < 25
                             ? root.target-names[BridgeState.sel-target]
                             : BridgeState.target-name(BridgeState.sel-target));
                     color: Theme.text-primary;
@@ -396,24 +560,53 @@ export component GestureEditor inherits Rectangle {
         }
 
         Rectangle { height: 6px; }
+        Divider {}
+        SectionHeader {title: I18n.input-options;}
+        Text {text:I18n.input-source;color:Theme.text-secondary;font-size:12px;}
+        Dropdown {
+            items:BridgeState.input-sources;current-index:BridgeState.sel-source+1;
+            accessible-name:I18n.input-source;
+            item-text(it)=>{return I18n.input-sources[BridgeState.source-kind(it.id)+1];}
+            picked(it)=>{BridgeState.sel-source=BridgeState.source-kind(it.id);root.options();}
+        }
+        StepperRow {label:I18n.input-hysteresis;value:BridgeState.sel-hysteresis;min:0;max:50;step:5;unit:"%";
+            changed(v)=>{BridgeState.sel-hysteresis=v;root.options();}}
+        StepperRow {label:I18n.input-debounce;value:BridgeState.sel-debounce;min:0;max:500;step:5;unit:"ms";
+            changed(v)=>{BridgeState.sel-debounce=v;root.options();}}
+        StepperRow {label:I18n.input-deadzone;value:BridgeState.sel-deadzone;min:0;max:95;step:5;unit:"%";
+            changed(v)=>{BridgeState.sel-deadzone=v;root.options();}}
+        StepperRow {label:I18n.input-gain;value:BridgeState.sel-gain;min:-200;max:200;step:10;unit:"%";
+            changed(v)=>{BridgeState.sel-gain=v;root.options();}}
+        ToggleRow {label:I18n.input-edge;checked <=> BridgeState.sel-edge;toggled(b)=>{BridgeState.sel-edge=b;root.options();}}
+    }
     }
 }
 
-// Controls tab: responsive 3-mode SteamVR controller & skeletal configuration.
+// Controls: always-on bindings with independently switchable capabilities.
 export component ControlsPage inherits ScrollView {
-    // Hover state: rows publish one unique token (hand*16+target+1); the
+    // Preset ids are neutral; built-ins show the localized behavior name,
+    // user presets show their stored name.
+    function preset-display(name: string) -> string {
+        return name == "full_hand" ? I18n.input-preset-full-hand
+            : name == "gesture_controller" ? I18n.input-preset-gesture
+            : name == "glove_index" ? I18n.input-preset-glove
+            : name;
+    }
+    // Hover state: rows publish one unique token (hand*32+target+1); the
     // page derives hand/target/part from it. Editor selection overrides.
     property <int> hover-token: 0;
     property <int> hover-rel: root.hover-token - 1;
-    property <int> hovered-hand: root.hover-rel >= 0 ? root.hover-rel / 16 : 0;
+    property <int> hovered-hand: root.hover-rel >= 0 ? root.hover-rel / 32 : 0;
     property <int> hovered-target: root.hover-rel >= 0
-        ? root.hover-rel - (root.hover-rel / 16) * 16
+        ? root.hover-rel - (root.hover-rel / 32) * 32
         : 0;
-    property <int> active-hand: BridgeState.editor-open ? BridgeState.sel-hand : root.hovered-hand;
-    property <int> active-part: BridgeState.editor-open
+    property <int> active-hand: BridgeState.editor-open || (root.hover-token == 0 && BridgeState.input-has-selection) ? BridgeState.sel-hand : root.hovered-hand;
+    property <int> active-part: BridgeState.editor-open || (root.hover-token == 0 && BridgeState.input-has-selection)
         ? BridgeState.target-part(BridgeState.sel-target)
         : (root.hover-rel >= 0 ? BridgeState.target-part(root.hovered-target) : 0);
 
+    property <int> live-0: BridgeState.input-live.length==50 ? (Math.abs(BridgeState.input-live[0]) > 0.01 ? 1 : (Math.abs(BridgeState.input-live[11]) > 0.01 ? 1 : (Math.abs(BridgeState.input-live[1]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[10]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[2]) > 0.01 ? 3 : (Math.abs(BridgeState.input-live[3]) > 0.01 ? 4 : (Math.abs(BridgeState.input-live[4]) > 0.01 ? 5 : (Math.abs(BridgeState.input-live[6]) > 0.01 ? 5 : (Math.abs(BridgeState.input-live[7]) > 0.01 ? 5 : (Math.abs(BridgeState.input-live[18]) > 0.01 ? 5 : (Math.abs(BridgeState.input-live[5]) > 0.01 ? 6 : (Math.abs(BridgeState.input-live[8]) > 0.01 ? 6 : (Math.abs(BridgeState.input-live[9]) > 0.01 ? 6 : (Math.abs(BridgeState.input-live[12]) > 0.01 ? 7 : (Math.abs(BridgeState.input-live[20]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[21]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[22]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[23]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[24]) > 0.01 ? 2 : (0)))))))))))))))))))) : 0;
+    property <int> live-1: BridgeState.input-live.length==50 ? (Math.abs(BridgeState.input-live[25]) > 0.01 ? 1 : (Math.abs(BridgeState.input-live[36]) > 0.01 ? 1 : (Math.abs(BridgeState.input-live[26]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[35]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[27]) > 0.01 ? 3 : (Math.abs(BridgeState.input-live[28]) > 0.01 ? 4 : (Math.abs(BridgeState.input-live[29]) > 0.01 ? 5 : (Math.abs(BridgeState.input-live[31]) > 0.01 ? 5 : (Math.abs(BridgeState.input-live[32]) > 0.01 ? 5 : (Math.abs(BridgeState.input-live[43]) > 0.01 ? 5 : (Math.abs(BridgeState.input-live[30]) > 0.01 ? 6 : (Math.abs(BridgeState.input-live[33]) > 0.01 ? 6 : (Math.abs(BridgeState.input-live[34]) > 0.01 ? 6 : (Math.abs(BridgeState.input-live[37]) > 0.01 ? 7 : (Math.abs(BridgeState.input-live[45]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[46]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[47]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[48]) > 0.01 ? 2 : (Math.abs(BridgeState.input-live[49]) > 0.01 ? 2 : (0)))))))))))))))))))) : 0;
     horizontal-scrollbar-policy: always-off;
     viewport-width: self.visible-width;
     viewport-height: body.preferred-height;
@@ -428,8 +621,7 @@ export component ControlsPage inherits ScrollView {
         padding-bottom: 20px;
         spacing: 18px;
 
-        // One flat surface: toolbar (mode + compact desc + mirror + reset +
-        // apply), optional skeletal banner, then the 3-column main.
+        // One flat surface, preserving the incumbent Operate-mode rhythm.
         Rectangle {
             border-radius: Theme.radius-lg;
             background: Theme.surface;
@@ -438,128 +630,112 @@ export component ControlsPage inherits ScrollView {
 
             VerticalLayout {
                 padding: 16px;
-                spacing: 14px;
+                spacing: 10px;
 
-                // Toolbar row: mode segments + mirror + reset + apply.
-                HorizontalLayout {
-                    spacing: 10px;
-
-                    SegmentedTrack {
-                        horizontal-stretch: 1;
-                        SegmentOption {
-                            text: I18n.mode-controller;
-                            active: BridgeState.input-mode == 0;
-                            horizontal-stretch: 1;
-                            clicked => {
-                                if BridgeState.input-mode != 0 {
-                                    BridgeState.input-mode = 0;
-                                    BridgeState.controls-applied = false;
-                                    BridgeState.editor-open = false;
-                                }
+                SectionHeader {title:I18n.input-title;subtitle:I18n.bindings-locked;}
+                HorizontalLayout {spacing:10px;
+                    Text {text:I18n.input-preset;color:Theme.text-secondary;font-size:12px;vertical-alignment:center;}
+                    Dropdown {
+                        items:BridgeState.input-preset-options;
+                        current-index:BridgeState.input-preset-index;
+                        accessible-name:I18n.input-preset;
+                        item-text(it)=>{return it.id == "full_hand" ? I18n.input-preset-full-hand
+                            : it.id == "gesture_controller" ? I18n.input-preset-gesture
+                            : it.id == "glove_index" ? I18n.input-preset-glove
+                            : it.id;}
+                        picked(it)=>{BridgeState.input-preset-apply(it.id);}
+                    }
+                    ActionButton {text:I18n.input-preset-apply;enabled:BridgeState.input-preset-index >= 0;
+                        clicked=>{BridgeState.input-preset-apply(BridgeState.input-preset-options[BridgeState.input-preset-index].id);}}
+                    Rectangle {horizontal-stretch:1;}
+                    ActionButton {text:I18n.input-preset-export;clicked=>{BridgeState.input-preset-export();}}
+                    ActionButton {text:I18n.input-preset-import;clicked=>{BridgeState.input-preset-import();}}
+                }
+                Text {text:I18n.input-preset-hint;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
+                HorizontalLayout {spacing:10px;
+                    LineEdit {
+                        horizontal-stretch:1;
+                        placeholder-text:I18n.input-preset-draft-hint;
+                        text <=> BridgeState.input-preset-draft;
+                        accepted(t)=>{BridgeState.input-preset-save-as(t);}
+                    }
+                    ActionButton {text:I18n.input-preset-save;enabled:BridgeState.input-preset-draft != "";
+                        clicked=>{BridgeState.input-preset-save-as(BridgeState.input-preset-draft);}}
+                    ActionButton {text:I18n.input-preset-delete;enabled:!BridgeState.input-preset-current-builtin && BridgeState.input-preset-index >= 0;
+                        clicked=>{BridgeState.input-preset-delete();}}
+                }
+                if BridgeState.input-preset-status-key > 0 : InlineBanner {
+                    tone: BridgeState.input-preset-status-key == 6 ? "err" : "ok";
+                    text: BridgeState.input-preset-status-key == 1 ? I18n.input-preset-applied + " — " + preset-display(BridgeState.input-preset-status-detail)
+                        : BridgeState.input-preset-status-key == 2 ? I18n.input-preset-saved + " — " + preset-display(BridgeState.input-preset-status-detail)
+                        : BridgeState.input-preset-status-key == 3 ? I18n.input-preset-deleted + " — " + preset-display(BridgeState.input-preset-status-detail)
+                        : BridgeState.input-preset-status-detail;
+                }
+                HorizontalLayout {spacing:20px;
+                ToggleRow {horizontal-stretch:1;label:I18n.input-capacitive;
+                    checked <=> BridgeState.input-capacitive;
+                    toggled(b)=>{BridgeState.input-info-open=false;BridgeState.input-info-pinned=false;BridgeState.input-capabilities(b,BridgeState.input-full);}}
+                ToggleRow {horizontal-stretch:1;label:I18n.input-full;
+                    checked <=> BridgeState.input-full;
+                    toggled(b)=>{BridgeState.input-info-open=false;BridgeState.input-info-pinned=false;BridgeState.input-capabilities(BridgeState.input-capacitive,b);}}
+                }
+                Text {text:I18n.input-full-desc;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
+                if BridgeState.input-conflict : InlineBanner {text:I18n.input-conflict;tone:"warn";}
+                if BridgeState.settings-status != "ready" : InlineBanner {text:I18n.input-offline;tone:"info";}
+                if BridgeState.input-error != "" : InlineBanner {text:BridgeState.input-error;tone:"err";}
+                HorizontalLayout {spacing:12px;
+                ToggleRow {horizontal-stretch:1;label:I18n.mirror-label;checked <=> BridgeState.gesture-mirror;toggled(b)=>{BridgeState.mirror-gestures(b);}}
+                    ActionButton {text:I18n.input-undo;enabled:BridgeState.input-can-undo;clicked=>{BridgeState.input-undo();}}
+                    ActionButton {text:I18n.reset-gestures-btn;clicked=>{BridgeState.reset-gestures();}}
+                    ActionButton {text:I18n.apply-controls-btn;primary:true;clicked=>{BridgeState.apply-controls();}}
+                }
+                HorizontalLayout {spacing:8px;
+                    SectionHeader {title:I18n.section-bindings;subtitle:I18n.bindings-hint;horizontal-stretch:1;}
+                    // Section-level ownership hint: same explanation as the
+                    // per-row icons, reachable without hunting a grayed row.
+                    if BridgeState.input-full : header-info := TouchArea {
+                        width: 18px;
+                        height: 18px;
+                        mouse-cursor: help;
+                        accessible-role: button;
+                        accessible-label: I18n.input-info-label;
+                        changed has-hover => {
+                    if header-info.has-hover {
+                        BridgeState.input-info-token = -1;
+                        BridgeState.input-info-x = header-info.absolute-position.x - 340px;
+                        BridgeState.input-info-y = header-info.absolute-position.y + header-info.height + 4px;
+                        BridgeState.input-info-open = true;
+                        BridgeState.input-info-pinned = false;
+                    } else if BridgeState.input-info-token == -1 && !BridgeState.input-info-pinned {
+                        BridgeState.input-info-open = false;
+                        BridgeState.input-info-token = 0;
+                    }
+                }
+                clicked => {
+                            if BridgeState.input-info-open && BridgeState.input-info-pinned && BridgeState.input-info-token == -1 {
+                                BridgeState.input-info-open = false;
+                                BridgeState.input-info-token = 0;
+                                BridgeState.input-info-pinned = false;
+                            } else {
+                                BridgeState.input-info-token = -1;
+                                BridgeState.input-info-x = header-info.absolute-position.x - 340px;
+                                BridgeState.input-info-y = header-info.absolute-position.y + header-info.height + 4px;
+                                BridgeState.input-info-open = true;
+                                BridgeState.input-info-pinned = true;
                             }
                         }
-                        SegmentOption {
-                            text: I18n.mode-hybrid;
-                            active: BridgeState.input-mode == 1;
-                            horizontal-stretch: 1;
-                            clicked => {
-                                if BridgeState.input-mode != 1 {
-                                    BridgeState.input-mode = 1;
-                                    BridgeState.controls-applied = false;
-                                    BridgeState.editor-open = false;
-                                }
-                            }
-                        }
-                        SegmentOption {
-                            text: I18n.mode-full-finger;
-                            active: BridgeState.input-mode == 2;
-                            horizontal-stretch: 1;
-                            clicked => {
-                                if BridgeState.input-mode != 2 {
-                                    BridgeState.input-mode = 2;
-                                    BridgeState.controls-applied = false;
-                                    BridgeState.editor-open = false;
-                                }
-                            }
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 0;
-                        min-width: 150px;
-                        ToggleRow {
-                            label: I18n.mirror-label;
-                            checked <=> BridgeState.gesture-mirror;
-                            toggled(b) => { BridgeState.mirror-gestures(b); }
-                        }
-                    }
-
-                    ActionButton {
-                        text: I18n.reset-gestures-btn;
-                        clicked => { BridgeState.reset-gestures(); }
-                    }
-                    ActionButton {
-                        text: BridgeState.controls-applied ? I18n.apply-controls-btn : I18n.apply-controls-dirty-btn;
-                        primary: true;
-                        clicked => { BridgeState.apply-controls(); }
-                    }
-                }
-
-                // Mode description on its own caption row: squeezing it into
-                // the toolbar wrapped it into an unreadable narrow column.
-                Text {
-                    text: BridgeState.input-mode == 0 ? I18n.mode-desc-0
-                        : BridgeState.input-mode == 1 ? I18n.mode-desc-1
-                        : I18n.mode-desc-2;
-                    color: Theme.text-secondary;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
-
-                // Scope note: the save button only writes gesture_bindings.json
-                // (core::gesture_persist); no protocol sends it to the driver.
-                InlineBanner {
-                    text: I18n.controls-local-note;
-                    tone: "info";
-                }
-
-                // Skeletal output note: slim inline banner, not a card.
-                if BridgeState.input-mode == 2 : Rectangle {
-                    border-radius: Theme.radius-sm;
-                    background: Theme.surface-subtle;
-                    HorizontalLayout {
-                        padding: 8px;
-                        spacing: 10px;
-                        Text {
-                            text: I18n.section-skeletal;
-                            color: Theme.text-primary;
-                            font-size: 11px;
-                            font-weight: 600;
-                            horizontal-stretch: 0;
-                            vertical-alignment: center;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
-                            StateTag { text: I18n.skeletal-desc-2; tone: "ok"; }
-                        }
-                        Text {
-                            text: I18n.overrides-desc;
-                            color: Theme.text-secondary;
-                            font-size: 11px;
-                            wrap: word-wrap;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
+                        Image {
+                            source: @image-url("icons/info.svg");
+                            width: 14px;
+                            height: 14px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            colorize: Theme.accent;
                         }
                     }
                 }
-
-                SectionHeader {
-                    title: BridgeState.input-mode == 2 ? I18n.section-overrides : I18n.section-bindings;
-                    subtitle: I18n.bindings-hint;
-                }
+                Text {text:BridgeState.input-tracked ? I18n.input-live : I18n.input-waiting;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
+                Text {text:I18n.input-diagram-hint;color:Theme.text-secondary;font-size:11px;wrap:word-wrap;}
 
                 HorizontalLayout {
                     spacing: 14px;
@@ -575,13 +751,14 @@ export component ControlsPage inherits ScrollView {
                     // their readable width.
                     VerticalLayout {
                         horizontal-stretch: 2;
-                        min-width: 200px;
-                        max-width: 420px;
-                        KnucklesPairDiagram {
+                        min-width: 120px;
+                        max-width: 320px;
+                        diagram := KnucklesPairDiagram {
                             width: 100%;
-                            height: 560px;
-                            left-part: root.active-hand == 0 ? root.active-part : 0;
-                            right-part: root.active-hand == 1 ? root.active-part : 0;
+                            height: 420px;
+                            left-part: root.active-hand == 0 && root.active-part>0 ? root.active-part : root.live-0;
+                            right-part: root.active-hand == 1 && root.active-part>0 ? root.active-part : root.live-1;
+                            picked(h,p)=>{BridgeState.editor-anchor-x=diagram.absolute-position.x;BridgeState.editor-anchor-y=diagram.absolute-position.y;BridgeState.diagram-select(h,p);}
                         }
                     }
 

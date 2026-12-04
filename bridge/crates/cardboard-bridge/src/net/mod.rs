@@ -1,4 +1,5 @@
 pub mod camera;
+pub mod controller_input;
 pub mod driver;
 pub mod mediapipe;
 pub mod phone;

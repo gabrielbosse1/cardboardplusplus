@@ -78,6 +78,26 @@ def main():
         check(len(lines) < 1000, f"{sf.name} exceeds 1000 lines ({len(lines)})")
         combined_slint += text + "\n"
 
+    # Input capabilities replace the old exclusive modes. Every leaf remains
+    # reachable by a row and the diagram; token stride cannot collide.
+    controls = (UI_DIR / "controls_page.slint").read_text()
+    check("input-mode" not in combined_slint, "exclusive input modes must be gone")
+    for target in ["system-click", "system-touch", "trigger-touch", "grip-touch", "a-touch", "b-touch", "trackpad-force", "stick-touch", "thumb-curl", "index-curl", "middle-curl", "ring-curl", "pinky-curl"]:
+        check(f"I18n.tgt-{target}" in controls, f"missing input leaf {target}")
+    tokens = [h*32+t+1 for h in range(2) for t in range(25)]
+    check(len(set(tokens)) == 50, "hover tokens collide")
+    for required in ["input-capabilities", "diagram-select", "input-options", "input-live", "FocusScope", "Theme.ok-subtle"]:
+        check(required in controls, f"missing Controls interaction {required}")
+    # Structural Full-ownership UI: skeleton-locked rows stay visible but
+    # disabled, with a theme-blue drawn info icon and a localized explanation.
+    check("icons/info.svg" in combined_slint, "info.svg icon must exist and be referenced")
+    check("skeleton-locked: BridgeState.input-full && !(idx == 12 || idx == 13 || idx >= 20)"
+          in controls, "lock must exempt system rows and curl telemetry only")
+    check("InputInfoTip" in controls and "InputInfoTip" in (UI_DIR / "app.slint").read_text(encoding="utf-8"),
+          "ownership explanation tooltip must be exported and mounted")
+    check("Theme.accent" in controls.split("info.svg")[-1][:400]
+          or "colorize: Theme.accent" in controls, "info icon must use the theme accent blue")
+
     # 2. Load Slint UI and verify exported components
     mod = slint.load_file(str(UI_DIR / "app.slint"))
     for sym in ("MainWindow", "WizardWindow", "SettingsRowModel", "SettingsOptionModel"):
@@ -292,7 +312,94 @@ def main():
             f"main.rs missing on_{cb} handler",
         )
 
-    # 11c. Link/unlink icons exist (section 8) AND are wired into the UI.
+    # 11c. Preset FFI parity: dropdown model + staged draft + five actions
+    #      (apply/save-as/delete/export/import) with main.rs handlers.
+    # Structural single-interface invariant: the suppression flag is gone from
+    # the UI surface; Full ownership is not a user-facing option.
+    for gone in ("input-suppress", "input-double-risk"):
+        check(gone not in combined_slint, f"{gone} must be gone (Full ownership is structural)")
+    check("callback input-capabilities(bool, bool)" in (UI_DIR / "state.slint").read_text(encoding="utf-8"),
+          "input-capabilities must take exactly capacitive and full")
+    for prop in ("input_preset_options", "input_preset_index", "input_preset_current_builtin",
+                 "input_preset_draft", "input_preset_status_key", "input_preset_status_detail"):
+        check(prop in bs_attrs, f"BridgeState missing preset property `{prop}`")
+    for cb in ("input_preset_apply", "input_preset_save_as", "input_preset_delete",
+               "input_preset_export", "input_preset_import"):
+        check(cb in bs_attrs, f"BridgeState missing preset callback `{cb}`")
+        check(re.search(rf"\.on_{cb}\s*\(", rs_src) is not None, f"main.rs missing on_{cb} handler")
+    try:
+        bs.input_preset_options = slint.ListModel([
+            {"id": "full_hand", "label": "", "detail": "builtin", "enabled": True},
+            {"id": "my preset", "label": "", "detail": "custom", "enabled": True},
+        ])
+        check(len(list(bs.input_preset_options)) == 2, "preset option roundtrip failed")
+    except Exception:
+        # Struct-model construction differs across Slint Python builds; the
+        # binding contract is asserted by the Rust preset tests instead.
+        print("NOTE: preset option model roundtrip skipped (python struct API)")
+    bs.input_preset_index = 1
+    bs.input_preset_current_builtin = False
+    bs.input_preset_draft = "my preset"
+    applied = []
+    bs.input_preset_apply = lambda name: applied.append(name)
+    bs.input_preset_apply("glove_index")
+    check(applied == ["glove_index"], f"preset apply dispatch mismatch: {applied}")
+    check(bs.input_preset_draft == "my preset", "preset draft roundtrip failed")
+
+    # 11c'. Structural Full-ownership surface: localized explanation +
+    # inactive badge (EN/PT), and the info tip state lives on BridgeState.
+    for prop in ("input_info_open", "input_info_pinned", "input_info_token", "input_info_x", "input_info_y"):
+        check(prop in bs_attrs, f"BridgeState missing info-tip property `{prop}`")
+    bs.language = "en"
+    en_info = win.I18n.input_full_info
+    en_inactive = win.I18n.input_skeleton_inactive
+    check("read clicks and grabs from the hand skeleton" in en_info
+          and "Turn off Full hand tracking" in en_info,
+          "EN explanation must name the problem and the recovery")
+    bs.language = "pt-BR"
+    check(win.I18n.input_full_info != en_info and "esqueleto" in win.I18n.input_full_info,
+          "ownership explanation must be localized (PT)")
+    check(win.I18n.input_skeleton_inactive != en_inactive, "inactive badge must be localized")
+    bs.language = "en"
+
+    # 11c''. Neutral preset copy: labels describe behavior, never an app or
+    # "built-in" status; protected entries render a drawn lock, not a suffix.
+    i18n_text = (UI_DIR / "i18n.slint").read_text(encoding="utf-8")
+    decl = re.compile(r"out property <string> (input-[a-z0-9-]+):")
+    lines_i = i18n_text.splitlines()
+    vals, k = {}, 0
+    while k < len(lines_i):
+        m = decl.search(lines_i[k])
+        if not m:
+            k += 1
+            continue
+        buf = lines_i[k]
+        while not buf.rstrip().endswith(";"):
+            k += 1
+            buf += " " + lines_i[k].strip()
+        vals[m.group(1)] = buf
+        k += 1
+    banned = ["built-in", "builtin", "VRChat", "vrchat", "ALVR", "alvr", "OpenGloves",
+              "opengloves", "recommended", "optimized", "smart", "seamless",
+              "powerful", "generated"]
+    hits = [(prop, word) for prop, v in vals.items() for word in banned if word in v]
+    check(not hits, f"no banned/branded words in Controls i18n values: {hits[:3]}")
+    check("input-preset-full-hand" in vals and "Full hand tracking" in vals["input-preset-full-hand"],
+          "neutral full-hand preset label exists")
+    check("Gesture controller" in vals.get("input-preset-gesture", ""),
+          "neutral gesture-controller preset label exists")
+    check("Glove / Index compatible" in vals.get("input-preset-glove", ""),
+          "neutral glove preset label exists")
+    check("input-preset-builtin" not in vals and "input-preset-custom" not in vals,
+          "no text-suffix strings for presets")
+    check("icons/lock.svg" in combined_slint, "lock.svg not referenced by any .slint file")
+    dropdown_text = (UI_DIR / "dropdown.slint").read_text(encoding="utf-8")
+    check('it.detail == "builtin"' in dropdown_text and "icons/lock.svg" in dropdown_text,
+          "dropdown marks protected entries with the drawn lock")
+    check("vrchat" not in (UI_DIR / "controls_page.slint").read_text(encoding="utf-8"),
+          "app-named preset ids are gone from the Controls page")
+
+    # 11d. Link/unlink icons exist (section 8) AND are wired into the UI.
     check("icons/link.svg" in combined_slint, "link.svg not referenced by any .slint file")
     check("icons/unlink.svg" in combined_slint, "unlink.svg not referenced by any .slint file")
 

@@ -195,6 +195,9 @@ fn detect_loop(
     let skeleton_addr = format!("127.0.0.1:{SENSOR_PORT}");
     // Stable hand slots: sides never flicker, labels only vote on swaps.
     let mut slots = crate::hand_slots::HandSlots::new();
+    let input_epoch = Instant::now();
+    let session = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_nanos() as u64).unwrap_or(1);
+    let mut inputs = crate::input_eval::Evaluator::new(session);
     let mut last_respawn: Option<Instant> = None;
     // Last frame's bone orientations per hand, for quaternion sign continuity.
     let mut prev_orientations: [Option<[[f32; 4]; NUM_BONES]>; 2] = [None, None];
@@ -311,6 +314,24 @@ fn detect_loop(
                 s.push_log(w);
             }
         }
+        // One shared set, evaluated after stable side assignment. Send loss for
+        // missing slots; a stopped camera is independently expired by the driver.
+        if let (Some(sock), Ok(mut s)) = (&skeleton_sock, state.lock()) {
+            for id in 0..2 {
+                let observation = tracked.iter().find(|h|h.hand_id as usize==id)
+                    .and_then(|h|crate::input_eval::Observation::from_landmarks(&h.world_landmarks));
+                let snapshot=inputs.evaluate(&s.gestures,id,observation,input_epoch.elapsed().as_millis() as u64);
+                for (t,&o) in crate::input_eval::OUTPUTS.iter().enumerate() {
+                    let mut value=if o>0 {((snapshot.buttons>>(o-1))&1) as f32}else{snapshot.scalars[(-o-1) as usize]};
+                    // Structural Full single-interface preview: mirror the driver policy
+                    // (system click + curls survive, everything else zeroes).
+                    if s.gestures.full && o!=1 && o > -9 {value=0.;}
+                    s.input_live[id][t]=value;
+                }
+                if snapshot.tracked {s.input_seen=Some(Instant::now());}
+                let _=snapshot.send(sock);
+            }
+        }
         let count = tracked.len();
         // Send skeleton bone data to driver via UDP (tag 0x13)
         if count > 0 {
@@ -323,6 +344,10 @@ fn detect_loop(
             let jitter = slots.take_jitter();
             if let Some(ref sock) = skeleton_sock {
                 for hand in &tracked {
+                    // Do not refresh the skeleton timeout on collapsed or
+                    // unusable geometry. The driver holds the last good pose
+                    // through brief confidence loss; input expires separately.
+                    if crate::input_eval::Observation::from_landmarks(&hand.world_landmarks).is_none() {continue;}
                     let hand_id = hand.hand_id as usize;
                     // Previous frame's orientations, so the quaternion signs
                     // stay continuous: SteamVR interpolates the skeleton between

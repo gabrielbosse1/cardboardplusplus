@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use core::AppCore;
 use net::EncoderChoice;
-use slint::{ModelRc, Timer, TimerMode, VecModel};
+use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
 /// Bridge entry: parses --headless/--debug (or CARDBOARD_DEBUG=1), builds the
 /// UI-independent AppCore, starts the REST plane, then runs headless or opens
 /// the wizard window. Debug builds always enable verbose logging.
@@ -515,7 +515,7 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
         });
     }
     // ---- Controls tab: gesture store callbacks --------------------------
-    // Bridge-side persistence only: nothing here reaches the driver.
+    // Shared live bindings; the camera evaluator and settings supervisor consume this store.
     {
         let core = std::sync::Arc::clone(core);
         ui.global::<BridgeState>()
@@ -526,7 +526,7 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     {
         let core = std::sync::Arc::clone(core);
         ui.global::<BridgeState>()
-            .on_row_bound(move |hand, target| core.gesture_bound(hand, target));
+            .on_row_bound(move |hand, target, _generation| core.gesture_bound(hand, target));
     }
     ui.global::<BridgeState>()
         .on_target_part(move |target| gestures::GestureStore::target_part(target));
@@ -538,8 +538,12 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
         ui.global::<BridgeState>()
             .on_select_gesture_target(move |hand, target| {
                 let (kinds, threshes) = core.gesture_binding(hand, target);
+                let options=core.input_options(hand,target);
                 if let Some(u) = ui_weak.upgrade() {
                     let s = u.global::<BridgeState>();
+                    s.set_sel_source(options.source);s.set_sel_hysteresis(options.hysteresis);
+                    s.set_sel_debounce(options.debounce_ms as i32);s.set_sel_deadzone(options.deadzone);
+                    s.set_sel_gain(options.gain);s.set_sel_edge(options.edge);
                     s.set_sel_hand(hand);
                     s.set_sel_target(target);
                     s.set_sel_c0_kind(kinds[0]);
@@ -552,6 +556,7 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
                     s.set_sel_c3_thresh(threshes[3]);
                     s.set_sel_alt_kind(kinds[4]);
                     s.set_sel_alt_thresh(threshes[4]);
+                    s.set_input_has_selection(true);
                     s.set_editor_open(true);
                 }
             });
@@ -605,10 +610,144 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
         ui.global::<BridgeState>().on_apply_controls(move || {
             if let Some(u) = ui_weak.upgrade() {
                 let s = u.global::<BridgeState>();
-                match core.gesture_persist(s.get_input_mode(), s.get_gesture_mirror()) {
+                match core.gesture_persist(s.get_gesture_mirror()) {
                     Ok(()) => s.set_controls_applied(true),
                     Err(e) => core.push_log(format!("gestures: save failed ({e})")),
                 }
+            }
+        });
+    }
+    ui.global::<BridgeState>().on_source_kind(|s|s.parse::<i32>().unwrap_or(-1).clamp(-1,11));
+    {
+        let core=core.clone();
+        ui.global::<BridgeState>().on_row_kind(move|h,t,_|core.input_ui().0.row_kind(h.clamp(0,1) as usize,t.clamp(0,24) as usize));
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_capabilities(move|c,f| {
+            core.input_caps(c,f);
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                // Enabling Full locks the gesture-derived rows: close the
+                // editor if the row being edited just became locked (its
+                // binding is preserved and re-enables when Full turns off).
+                if f {
+                    let t=s.get_sel_target();
+                    if !(t==12||t==13||t>=20) {s.set_editor_open(false);}
+                }
+                s.set_input_info_open(false);s.set_input_info_pinned(false);
+                push_input_state(&core,&s);
+            }
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_undo(move|| {
+            core.input_undo();
+            // The editor may be open on the row that just reverted: re-seed its
+            // staged fields from the restored store, then refresh the page.
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                let (kinds,threshes)=core.gesture_binding(s.get_sel_hand(),s.get_sel_target());
+                let options=core.input_options(s.get_sel_hand(),s.get_sel_target());
+                s.set_sel_source(options.source);s.set_sel_hysteresis(options.hysteresis);
+                s.set_sel_debounce(options.debounce_ms as i32);s.set_sel_deadzone(options.deadzone);
+                s.set_sel_gain(options.gain);s.set_sel_edge(options.edge);
+                s.set_sel_c0_kind(kinds[0]);s.set_sel_c0_thresh(threshes[0]);
+                s.set_sel_c1_kind(kinds[1]);s.set_sel_c1_thresh(threshes[1]);
+                s.set_sel_c2_kind(kinds[2]);s.set_sel_c2_thresh(threshes[2]);
+                s.set_sel_c3_kind(kinds[3]);s.set_sel_c3_thresh(threshes[3]);
+                s.set_sel_alt_kind(kinds[4]);s.set_sel_alt_thresh(threshes[4]);
+                push_input_state(&core,&s);}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_preset_apply(move|name| {
+            let (key,detail)=match core.input_preset_apply(name.as_str()) {
+                Ok(())=>(1,name.to_string()),
+                Err(e)=>(6,e),
+            };
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();s.set_input_preset_status_key(key);s.set_input_preset_status_detail(detail.into());push_input_state(&core,&s);}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_preset_save_as(move|name| {
+            let (key,detail)=match core.input_preset_save_as(name.as_str()) {
+                Ok(())=>(2,name.trim().to_string()),
+                Err(e)=>(6,e),
+            };
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();s.set_input_preset_status_key(key);s.set_input_preset_status_detail(detail.into());push_input_state(&core,&s);}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_preset_delete(move|| {
+            let Some(u)=weak.upgrade() else {return};
+            let s=u.global::<BridgeState>();
+            let idx=s.get_input_preset_index();
+            let name=if idx>=0 {s.get_input_preset_options().row_data(idx as usize).map(|c|c.id.to_string())}else{None};
+            let (key,detail)=match name {
+                Some(name)=>match core.input_preset_delete(&name) {
+                    Ok(true)=>(3,name),
+                    Ok(false)=>(6,"unknown preset".into()),
+                    Err(e)=>(6,e),
+                },
+                None=>(6,if s.get_language()=="pt-BR" {"Selecione uma predefinição primeiro.".to_string()}else{"Select a preset first.".to_string()}),
+            };
+            s.set_input_preset_status_key(key);s.set_input_preset_status_detail(detail.into());
+            push_input_state(&core,&s);
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_preset_export(move|| {
+            let Some(u)=weak.upgrade() else {return};
+            let s=u.global::<BridgeState>();
+            let pt=s.get_language()=="pt-BR";
+            let (key,detail)=match core.input_preset_export() {
+                Ok((_,path))=>(4,format!("{} {path}",if pt {"Predefinições exportadas para"}else{"Presets exported to"})),
+                Err(e)=>(6,e),
+            };
+            s.set_input_preset_status_key(key);s.set_input_preset_status_detail(detail.into());
+            push_input_state(&core,&s);
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_preset_import(move|| {
+            let Some(u)=weak.upgrade() else {return};
+            let s=u.global::<BridgeState>();
+            let pt=s.get_language()=="pt-BR";
+            let (key,detail)=match core.input_preset_import() {
+                Ok((imported,skipped))=>(5,if pt {format!("{imported} predefinições importadas · {skipped} ignoradas")}else{format!("{imported} presets imported · {skipped} skipped")}),
+                Err(e)=>(6,e),
+            };
+            s.set_input_preset_status_key(key);s.set_input_preset_status_detail(detail.into());
+            push_input_state(&core,&s);
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_options(move|source,hyst,debounce,deadzone,gain,edge| {
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                core.input_set_options(s.get_sel_hand(),s.get_sel_target(),source,hyst,debounce,deadzone,gain,edge);
+                s.set_gesture_generation(s.get_gesture_generation()+1);}
+        });
+    }
+    {
+        let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_diagram_select(move|hand,part| {
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                // Structural Full-ownership: skeleton-locked rows (everything
+                // except system 12/13 and curls 20..24) are skipped while
+                // Full is active so the editor never opens on a locked row.
+                let full=s.get_input_full();
+                let rows:Vec<i32>=(0..25).filter(|&t|gestures::GestureStore::target_part(t)==part)
+                    .filter(|&t|!full||(t==12||t==13||t>=20)).collect();
+                let next=if s.get_sel_hand()==hand && s.get_input_has_selection() {
+                    rows.iter().position(|&t|t==s.get_sel_target()).map(|i|rows[(i+1)%rows.len()])
+                }else{None};
+                if let Some(t)=next.or_else(||rows.first().copied()) {s.invoke_select_gesture_target(hand,t);s.set_editor_open(false);}
             }
         });
     }
@@ -640,10 +779,21 @@ fn seed_staged_ui(ui: &MainWindow, core: &AppCore) {
     state.set_network_monitor(audio.network_monitor);
     push_audio_state(core, &state);
     // Controls tab: persisted gesture store → UI (loaded state = applied).
-    let (input_mode, mirror) = core.gesture_seed();
-    state.set_input_mode(input_mode);
-    state.set_gesture_mirror(mirror);
+    push_input_state(core,&state);
     state.set_controls_applied(true);
+}
+fn push_input_state(core:&AppCore,state:&BridgeState) {
+    let (store,live,error,tracked,undo)=core.input_ui();
+    state.set_input_capacitive(store.capacitive);state.set_input_full(store.full);
+    state.set_gesture_mirror(store.mirror);state.set_input_conflict(store.conflict());
+    state.set_input_error(error.into());state.set_input_tracked(tracked);state.set_input_can_undo(undo);
+    state.set_input_live(std::rc::Rc::new(slint::VecModel::from(live)).into());
+    state.set_input_sources(std::rc::Rc::new(slint::VecModel::from((-1..12).map(|i|ChoiceItem{id:i.to_string().into(),label:"".into(),detail:"".into(),enabled:true}).collect::<Vec<_>>())).into());
+    let (presets,current)=core.input_presets_ui();
+    state.set_input_preset_options(std::rc::Rc::new(slint::VecModel::from(presets.iter().map(|(n,builtin)|ChoiceItem{id:n.clone().into(),label:"".into(),detail:(if *builtin {"builtin"}else{"custom"}).into(),enabled:true}).collect::<Vec<_>>())).into());
+    state.set_input_preset_index(presets.iter().position(|(n,_)|*n==current).map(|i|i as i32).unwrap_or(-1));
+    state.set_input_preset_current_builtin(presets.iter().find(|(n,_)|*n==current).map(|(_,b)|*b).unwrap_or(true));
+    state.set_gesture_generation(state.get_gesture_generation()+1);
 }
 /// Starts the two hub pollers: a 50ms fast loop for stats/preview frames and
 /// a 1s slow loop for the log view plus driver presence. Both leaked timers.
@@ -654,6 +804,7 @@ fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
         let fast_core = core.clone();
         fast.start(TimerMode::Repeated, Duration::from_millis(50), move || {
             poll_stats(&fast_core, &weak);
+            if let Some(u)=weak.upgrade(){push_input_state(&fast_core,&u.global::<BridgeState>());}
         });
     }
     Box::leak(Box::new(fast));

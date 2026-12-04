@@ -9,6 +9,7 @@
 #include "CardboardWire.h"
 #include "H264Utils.h"
 #include "GripLimit.h"
+#include "controller_input_tests.h"
 // --- grip limit -----------------------------------------------------------------
 // SteamVR reads the grip limit as both the curl/splay reference and the ceiling
 // on skeletal motion. Left null, SteamVR substitutes the Index controller's
@@ -120,13 +121,7 @@ static const float kPinchMaxDist = 0.045f;
 
 struct WireBone { float pos[3]; float rot[4]; };
 struct WireHand { WireBone bones[31]; };
-// Mirror of the constants HandDriver sets on its property container.
-static const char* kControllerTypeContract = "knuckles";
-static const char* kInputProfileContract = "{indexcontroller}/input/index_controller_profile.json";
-static const char* kRenderModelLeftContract = "{indexcontroller}/rendermodels/valve_controller_knu_1_0_left";
-static const char* kRenderModelRightContract = "{indexcontroller}/rendermodels/valve_controller_knu_1_0_right";
-// Finger curl paths, in index..pinky order. Valve's knuckles input profile declares these
-// four and no thumb, so any other spelling silently stops resolving.
+// Legacy curl leaf spellings remain valid on the controller profile.
 static const char* kFingerPathContract[4] = {
     "/input/finger/index", "/input/finger/middle", "/input/finger/ring", "/input/finger/pinky",
 };
@@ -311,22 +306,6 @@ static void test_finger_paths_match_the_knuckles_profile() {
         assert(strcmp(kFingerPathContract[f], expected[f]) == 0);
     }
     printf("PASS: finger curl paths match the knuckles profile\n");
-}
-
-static void test_hand_device_keeps_its_binding_profile_and_render_model() {
-    // game - from the controller type, so an edit here silently changes what the whole system
-    // believes the device is. knuckles is the only type every one of those ships a
-    // skeleton-aware binding for.
-    assert(strcmp(kControllerTypeContract, "knuckles") == 0);
-    assert(strcmp(kInputProfileContract,
-                  "{indexcontroller}/input/index_controller_profile.json") == 0);
-    // The render model is not cosmetic and the path must be driver-qualified: unqualified, SteamVR
-    // resolves it under this driver's own resource root, finds nothing, and draws nothing at all.
-    assert(strcmp(kRenderModelLeftContract,
-                  "{indexcontroller}/rendermodels/valve_controller_knu_1_0_left") == 0);
-    assert(strcmp(kRenderModelRightContract,
-                  "{indexcontroller}/rendermodels/valve_controller_knu_1_0_right") == 0);
-    printf("PASS: hand keeps its binding profile and render model\n");
 }
 
 static void test_port_constants() {
@@ -863,6 +842,7 @@ static void test_phone_timeout_keeps_active_target() {
     printf("PASS: phone timeout does NOT clear active target\n");
 }
 int main() {
+    controller_input_tests::Run();
     printf("=== Driver wire protocol tests ===\n\n");
     test_grip_limit_is_a_closed_fist();
     test_grip_limit_sides_are_mirrored();
@@ -871,7 +851,6 @@ int main() {
     test_finger_curl_is_zero_on_a_straight_hand();
     test_finger_curl_reaches_one_at_the_grip_limit();
     test_finger_paths_match_the_knuckles_profile();
-    test_hand_device_keeps_its_binding_profile_and_render_model();
     test_port_constants();
     test_cardboard_cap_string();
     test_discovery_ack_string();
