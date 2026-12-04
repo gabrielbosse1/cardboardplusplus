@@ -1,5 +1,6 @@
 package com.google.cardboard.video;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -110,6 +111,47 @@ public final class H264NalParser {
         return null;
     }
 
+    /**
+     * Scans an Annex-B access unit in place inside a ByteBuffer without
+     * copying it, writing the first NAL of the given type (including its start
+     * code) into {@code scratch} and returning the NAL length, or -1 when the
+     * AU holds no such NAL or the NAL exceeds {@code scratch.length}. Mirrors
+     * the byte-array {@link #extractNal}: the first match ends at the next
+     * start code or at {@code length}.
+     */
+    public static int extractNal(ByteBuffer buf, int length, int nalType, byte[] scratch) {
+        if (buf == null || length <= 0 || scratch == null || scratch.length == 0) {
+            return -1;
+        }
+        int limit = Math.min(length, buf.limit());
+        int i = 0;
+        while (i + 2 < limit) {
+            int sc = startCodeLenAt(buf, limit, i);
+            if (sc == 0) {
+                i++;
+                continue;
+            }
+            if (i + sc >= limit) {
+                break;
+            }
+            int type = buf.get(i + sc) & 0x1F;
+            if (type == nalType) {
+                int next = findNextStartAt(buf, limit, i + sc);
+                int end = (next < 0) ? limit : next;
+                int nalLen = end - i;
+                if (nalLen > scratch.length) {
+                    return -1;
+                }
+                for (int k = 0; k < nalLen; k++) {
+                    scratch[k] = buf.get(i + k);
+                }
+                return nalLen;
+            }
+            i += sc;
+        }
+        return -1;
+    }
+
     private static int startCodeLen(byte[] d, int limit, int i) {
         if (i + 3 < limit && d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 0 && d[i + 3] == 1) {
             return 4;
@@ -123,6 +165,26 @@ public final class H264NalParser {
     private static int findNextStart(byte[] d, int limit, int from) {
         for (int i = Math.max(0, from); i + 2 < limit; i++) {
             if (startCodeLen(d, limit, i) != 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int startCodeLenAt(ByteBuffer d, int limit, int i) {
+        if (i + 3 < limit && d.get(i) == 0 && d.get(i + 1) == 0 && d.get(i + 2) == 0
+                && d.get(i + 3) == 1) {
+            return 4;
+        }
+        if (i + 2 < limit && d.get(i) == 0 && d.get(i + 1) == 0 && d.get(i + 2) == 1) {
+            return 3;
+        }
+        return 0;
+    }
+
+    private static int findNextStartAt(ByteBuffer d, int limit, int from) {
+        for (int i = Math.max(0, from); i + 2 < limit; i++) {
+            if (startCodeLenAt(d, limit, i) != 0) {
                 return i;
             }
         }

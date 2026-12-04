@@ -28,6 +28,7 @@ public class VideoDecoder {
     private static final long KEYFRAME_DEQUEUE_TIMEOUT_US = 5_000L;
     private static final long FRAME_INTERVAL_US = 16_667L;
     private static final long UNCONFIGURED_KF_REQ_GAP_MS = 250L;
+    private static final int PARAM_SET_SCRATCH_LEN = 512;
 
     public interface OutputFormatListener {
         void onOutputVMaxChanged(float vMax);
@@ -52,6 +53,11 @@ public class VideoDecoder {
     private final AtomicInteger pendingSurfaceFrames = new AtomicInteger(0);
     private final float[] transformMatrix = new float[16];
     private volatile boolean firstOesFrameLatched = false;
+
+    // SPS/PPS extraction scratch for feedDirect; accessed only from the single
+    // native DecodeLoop thread that invokes feedDirect.
+    private final byte[] spsScratch = new byte[PARAM_SET_SCRATCH_LEN];
+    private final byte[] ppsScratch = new byte[PARAM_SET_SCRATCH_LEN];
 
     private long nextPtsUs = 0L;
     private volatile long lastFrameAtMs = 0L;
@@ -168,12 +174,13 @@ public class VideoDecoder {
         boolean needConfigureOrReconfigure = false;
 
         if (!configured || isKey) {
-            byte[] headerCopy = copyFromBuffer(buf, length);
-            candidateSps = H264NalParser.extractNal(headerCopy, 7);
-            candidatePps = H264NalParser.extractNal(headerCopy, 8);
+            // Locate SPS/PPS in place: only the (small) parameter-set NALs are
+            // copied into scratch, never the whole access unit.
+            int spsLen = H264NalParser.extractNal(buf, length, H264NalParser.NAL_SPS, spsScratch);
+            int ppsLen = H264NalParser.extractNal(buf, length, H264NalParser.NAL_PPS, ppsScratch);
 
             if (!configured) {
-                if (candidateSps == null || candidatePps == null) {
+                if (spsLen <= 0 || ppsLen <= 0) {
                     unconfiguredFramesSkipped.incrementAndGet();
                     long now = SystemClock.elapsedRealtime();
                     if (now - lastUnconfiguredKfReqMs >= UNCONFIGURED_KF_REQ_GAP_MS) {
@@ -182,14 +189,15 @@ public class VideoDecoder {
                     }
                     return;
                 }
+                candidateSps = Arrays.copyOf(spsScratch, spsLen);
+                candidatePps = Arrays.copyOf(ppsScratch, ppsLen);
                 needConfigureOrReconfigure = true;
-            } else if (candidateSps != null) {
-                boolean spsChanged = !Arrays.equals(candidateSps, lastSps);
-                boolean ppsChanged = candidatePps != null && !Arrays.equals(candidatePps, lastPps);
+            } else if (spsLen > 0) {
+                boolean spsChanged = !nalsEqual(spsScratch, spsLen, lastSps);
+                boolean ppsChanged = ppsLen > 0 && !nalsEqual(ppsScratch, ppsLen, lastPps);
                 if (spsChanged || ppsChanged) {
-                    if (candidatePps == null) {
-                        candidatePps = lastPps;
-                    }
+                    candidateSps = Arrays.copyOf(spsScratch, spsLen);
+                    candidatePps = (ppsLen > 0) ? Arrays.copyOf(ppsScratch, ppsLen) : lastPps;
                     if (candidatePps != null) {
                         needConfigureOrReconfigure = true;
                     }
@@ -480,18 +488,23 @@ public class VideoDecoder {
         }
     }
 
-    private static byte[] copyFromBuffer(ByteBuffer buf, int length) {
-        byte[] copy = new byte[length];
-        ByteBuffer dup = buf.duplicate();
-        dup.position(0);
-        dup.limit(length);
-        dup.get(copy);
-        return copy;
+    /** Compares a scratch NAL against the stored parameter set without allocating. */
+    private static boolean nalsEqual(byte[] scratch, int len, byte[] stored) {
+        if (stored == null || stored.length != len) {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
+            if (scratch[i] != stored[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public float[] getTransformMatrixSnapshot() {
         return Arrays.copyOf(transformMatrix, 16);
     }
+
 
     public float getTexVMax() {
         return texVMax;
