@@ -956,7 +956,11 @@ pub fn compute_world_bones_with_palm(
         Some(p) if vnorm(p) > 1e-9 => {
             // The slot already resolves the normal's hemisphere. Re-orienting
             // it from the moving thumb here flips a flat hand at dot == 0.
-            Some(vnormalize([p[0], -p[1], -p[2]]))
+            let n=vnormalize([p[0], -p[1], -p[2]]);
+            // Stateless callers may supply an unoriented plane; preserve that
+            // API. Tracked callers supply the slot's resolved hemisphere.
+            let thumb=vnormalize(vsub(positions[BONE_THUMB0],positions[BONE_WRIST]));
+            Some(if prev_orientations.is_none() && vdot(n,thumb)>0. {n.map(|x|-x)}else{n})
         }
         _ => palm_plane_normal(&positions),
     };
