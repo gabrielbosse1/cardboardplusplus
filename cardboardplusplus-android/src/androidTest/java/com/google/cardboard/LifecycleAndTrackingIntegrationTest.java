@@ -18,6 +18,7 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
+import com.google.cardboard.camera.CameraController;
 import com.google.cardboard.core.AppConstants;
 import com.google.cardboard.diagnostics.DiagnosticsCollector;
 import com.google.cardboard.network.PeerAddressResolver;
@@ -141,7 +142,7 @@ public class LifecycleAndTrackingIntegrationTest {
         yuvReader.setOnImageAvailableListener(reader -> {
             Image img = null;
             try {
-                img = reader.acquireLatestImage();
+                img = CameraController.acquireLatestPreservingInFlight(reader);
                 if (img != null) {
                     boolean taken = streamer.onFrame(img);
                     if (taken) {

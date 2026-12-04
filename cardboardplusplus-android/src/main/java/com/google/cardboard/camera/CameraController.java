@@ -241,6 +241,34 @@ public class CameraController {
         }
     }
 
+    /**
+     * Acquires the newest queued image without closing images that earlier
+     * acquisitions handed to an asynchronous consumer: acquireLatestImage
+     * closes every open image except the one it returns, including images a
+     * consumer is still reading.
+     */
+    public static Image acquireLatestPreservingInFlight(ImageReader reader) {
+        Image newest;
+        try {
+            newest = reader.acquireNextImage();
+        } catch (IllegalStateException ignored) {
+            return null;
+        }
+        if (newest == null) {
+            return null;
+        }
+        try {
+            Image next;
+            while ((next = reader.acquireNextImage()) != null) {
+                newest.close();
+                newest = next;
+            }
+        } catch (IllegalStateException ignored) {
+            // Every reader slot is held; the newest image acquired so far wins.
+        }
+        return newest;
+    }
+
     private void createCaptureSession() {
         Surface previewSurf = cameraSurface;
         if (cameraDevice == null || previewSurf == null || !previewSurf.isValid()) {
@@ -254,7 +282,7 @@ public class CameraController {
                         Image image = null;
                         boolean taken = false;
                         try {
-                            image = reader.acquireLatestImage();
+                            image = acquireLatestPreservingInFlight(reader);
                             if (image == null) {
                                 return;
                             }
