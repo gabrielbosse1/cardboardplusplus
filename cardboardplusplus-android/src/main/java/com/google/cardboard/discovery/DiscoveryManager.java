@@ -1,224 +1,328 @@
 package com.google.cardboard.discovery;
+
+import android.os.SystemClock;
 import android.util.Log;
 import com.google.cardboard.core.AppConstants;
 import com.google.cardboard.core.DebugLog;
+import com.google.cardboard.diagnostics.DiagnosticsCollector;
 import com.google.cardboard.network.NetworkUtils;
+import com.google.cardboard.network.PeerAddressResolver;
 import com.google.cardboard.settings.AppSettings;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
-// UDP discovery owner in discovery/; VrActivity starts/stops it and VideoManager pokes it on video stall.
-public class DiscoveryManager {
-  private static final String TAG = DiscoveryManager.class.getSimpleName();
-  private static final DebugLog DBG = new DebugLog(TAG);
-  private static final String DISCOVERY_MESSAGE = AppConstants.DISCOVERY_MESSAGE;
-  private static final String ACK_RESPONSE = AppConstants.DISCOVERY_ACK;
-  private static final String CAP_PREFIX = AppConstants.CAP_PREFIX;
-  private static final int CAP_SEND_ATTEMPTS = 3;
-  private static final long CAP_SEND_GAP_MS = 500;
-  // Post-ACK cadence. Must stay well under the driver's phone timeout
-  // (kPhoneTimeoutMs = 5000 ms in the driver's Discovery.cpp): the driver drops
-  // the video data target once no packet arrives from the phone for that long,
-  // which would cut video until the next heartbeat.
-  static final long HEARTBEAT_INTERVAL_MS = 2000;
-  private final AppSettings appSettings;
-  private static final int FALLBACK_AFTER_FAILURES = 5;
-  private volatile boolean broadcasting = false;
-  private Thread discoveryThread = null;
-  private volatile DatagramSocket liveSocket;
-  private volatile InetAddress lastDriverAddr;
-  private volatile int capWidth;
-  private volatile int capHeight;
-  private String cachedIp;
-  private InetAddress cachedAddr;
-  // Session-scoped fallback: after FALLBACK_AFTER_FAILURES misses from a
-  // configured unicast IP, target broadcasts WITHOUT erasing the saved
-  // setting, so transient misses (e.g. while the PC reboots) never lose the
-  // user's PC address. Cleared on any ACK.
-  private volatile boolean forceBroadcast = false;
-  public InetAddress getLastDriverAddress() { return lastDriverAddr; }
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicLong;
 
-  // Stores settings for PC-IP resolution; called from VrActivity.onCreate on the UI thread.
-  public DiscoveryManager(AppSettings appSettings) {
-    this.appSettings = appSettings;
-  }
-  // Caches the hardware decode size for CAP announcements; called from VrActivity's decoder-cap thread.
-  public void setDecoderCap(int width, int height) {
-    this.capWidth = width;
-    this.capHeight = height;
-  }
-  // Starts the broadcast-until-ACK loop; called from VrActivity startSession on the UI thread.
-  public void startDiscovery() {
-    if (discoveryThread != null && discoveryThread.isAlive()) {
-      return;
+/**
+ * Broadcasts CARDBOARD_DISCOVERY on UDP port 42070, drains driver ACK and
+ * CARDBOARD_CAP responses, maintains driver heartbeat within the 5s timeout,
+ * and announces phone decoder bounds.
+ */
+public class DiscoveryManager {
+
+    private static final String TAG = DiscoveryManager.class.getSimpleName();
+    private static final DebugLog DBG = new DebugLog(TAG);
+
+    private static final String DISCOVERY_MESSAGE = AppConstants.DISCOVERY_MESSAGE;
+    private static final String ACK_RESPONSE = AppConstants.DISCOVERY_ACK;
+    private static final String CAP_PREFIX = AppConstants.CAP_PREFIX;
+
+    private static final int CAP_SEND_ATTEMPTS = 3;
+    private static final long CAP_SEND_GAP_MS = 500;
+    static final long HEARTBEAT_INTERVAL_MS = 2000;
+    private static final int FALLBACK_AFTER_FAILURES = 5;
+    private static final int DRAIN_TIMEOUT_MS = 20;
+    private static final int MAX_DRAIN_PACKETS = 16;
+
+    private final AppSettings appSettings;
+    private volatile PeerAddressResolver peerResolver;
+
+    private volatile boolean broadcasting = false;
+    private Thread discoveryThread = null;
+    private Thread capBurstThread = null;
+    private volatile DatagramSocket liveSocket;
+    private volatile InetAddress lastDriverAddr;
+    private volatile int capWidth;
+    private volatile int capHeight;
+    private String cachedIp;
+    private InetAddress cachedAddr;
+    private volatile boolean forceBroadcast = false;
+
+    private final AtomicLong discoverySentCount = new AtomicLong();
+    private final AtomicLong ackReceivedCount = new AtomicLong();
+    private final AtomicLong capSentCount = new AtomicLong();
+
+    public DiscoveryManager(AppSettings appSettings) {
+        this.appSettings = appSettings;
     }
-    broadcasting = true;
-    discoveryThread =
-        new Thread(
-            () -> {
-              try (DatagramSocket socket = new DatagramSocket()) {
-                socket.setBroadcast(true);
-                socket.setSoTimeout(1000);
-                liveSocket = socket;
-                try {
-                  broadcastUntilAck(
-                      socket, DISCOVERY_MESSAGE.getBytes(), new byte[64]);
-                } finally {
-                  if (liveSocket == socket) liveSocket = null;
-                }
-              } catch (Exception e) {
-                Log.e(TAG, "Discovery error: " + e.getMessage());
-              }
-            });
-    discoveryThread.start();
-  }
-  // Sends one discovery plus CAP burst on the live socket; called from VideoManager's watchdog reconnect hook.
-  public void pokeNow() {
-    DatagramSocket socket = liveSocket;
-    InetAddress driverAddr = lastDriverAddr;
-    if (socket == null || socket.isClosed()) {
-      startDiscovery();
-      return;
+
+    public void setPeerAddressResolver(PeerAddressResolver resolver) {
+        this.peerResolver = resolver;
     }
-    try {
-      String configuredIp = appSettings.getPcIp();
-      InetAddress target = resolveTarget(configuredIp);
-      byte[] discovery = DISCOVERY_MESSAGE.getBytes();
-      socket.send(new DatagramPacket(discovery, discovery.length, target,
-          AppConstants.UDP_DISCOVERY_PORT));
-      InetAddress capTarget = (driverAddr != null) ? driverAddr : target;
-      sendCapBurst(socket, capTarget);
-    } catch (Exception e) {
-      Log.w(TAG, "Discovery poke failed: " + e.getMessage());
+
+    public boolean shouldForceBroadcast() {
+        return forceBroadcast;
     }
-  }
-  // Demands an IDR from the driver; consumed by its discovery path, which arms
-  // a one-shot forced keyframe. Used after decoder-side loss, where the wire is
-  // intact but the decoder has lost its reference frames.
-  public void requestKeyframe() {
-    DatagramSocket socket = liveSocket;
-    InetAddress driverAddr = lastDriverAddr;
-    if (socket == null || socket.isClosed() || driverAddr == null) {
-      return;
+
+    public InetAddress getLastDriverAddress() {
+        return lastDriverAddr;
     }
-    try {
-      byte[] req = AppConstants.KEYFRAME_REQ.getBytes();
-      socket.send(new DatagramPacket(req, req.length, driverAddr,
-          AppConstants.UDP_DISCOVERY_PORT));
-      DBG.i("Sent KEYFRAME_REQ to %s", driverAddr.getHostAddress());
-    } catch (Exception e) {
-      Log.w(TAG, "KEYFRAME_REQ failed: " + e.getMessage());
+
+    public void setDecoderCap(int width, int height) {
+        this.capWidth = width;
+        this.capHeight = height;
     }
-  }
-  // Halts broadcasting and joins the worker; called from VrActivity.onPause on the UI thread.
-  public void stopDiscovery() {
-    broadcasting = false;
-    lastDriverAddr = null;
-    Thread t = discoveryThread;
-    discoveryThread = null;
-    liveSocket = null;
-    if (t != null) {
-      t.interrupt();
-      Thread reaper = new Thread(
-          () -> {
-            try {
-              t.join(2000);
-            } catch (InterruptedException ignored) {
-            }
-          });
-      reaper.setDaemon(true);
-      reaper.start();
+
+    public synchronized void startDiscovery() {
+        if (discoveryThread != null && discoveryThread.isAlive()) {
+            return;
+        }
+        broadcasting = true;
+        discoveryThread = new Thread(
+                () -> {
+                    try (DatagramSocket socket = new DatagramSocket()) {
+                        socket.setBroadcast(true);
+                        socket.setSoTimeout(AppConstants.DISCOVERY_INTERVAL_MS);
+                        liveSocket = socket;
+                        try {
+                            broadcastUntilAck(
+                                    socket,
+                                    DISCOVERY_MESSAGE.getBytes(StandardCharsets.UTF_8),
+                                    new byte[256]);
+                        } finally {
+                            if (liveSocket == socket) {
+                                liveSocket = null;
+                            }
+                        }
+                    } catch (Exception e) {
+                        if (broadcasting) {
+                            Log.e(TAG, "Discovery error: " + e.getMessage());
+                        }
+                    }
+                },
+                "CbppDiscovery");
+        discoveryThread.setDaemon(true);
+        discoveryThread.start();
     }
-  }
-  // Broadcasts discovery and backs off to heartbeat after ACK; runs on the discovery thread.
-  private void broadcastUntilAck(DatagramSocket socket, byte[] sendData, byte[] recvBuffer) {
-    int ackCount = 0;
-    int consecutiveFailures = 0;
-    long lastAckMs = 0;
-    try {
-      while (broadcasting) {
-        String configuredIp = appSettings.getPcIp();
-        InetAddress target = resolveTarget(configuredIp);
-        DatagramPacket sendPacket =
-            new DatagramPacket(
-                sendData,
-                sendData.length,
-                target,
-                AppConstants.UDP_DISCOVERY_PORT);
-        socket.send(sendPacket);
-        DBG.d("Discovery sent to %s", sendPacket.getAddress().getHostAddress());
+
+    public void pokeNow() {
+        DatagramSocket socket = liveSocket;
+        InetAddress driverAddr = lastDriverAddr;
+        if (socket == null || socket.isClosed()) {
+            startDiscovery();
+            return;
+        }
         try {
-          DatagramPacket recvPacket = new DatagramPacket(recvBuffer, recvBuffer.length);
-          socket.receive(recvPacket);
-          String response = new String(recvPacket.getData(), 0, recvPacket.getLength());
-          DBG.d("Discovery response: %s from %s", response, recvPacket.getAddress());
-          if (ACK_RESPONSE.equals(response)) {
-            Log.i(TAG, "Discovery successful, driver connected");
-            consecutiveFailures = 0;
-            forceBroadcast = false;
-            lastAckMs = System.currentTimeMillis();
-            lastDriverAddr = recvPacket.getAddress();
-            ackCount++;
-            if (capWidth > 0 && capHeight > 0 && ackCount % 60 == 1) {
-              final InetAddress driverAddr = recvPacket.getAddress();
-              Thread capThread = new Thread(() -> sendCapBurst(socket, driverAddr));
-              capThread.setDaemon(true);
-              capThread.start();
+            String configuredIp = appSettings.getPcIp();
+            InetAddress target = resolveTarget(configuredIp);
+            byte[] discovery = DISCOVERY_MESSAGE.getBytes(StandardCharsets.UTF_8);
+            socket.send(new DatagramPacket(
+                    discovery, discovery.length, target, AppConstants.UDP_DISCOVERY_PORT));
+            discoverySentCount.incrementAndGet();
+            InetAddress capTarget = (driverAddr != null) ? driverAddr : target;
+            if (capWidth > 0 && capHeight > 0) {
+                startCapBurstAsync(socket, capTarget);
             }
-          }
         } catch (Exception e) {
-          if (configuredIp != null && !configuredIp.isEmpty()) {
-            consecutiveFailures++;
-            if (consecutiveFailures >= FALLBACK_AFTER_FAILURES && !forceBroadcast) {
-              Log.w(TAG, "No ACK from " + configuredIp + " after " + consecutiveFailures
-                  + " attempts, falling back to broadcast discovery"
-                  + " (saved PC IP kept; any ACK restores unicast)");
-              forceBroadcast = true;
-              consecutiveFailures = 0;
-              cachedAddr = null; // re-resolve next iteration
-            }
-          }
+            Log.w(TAG, "Discovery poke failed: " + e.getMessage());
         }
-        if (!broadcasting) break;
-        boolean ackedRecently = ackCount > 0
-            && (System.currentTimeMillis() - lastAckMs) < HEARTBEAT_INTERVAL_MS;
+    }
+
+    public void requestKeyframe() {
+        DatagramSocket socket = liveSocket;
+        InetAddress driverAddr = lastDriverAddr;
+        if (socket == null || socket.isClosed() || driverAddr == null) {
+            return;
+        }
         try {
-          Thread.sleep(ackedRecently ? HEARTBEAT_INTERVAL_MS
-              : AppConstants.DISCOVERY_INTERVAL_MS);
-        } catch (InterruptedException e) {
-          break;
+            byte[] req = AppConstants.KEYFRAME_REQ.getBytes(StandardCharsets.UTF_8);
+            socket.send(new DatagramPacket(
+                    req, req.length, driverAddr, AppConstants.UDP_DISCOVERY_PORT));
+            DBG.i("Sent KEYFRAME_REQ to driver");
+        } catch (Exception e) {
+            Log.w(TAG, "KEYFRAME_REQ failed: " + e.getMessage());
         }
-      }
-    } catch (Exception e) {
-      Log.e(TAG, "Discovery error: " + e.getMessage());
     }
-  }
-  // Resolves and caches the unicast-or-broadcast target; called from the discovery thread and pokeNow.
-  private synchronized InetAddress resolveTarget(String configuredIp) throws Exception {
-    // Session fallback: broadcast while the configured IP is unresponsive;
-    // the saved setting itself is untouched and any ACK clears this flag.
-    String key = (forceBroadcast || configuredIp == null || configuredIp.trim().isEmpty())
-        ? "" : configuredIp.trim();
-    if (cachedAddr == null || !key.equals(cachedIp)) {
-      cachedAddr = NetworkUtils.getPcOrBroadcastAddress(key);
-      cachedIp = key;
+
+    public synchronized void stopDiscovery() {
+        broadcasting = false;
+        lastDriverAddr = null;
+        DatagramSocket sock = liveSocket;
+        liveSocket = null;
+        if (sock != null && !sock.isClosed()) {
+            sock.close();
+        }
+        Thread burst = capBurstThread;
+        capBurstThread = null;
+        if (burst != null) {
+            burst.interrupt();
+        }
+        Thread t = discoveryThread;
+        discoveryThread = null;
+        if (t != null) {
+            t.interrupt();
+            try {
+                t.join(1000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
-    return cachedAddr;
-  }
-  // Sends the decoder cap burst to the driver; called from the ACK path and pokeNow.
-  private void sendCapBurst(DatagramSocket socket, InetAddress driverAddr) {
-    String msg = CAP_PREFIX + capWidth + " " + capHeight;
-    byte[] data = msg.getBytes();
-    for (int i = 0; i < CAP_SEND_ATTEMPTS; i++) {
-      try {
-        socket.send(
-            new DatagramPacket(data, data.length, driverAddr, AppConstants.UDP_DISCOVERY_PORT));
-        DBG.i("Sent decoder cap to %s: %s", driverAddr.getHostAddress(), msg);
-        Thread.sleep(CAP_SEND_GAP_MS);
-      } catch (Exception e) {
-        Log.w(TAG, "Failed to send decoder cap", e);
-        break;
-      }
+
+    private void broadcastUntilAck(DatagramSocket socket, byte[] sendData, byte[] recvBuffer) {
+        int ackCount = 0;
+        int consecutiveFailures = 0;
+        long lastAckMs = 0;
+
+        while (broadcasting && !socket.isClosed()) {
+            String configuredIp = appSettings.getPcIp();
+            try {
+                InetAddress target = resolveTarget(configuredIp);
+                DatagramPacket sendPacket = new DatagramPacket(
+                        sendData, sendData.length, target, AppConstants.UDP_DISCOVERY_PORT);
+                socket.send(sendPacket);
+                discoverySentCount.incrementAndGet();
+            } catch (Exception e) {
+                if (!broadcasting || socket.isClosed()) {
+                    break;
+                }
+                DBG.w("Discovery send failed: " + e.getMessage());
+            }
+
+            boolean gotAckThisRound = false;
+            InetAddress ackSender = null;
+
+            try {
+                socket.setSoTimeout(AppConstants.DISCOVERY_INTERVAL_MS);
+                for (int i = 0; i < MAX_DRAIN_PACKETS && broadcasting && !socket.isClosed(); i++) {
+                    DatagramPacket recvPacket = new DatagramPacket(recvBuffer, recvBuffer.length);
+                    try {
+                        socket.receive(recvPacket);
+                    } catch (SocketTimeoutException timeout) {
+                        break;
+                    }
+                    String response = new String(
+                            recvPacket.getData(), 0, recvPacket.getLength(), StandardCharsets.UTF_8).trim();
+                    InetAddress sender = recvPacket.getAddress();
+                    if (ACK_RESPONSE.equals(response)) {
+                        gotAckThisRound = true;
+                        ackSender = sender;
+                    } else if (response.startsWith(CAP_PREFIX) && sender != null) {
+                        lastDriverAddr = sender;
+                        PeerAddressResolver resolver = peerResolver;
+                        if (resolver != null) {
+                            resolver.notePeerObserved(sender, "driver_cap");
+                        }
+                    }
+                    socket.setSoTimeout(DRAIN_TIMEOUT_MS);
+                }
+            } catch (Exception e) {
+                if (!broadcasting || socket.isClosed()) {
+                    break;
+                }
+            }
+
+            if (gotAckThisRound && ackSender != null) {
+                consecutiveFailures = 0;
+                forceBroadcast = false;
+                lastAckMs = SystemClock.elapsedRealtime();
+                lastDriverAddr = ackSender;
+                ackCount++;
+                ackReceivedCount.incrementAndGet();
+
+                PeerAddressResolver resolver = peerResolver;
+                if (resolver != null) {
+                    resolver.notePeerObserved(ackSender, "driver_ack");
+                }
+
+                if (capWidth > 0 && capHeight > 0 && ackCount % 60 == 1) {
+                    startCapBurstAsync(socket, ackSender);
+                }
+            } else if (configuredIp != null && !configuredIp.trim().isEmpty()) {
+                consecutiveFailures++;
+                if (consecutiveFailures >= FALLBACK_AFTER_FAILURES && !forceBroadcast) {
+                    Log.w(TAG, "No ACK from configured IP after " + consecutiveFailures
+                            + " attempts, temporarily falling back to broadcast");
+                    forceBroadcast = true;
+                    consecutiveFailures = 0;
+                    synchronized (this) {
+                        cachedAddr = null;
+                    }
+                    DiagnosticsCollector.getInstance().recordEvent(
+                            "discovery", "configured_ip_broadcast_fallback",
+                            "failures=" + FALLBACK_AFTER_FAILURES);
+                }
+            }
+
+            if (!broadcasting) {
+                break;
+            }
+            boolean ackedRecently = ackCount > 0
+                    && (SystemClock.elapsedRealtime() - lastAckMs) < HEARTBEAT_INTERVAL_MS;
+            try {
+                Thread.sleep(ackedRecently ? HEARTBEAT_INTERVAL_MS : AppConstants.DISCOVERY_INTERVAL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
     }
-  }
+
+    private synchronized InetAddress resolveTarget(String configuredIp) throws Exception {
+        String key = (forceBroadcast || configuredIp == null || configuredIp.trim().isEmpty())
+                ? "" : configuredIp.trim();
+        if (cachedAddr == null || !key.equals(cachedIp)) {
+            cachedAddr = NetworkUtils.getPcOrBroadcastAddress(key);
+            cachedIp = key;
+        }
+        return cachedAddr;
+    }
+
+    private void startCapBurstAsync(DatagramSocket socket, InetAddress driverAddr) {
+        if (capWidth <= 0 || capHeight <= 0 || driverAddr == null) {
+            return;
+        }
+        Thread prev = capBurstThread;
+        if (prev != null && prev.isAlive()) {
+            return;
+        }
+        final int w = capWidth;
+        final int h = capHeight;
+        Thread capThread = new Thread(() -> sendCapBurst(socket, driverAddr, w, h), "CbppCapBurst");
+        capThread.setDaemon(true);
+        capBurstThread = capThread;
+        capThread.start();
+    }
+
+    private void sendCapBurst(DatagramSocket socket, InetAddress driverAddr, int w, int h) {
+        String msg = CAP_PREFIX + w + " " + h;
+        byte[] data = msg.getBytes(StandardCharsets.UTF_8);
+        for (int i = 0; i < CAP_SEND_ATTEMPTS && broadcasting && !socket.isClosed(); i++) {
+            try {
+                socket.send(new DatagramPacket(
+                        data, data.length, driverAddr, AppConstants.UDP_DISCOVERY_PORT));
+                capSentCount.incrementAndGet();
+                if (i + 1 < CAP_SEND_ATTEMPTS) {
+                    Thread.sleep(CAP_SEND_GAP_MS);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (Exception e) {
+                break;
+            }
+        }
+    }
+
+    public String toDiagnosticsJson() {
+        return "{\"broadcasting\":" + broadcasting
+                + ",\"forceBroadcast\":" + forceBroadcast
+                + ",\"sent\":" + discoverySentCount.get()
+                + ",\"acks\":" + ackReceivedCount.get()
+                + ",\"capsSent\":" + capSentCount.get()
+                + ",\"capWidth\":" + capWidth
+                + ",\"capHeight\":" + capHeight + "}";
+    }
 }

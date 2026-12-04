@@ -8,4 +8,6 @@
         android:title="@string/set_pc_ip" />
     <item android:id="@+id/toggle_debug"
         android:title="@string/toggle_debug" />
+    <item android:id="@+id/export_diagnostics"
+        android:title="@string/export_diagnostics" />
 </menu>

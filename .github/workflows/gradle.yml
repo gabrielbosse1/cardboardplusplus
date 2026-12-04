@@ -8,14 +8,31 @@ on:
     branches: [ "master" ]
 
 jobs:
+  native-tests:
+    name: Android Native C++ & Sanitizer Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+    - name: Run native protocol, H.264 reassembler & Opus ASan+UBSan tests
+      run: |
+        set -o pipefail
+        bash scripts/run-android-native-tests.sh 2>&1 | tee native-tests.log
+    - name: Upload native test log on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: android-native-test-failure-logs
+        retention-days: 7
+        path: native-tests.log
+
   build:
+    name: Android Lint, Unit & Replay Tests, APK Build
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
-      # Debug keystore stored on GitHub as an encrypted secret, never in the
-      # repo. The committed file remains a local fallback so secret-less
-      # builds still work; CI prefers the secret for a stable signature.
       CBPP_DEBUG_KEYSTORE_B64: ${{ secrets.CBPP_DEBUG_KEYSTORE_B64 }}
       CBPP_DEBUG_STORE_PASSWORD: ${{ secrets.CBPP_DEBUG_STORE_PASSWORD }}
       CBPP_DEBUG_KEY_PASSWORD: ${{ secrets.CBPP_DEBUG_KEY_PASSWORD }}
@@ -23,7 +40,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
-        fetch-depth: 0 # versionCode/Name come from rev-list --count
+        fetch-depth: 0
     - name: Set up JDK 17
       uses: actions/setup-java@v4
       with:
@@ -42,29 +59,50 @@ jobs:
         ls -l "$RUNNER_TEMP/cbpp-debug.keystore"
         echo "path=$RUNNER_TEMP/cbpp-debug.keystore" >> "$GITHUB_OUTPUT"
 
-    - name: Run unit tests
+    - name: Run Android Lint
       env:
         CBPP_DEBUG_KEYSTORE: ${{ steps.debug-keystore.outputs.path }}
         CBPP_DEBUG_STORE_PASSWORD: ${{ env.CBPP_DEBUG_STORE_PASSWORD }}
         CBPP_DEBUG_KEY_PASSWORD: ${{ env.CBPP_DEBUG_KEY_PASSWORD }}
       run: |
-        ./gradlew testDebugUnitTest 2>&1 | tee test.log
-        exit ${PIPESTATUS[0]}
+        set -o pipefail
+        ./gradlew :app:lintDebug 2>&1 | tee -a test.log
+
+    - name: Run unit & protocol replay tests
+      env:
+        CBPP_DEBUG_KEYSTORE: ${{ steps.debug-keystore.outputs.path }}
+        CBPP_DEBUG_STORE_PASSWORD: ${{ env.CBPP_DEBUG_STORE_PASSWORD }}
+        CBPP_DEBUG_KEY_PASSWORD: ${{ env.CBPP_DEBUG_KEY_PASSWORD }}
+      run: |
+        set -o pipefail
+        ./gradlew testDebugUnitTest 2>&1 | tee -a test.log
+        python3 - <<'PY'
+        import glob, sys, xml.etree.ElementTree as ET
+        files = sorted(glob.glob("cardboardplusplus-android/build/test-results/testDebugUnitTest/*.xml"))
+        if not files:
+            sys.exit("ERROR: No unit test XML reports generated")
+        total = sum(int(ET.parse(f).getroot().attrib.get("tests", "0")) for f in files)
+        skipped = sum(int(ET.parse(f).getroot().attrib.get("skipped", "0")) for f in files)
+        print(f"Unit & replay test summary: total={total} skipped={skipped}")
+        if total < 40 or skipped > 0:
+            sys.exit(f"ERROR: Unexpected unit test totals: total={total} skipped={skipped}")
+        PY
+
+    - name: Build Debug & AndroidTest APKs
+      env:
+        CBPP_DEBUG_KEYSTORE: ${{ steps.debug-keystore.outputs.path }}
+        CBPP_DEBUG_STORE_PASSWORD: ${{ env.CBPP_DEBUG_STORE_PASSWORD }}
+        CBPP_DEBUG_KEY_PASSWORD: ${{ env.CBPP_DEBUG_KEY_PASSWORD }}
+      run: |
+        set -o pipefail
+        ./gradlew assembleDebug assembleDebugAndroidTest 2>&1 | tee -a test.log
 
     - name: Test failure annotations
       if: failure()
       run: |
-        # Capture the full "What went wrong" error block with context.
-        awk '/What went wrong/{p=1} p{print} /Try:/{if(p)exit}' test.log 2>/dev/null | head -30 | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+        grep -a -m 25 -E '\.java:[0-9]+: error:|FAILED|AssertionError|What went wrong' test.log 2>/dev/null | while IFS= read -r line; do echo "::error::${line:0:220}"; done
         echo "::error::--- full tail ---"
         tail -40 test.log 2>/dev/null | while IFS= read -r line; do echo "::error::${line:0:220}"; done
-
-    - name: Build APK
-      env:
-        CBPP_DEBUG_KEYSTORE: ${{ steps.debug-keystore.outputs.path }}
-        CBPP_DEBUG_STORE_PASSWORD: ${{ env.CBPP_DEBUG_STORE_PASSWORD }}
-        CBPP_DEBUG_KEY_PASSWORD: ${{ env.CBPP_DEBUG_KEY_PASSWORD }}
-      run: ./gradlew assembleDebug
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
@@ -72,14 +110,20 @@ jobs:
         name: app-debug
         path: cardboardplusplus-android/build/outputs/apk/debug/app-debug.apk
 
+    - name: Upload unit & lint failure reports
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: android-unit-lint-failure-diagnostics
+        retention-days: 7
+        path: |
+          test.log
+          cardboardplusplus-android/build/test-results/testDebugUnitTest/
+          cardboardplusplus-android/build/reports/tests/testDebugUnitTest/
+          cardboardplusplus-android/build/reports/lint-results-debug.*
+
   audio-emulator:
-    # End-to-end PC -> phone audio on a real Android emulator: a private
-    # PulseAudio daemon plays a tone into its default sink; the *product*
-    # Bridge downlink captures that sink's monitor, Opus-encodes it and
-    # sends it over UDP (redirected into the emulator); the *product*
-    # AudioReceiver decodes it with the bundled libopus (JNI) and writes it
-    # to a real AudioTrack. A second instrumented test feeds pre-encoded
-    # Opus datagrams directly, and the JVM wire tests cover the mic uplink.
+    name: Android Emulator E2E (Video GLES, Mode Isolation, Audio & Lifecycle)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -105,6 +149,13 @@ jobs:
     - name: Install PulseAudio and Bridge build dependencies
       run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev pulseaudio pulseaudio-utils
     - uses: dtolnay/rust-toolchain@stable
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          bridge/target
+        key: ${{ runner.os }}-cargo-audio-fixture-${{ hashFiles('bridge/Cargo.lock') }}
     - name: Build host audio fixture (--locked)
       run: cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test pulse_to_android --no-run
     - name: Start private PulseAudio
@@ -118,7 +169,7 @@ jobs:
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
         sudo udevadm control --reload-rules
         sudo udevadm trigger --name-match=kvm
-    - name: Bridge capture -> UDP -> Android AudioTrack (emulator)
+    - name: Run Android Emulator E2E Validation Suite
       uses: reactivecircus/android-emulator-runner@v2
       with:
         api-level: 29
@@ -129,9 +180,7 @@ jobs:
     - name: Emulator test evidence
       if: always()
       run: |
-        [ -f /tmp/cbpp-connected.log ] && grep -a -E 'Starting [0-9]+ tests|Finished [0-9]+ tests|tests? (completed|skipped|failed)|SKIPPED|FAILED|BUILD (SUCCESSFUL|FAILED)' /tmp/cbpp-connected.log | head -8 | while IFS= read -r line; do echo "::notice title=Emulator run::${line:0:200}"; done
-        find . -path '*androidTest-results*' -name '*.xml' -print0 2>/dev/null | while IFS= read -r -d '' x; do
-          # One line per test case: name, plus SKIPPED/FAILED when the case has such a child.
+        find /tmp/cbpp-e2e-reports -name '*.xml' -print0 2>/dev/null | sort -z | while IFS= read -r -d '' x; do
           python3 - "$x" <<'PY'
         import sys, xml.etree.ElementTree as ET
         root = ET.parse(sys.argv[1]).getroot()
@@ -144,14 +193,99 @@ jobs:
         PY
         done
         [ -f /tmp/cbpp-host-audio.log ] && grep -a -E 'test result:|^test ' /tmp/cbpp-host-audio.log | head -4 | while IFS= read -r line; do echo "::notice title=Host capture fixture::${line:0:200}"; done || true
+    - name: Redact and upload emulator failure diagnostics
+      if: failure()
+      run: |
+        mkdir -p /tmp/cbpp-failure-bundle
+        cp -R /tmp/cbpp-e2e-reports/. /tmp/cbpp-failure-bundle/ 2>/dev/null || true
+        cp /tmp/cbpp-connected*.log /tmp/cbpp-host-audio.log /tmp/cbpp-failure-bundle/ 2>/dev/null || true
+        python3 - <<'PY'
+        import glob, re
+        ip_re = re.compile(r'\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b')
+        mac_re = re.compile(r'\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b')
+        for path in glob.glob("/tmp/cbpp-failure-bundle/**/*", recursive=True):
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    txt = f.read()
+                txt = mac_re.sub("<redacted-mac>", ip_re.sub("<redacted-ip>", txt))
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(txt)
+            except IsADirectoryError:
+                pass
+        PY
+    - name: Upload redacted emulator failure bundle
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: android-emulator-failure-diagnostics
+        retention-days: 7
+        path: /tmp/cbpp-failure-bundle/
     - name: Emulator failure annotations
       if: failure()
       run: |
-        for f in /tmp/cbpp-host-audio.log /tmp/cbpp-connected.log; do
-          [ -f "$f" ] || continue
-          grep -a -m 10 -E 'FAILED|AssertionError|Exception|panicked|error' "$f" | while IFS= read -r line; do echo "::error::${line:0:220}"; done
-        done
-        for x in cardboardplusplus-android/build/outputs/androidTest-results/connected/debug/*.xml cardboardplusplus-android/build/outputs/androidTest-results/connected/*.xml; do
-          [ -f "$x" ] || continue
-          grep -o 'message="[^"]*"' "$x" | head -5 | while IFS= read -r line; do echo "::error::${line:0:220}"; done
-        done
+        python3 - <<'PY'
+        import glob
+        import os
+        import re
+        import xml.etree.ElementTree as ET
+
+        lines = []
+
+        def add(tag, items, limit=None):
+            picked = items if limit is None else items[:limit]
+            for item in picked:
+                text = " ".join(str(item).split())
+                if text:
+                    lines.append(f"[{tag}] {text}")
+
+        try:
+            # Native crash: signal header plus top backtrace frames.
+            for path in (
+                "/tmp/cbpp-e2e-reports/tombstone.txt",
+                "/tmp/cbpp-e2e-reports/all-logcat.txt",
+                "/tmp/cbpp-e2e-reports/emulator-logcat.txt",
+            ):
+                if not os.path.isfile(path):
+                    continue
+                with open(path, "r", errors="ignore") as fh:
+                    content = fh.read()
+                add("sig", [l for l in content.splitlines()
+                            if "signal 11" in l or "signal 6" in l or "name: " in l], 3)
+                frames = []
+                for line in content.splitlines():
+                    match = re.search(r"(#\d{2} pc \w+ \S+(?: \([^)]*\))?)", line)
+                    if match:
+                        frames.append(match.group(1))
+                add("bt", frames, 18)
+                if frames:
+                    break
+
+            # Instrumentation XML failure text.
+            for path in sorted(glob.glob("/tmp/cbpp-e2e-reports/**/*.xml", recursive=True)):
+                try:
+                    root = ET.parse(path).getroot()
+                except Exception:
+                    continue
+                for case in root.iter("testcase"):
+                    for tag in ("failure", "error"):
+                        node = case.find(tag)
+                        if node is None:
+                            continue
+                        detail = (node.get("message") or "").strip() or (node.text or "").strip()
+                        if not detail:
+                            detail = ET.tostring(case, encoding="unicode")
+                        add("test", [f"{case.get('classname')}.{case.get('name')} {tag}: {detail[:600]}"])
+
+            # Gradle log tail for surrounding failure context.
+            for path in ("/tmp/cbpp-connected-phase2.log", "/tmp/cbpp-connected.log"):
+                if os.path.isfile(path):
+                    with open(path, "r", errors="ignore") as fh:
+                        add("gradle", fh.readlines()[-10:])
+                    break
+        except Exception as exc:
+            lines.append(f"[diag-error] {exc}")
+
+        message = "\n".join(lines)[:14000] or "no emulator diagnostics captured"
+        encoded = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error title=Emulator failure diagnostics::{encoded}")
+        PY

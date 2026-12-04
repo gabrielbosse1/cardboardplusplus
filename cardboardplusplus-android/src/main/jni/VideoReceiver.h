@@ -1,102 +1,95 @@
-#ifndef CARDBOARD_PLUS_PLUS_VIDEO_RECEIVER_H
-#define CARDBOARD_PLUS_PLUS_VIDEO_RECEIVER_H
+#pragma once
 
-#include <stdint.h>
-#include <vector>
-#include <queue>
-#include <deque>
-#include <thread>
 #include <atomic>
-#include <mutex>
-#include <condition_variable>
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <mutex>
 #include <netinet/in.h>
+#include <string>
+#include <thread>
+#include <vector>
 
-namespace ndk_cardboardplusplus {
+#include "H264FrameReassembler.h"
 
 class VideoReceiver {
- public:
-  VideoReceiver();
-  ~VideoReceiver();
+public:
+    static constexpr size_t kMaxFrameSize = cardboard::H264FrameReassembler::kMaxFrameSize;
+    static constexpr size_t kMaxQueueSize = 4;
+    static constexpr int kControlPort = 42070;
 
-  bool Start(int port);
-  void Stop();
+    struct StatsSnapshot {
+        uint64_t datagrams_received = 0;
+        uint64_t bytes_received = 0;
+        uint64_t frames_completed = 0;
+        uint64_t keyframes_completed = 0;
+        uint64_t incomplete_frames_dropped = 0;
+        uint64_t corrupt_headers_dropped = 0;
+        uint64_t dependent_pframes_skipped = 0;
+        uint64_t queue_evictions = 0;
+        uint64_t keyframe_requests_sent = 0;
+    };
 
-  bool HasFrame();
-  // Pops the oldest queued frame. The returned pointer stays valid until the
-  // next GetFrame/WaitAndGetFrame call; *is_key reports the keyframe flag
-  // computed once at receive time (no caller rescan needed).
-  bool GetFrame(uint8_t** data, int* size, bool* is_key);
-  // Same as GetFrame but blocks (condition variable, no polling) until a
-  // frame arrives or Stop() is called. Returns false on stop-with-empty-queue.
-  bool WaitAndGetFrame(uint8_t** data, int* size, bool* is_key);
+    VideoReceiver(int port = 42069, int control_port = kControlPort);
+    ~VideoReceiver();
 
- private:
-  int socket_fd_;
-  std::thread receive_thread_;
-  std::atomic<bool> running_;
+    void Start();
+    void Stop();
 
-  // Bounded queue of complete, decoder-ready frames. A single buffer is not
-  // enough: the receive thread runs far ahead of the render thread and would
-  // overwrite it.
-  //
-  // Frames are dropped only in whole GOPs: a P-frame decoded without its
-  // reference (because an earlier frame was dropped) corrupts the picture
-  // until the next keyframe, so we must never break a keyframe->P-frame
-  // chain. frame_is_key_ parallels frame_queue_ and records whether each
-  // queued frame is a keyframe (detected by scanning the whole payload for
-  // SPS/IDR NALs: libx264 emits AUD first, so checking only the first NAL
-  // would miss real keyframes).
-  std::deque<std::vector<uint8_t>> frame_queue_;
-  std::deque<bool> frame_is_key_;
-  std::vector<uint8_t> current_frame_;
-  bool current_is_key_ = false;
-  std::mutex buffer_mutex_;
-  // Signalled on every queue push and on Stop() so the forwarding thread
-  // blocks instead of 1ms-polling.
-  std::condition_variable frame_cv_;
+    bool PopFrame(std::vector<uint8_t>& out_frame, bool* out_is_keyframe = nullptr);
 
-  static const int kMaxPacketSize = 65536;
-  // Upper bound for a single encoded frame. Should comfortably exceed the
-  // largest keyframe (IDR) the encoder can emit, or a valid large frame would
-  // be mistaken for stream desync and dropped. Tied loosely to a 4K-class SBS
-  // stream; raise if you increase resolution/bitrate.
-  static const int kMaxFrameSize = 16 * 1024 * 1024;
-  // Largest *incomplete* frame we keep waiting for before declaring the stream
-  // desynced. A partial frame past this means its 4-byte length prefix was
-  // misread, and the next datagram is a better place to resync than growing the
-  // backlog toward kMaxFrameSize (megabytes of dead air at any bitrate).
-  static const size_t kMaxPartialFrameBytes = 1024 * 1024;
+    // Marks GOP state dirty from another thread so ReceiveLoop drops P-frames
+    // until a fresh IDR arrives and sends KEYFRAME_REQ.
+    void RequireKeyframeSync();
 
-  // Max queued decoded-ready frames. The receiver runs far ahead of the
-  // decoder/render thread; once the backlog exceeds this depth we drop the
-  // oldest *complete GOPs* (keeping the newest intact GOP) so latency stays
-  // bounded without corrupting the picture. Must be >= the encoder GOP size
-  // (see VideoEncoder gop_size) or we would be forced to drop inside a GOP.
-  static const size_t kMaxQueueDepth = 8;
+    // Explicitly requests an IDR keyframe from the most recently observed video sender.
+    void RequestKeyframeNow();
 
-  // Loss recovery: the driver's discovery port. When reassembly desyncs (a
-  // UDP datagram was lost) we send KEYFRAME_REQ here so the driver forces
-  // the next frame to IDR. Mirrors wire::kDiscoveryPort / kKeyframeReq in
-  // the driver's CardboardWire.h: change together.
-  static const int kDiscoveryPort = 42070;
-  // Minimum gap between keyframe requests so a loss burst sends one NACK,
-  // not one per dropped datagram.
-  static const int kNackIntervalMs = 500;
+    int GetFps();
+    float GetBandwidthMbps();
+    StatsSnapshot GetStatsSnapshot() const;
+    std::string GetLastSenderIp() const;
 
-  void ReceiveLoop();
-  // Sends KEYFRAME_REQ to the last-seen video sender (the driver) if the
-  // throttle allows. Called on desync; no-op until the first datagram
-  // arrives. Runs on the receive thread only.
-  void MaybeSendKeyframeNack();
+private:
+    void ReceiveLoop();
+    void EnqueueCompletedFrame(std::vector<uint8_t>&& frame, bool is_keyframe);
+    void RequestKeyframe(const sockaddr_in& sender_addr, bool force = false);
 
-  // Last sender observed on the video port (i.e. the driver). ReceiveLoop is
-  // the only thread that touches these.
-  sockaddr_in last_sender_;
-  bool has_sender_ = false;
-  std::chrono::steady_clock::time_point last_nack_{};
+    int port_;
+    int control_port_;
+    std::atomic<int> sock_fd_{-1};
+    std::atomic<bool> running_{false};
+    std::atomic<bool> require_keyframe_sync_{false};
+    std::thread recv_thread_;
+
+    std::deque<std::vector<uint8_t>> frame_queue_;
+    std::deque<bool> keyframe_flags_;
+    mutable std::mutex queue_mutex_;
+    std::condition_variable queue_cv_;
+
+    cardboard::H264FrameReassembler reassembler_;
+
+    mutable std::mutex sender_mutex_;
+    sockaddr_in last_sender_addr_{};
+    bool has_sender_addr_{false};
+    std::chrono::steady_clock::time_point last_kf_req_{};
+
+    std::atomic<int> frame_count_{0};
+    std::atomic<long> byte_count_{0};
+    std::atomic<uint64_t> total_bytes_received_{0};
+    std::atomic<uint64_t> datagrams_received_{0};
+    std::atomic<uint64_t> frames_completed_{0};
+    std::atomic<uint64_t> keyframes_completed_{0};
+    std::atomic<uint64_t> incomplete_frames_dropped_{0};
+    std::atomic<uint64_t> corrupt_headers_dropped_{0};
+    std::atomic<uint64_t> dependent_pframes_skipped_{0};
+    std::atomic<uint64_t> queue_evictions_{0};
+    std::atomic<uint64_t> keyframe_requests_sent_{0};
+
+    std::chrono::steady_clock::time_point last_fps_time_;
+    std::chrono::steady_clock::time_point last_bw_time_;
+    int current_fps_{0};
+    float current_mbps_{0.0f};
 };
-
-}  // namespace ndk_cardboardplusplus
-
-#endif  // CARDBOARD_PLUS_PLUS_VIDEO_RECEIVER_H
