@@ -49,7 +49,7 @@ component HandDiagramView inherits Rectangle {
             {part:5,x:0.66,y:0.15,w:0.13,h:0.13}, {part:6,x:0.59,y:0.11,w:0.13,h:0.08},
             {part:7,x:0.69,y:0.29,w:0.08,h:0.05}
         ] : TouchArea {
-            x: (root.hand==0 ? region.x : 1-region.x-region.w)*parent.width;
+            x: (root.hand==0 ? region.x : 1 - region.x - region.w)*parent.width;
             y:region.y*parent.height;width:region.w*parent.width;height:region.h*parent.height;
             mouse-cursor:pointer;clicked=>{root.picked(region.part);}
         }
@@ -168,7 +168,7 @@ component BindingRow inherits Rectangle {
         }
     }
 
-    Rectangle {x: 10px;y: parent.height-4px;height: 2px;width: (parent.width-20px)*Math.abs(root.value);background:Theme.ok;}
+    Rectangle {x: 10px;y: parent.height - 4px;height: 2px;width: (parent.width - 20px)*Math.abs(root.value);background:Theme.ok;}
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 8px;
@@ -354,7 +354,7 @@ export component GestureEditor inherits Rectangle {
     TouchArea { width: 100%; height: 100%; }
 
     ScrollView {
-        x: 12px; y: 12px; width: parent.width-24px; height: parent.height-24px;
+        x: 12px; y: 12px; width: parent.width - 24px; height: parent.height - 24px;
         horizontal-scrollbar-policy: always-off;
         viewport-width: self.visible-width;
         viewport-height: content.preferred-height;
