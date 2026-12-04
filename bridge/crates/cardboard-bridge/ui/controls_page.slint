@@ -508,7 +508,10 @@ export component ControlsPage inherits ScrollView {
                         items:BridgeState.input-preset-options;
                         current-index:BridgeState.input-preset-index;
                         accessible-name:I18n.input-preset;
-                        item-text(it)=>{return it.id + " — " + (it.detail=="builtin" ? I18n.input-preset-builtin : I18n.input-preset-custom);}
+                        item-text(it)=>{return (it.id == "vrchat" ? I18n.input-preset-vrchat
+                            : it.id == "alvr_style" ? I18n.input-preset-alvr
+                            : it.id == "opengloves" ? I18n.input-preset-og
+                            : it.id) + " — " + (it.detail=="builtin" ? I18n.input-preset-builtin : I18n.input-preset-custom);}
                         picked(it)=>{BridgeState.input-preset-apply(it.id);}
                     }
                     ActionButton {text:I18n.input-preset-apply;enabled:BridgeState.input-preset-index >= 0;

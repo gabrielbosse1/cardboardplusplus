@@ -78,11 +78,15 @@ Existing 0x10/0x12/0x13 layouts and SHM are unchanged. The 0x13 wire root
 remains a device-pose envelope; the SteamVR skeleton root is identity.
 
 Input settings use existing TCP 42075 set/state/changed/profile flows:
-`input.capacitive_sensing` (default false), `input.full_tracking` (true),
-`input.app_derives_gestures` (true), and `input.preset` (vrchat_safe).
-All are Hot, persisted settings. Preset identity options are default,
-vrchat_safe, opengloves, controller_only, custom. Identity is metadata in this
-slice; selecting it alone does not load a binding set or change capabilities.
+`input.capacitive_sensing` (default false), `input.full_tracking` (true), and
+`input.preset` (vrchat). All are Hot, persisted settings. Full-ownership
+suppression is structural — there is no `input.app_derives_gestures` setting;
+the driver never exposes a second gesture-derived input interface while
+`input.full_tracking` is on, regardless of preset. Preset identity options are
+vrchat, alvr_style, opengloves, custom (target VR apps/projects; capability
+states are bridge toggles, not presets). Identity is metadata in this
+contract; selecting it alone does not load a binding set or change
+capabilities.
 The Controls tab is not yet wired to these settings. See
 [INPUT_REDESIGN.md](docs/INPUT_REDESIGN.md) for remaining delivery slices.
 

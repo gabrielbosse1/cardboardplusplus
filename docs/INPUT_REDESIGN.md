@@ -79,19 +79,22 @@ The hand's default bindings expose only dashboard/system, pose and skeleton.
 Its optional user-authored synthesized inputs must not be bound by default in
 VRChat. It must not impersonate Index even when users opt into those inputs.
 
-### Double-activation policy
+### Double-activation policy (structural invariant)
 
-`input.app_derives_gestures` suppresses all gesture-derived non-system actions
-on the Full hand: not just click booleans but trigger/grip/axis scalar actions
-that an application could threshold into a grab/click. Curl observations and
-the skeleton are not gameplay clicks. The inactive controller publishes only
-neutral values. Apply this policy in the driver as well as bridge preview so
-malformed/stale bridge state cannot bypass it.
-
-The flag defaults on for VRChat-safe. Turning it off permits explicit custom
-synthesized inputs on the honestly identified hand for other applications,
-with a persistent conflict warning; it is not advertised as VRChat-supported.
-No dependency on VRChat's deprecated Finger Tracking Exclusive Mode.
+Full single-interface ownership is structural, not an option: while Full finger
+tracking is active for a hand, that hand's skeleton is its only gesture-derived
+input interface. The driver suppresses every gesture-derived non-system action
+on the Full hand — not just click booleans but trigger/grip/axis scalar actions
+that an application could threshold into a grab/click. System click, pose, the
+skeleton and the finger-curl scalars remain. The inactive controller publishes
+only neutral values. The policy is enforced in the driver (after transport
+validation, before any OpenVR update) as well as in the bridge preview, so
+malformed/stale bridge state cannot bypass it, and **no setting, preset or UI
+toggle can re-enable the conflicting interface while Full is on** — the
+former `input.app_derives_gestures` flag was removed from the schema, the
+store and the UI (VRChat driver guide: never expose two interfaces that both
+produce clicks/grabs at the same time). Turning Full off re-enables binding
+driven buttons/axes immediately; saved bindings are kept verbatim.
 
 Boolean values are states, not repeated one-frame pulses: publish only rising
 and falling transitions. A held pinch yields one press followed by one release.
@@ -114,13 +117,11 @@ outputs and clear debounce. Do not share hysteresis memory between targets,
 clauses or hands. Live UI shows observed features, evaluated state and any
 policy suppression separately.
 
-Driver settings v2 owns `input.capacitive_sensing`, `input.full_tracking`,
-`input.app_derives_gestures` and `input.preset` (identifier, not a stream preset).
-They are live, persisted settings with no SteamVR restart requirement.
-Bridge edits use existing TCP 42075 set/state/changed flows. Do not pretend
-an unacknowledged change is effective while the driver is disconnected.
-Preset application is fail-closed: enable suppression first, apply capability
-changes, then permit explicit synthesis last if the preset requires it.
+Driver settings v2 owns `input.capacitive_sensing`, `input.full_tracking` and
+`input.preset` (identifier, not a stream preset). They are live, persisted
+settings with no SteamVR restart requirement. Bridge edits use existing TCP
+42075 set/state/changed flows. Do not pretend an unacknowledged change is
+effective while the driver is disconnected.
 
 Binding definitions and portable input presets live beside
 `gesture_bindings.json` in the bridge data directory, with versioned JSON,
@@ -136,21 +137,30 @@ persists in the new schema. Missing/invalid files do not crash startup;
 malformed imports must not overwrite working bindings. Warn that migrated
 bindings become operational rather than silently enabling unexpected clicks.
 
-Built-ins:
+Built-ins are **target VR apps/projects only**; capability states (both finger
+toggles off, curls-only) are owned by the Controls toggles, never the preset
+menu. The shipped default/Reset fallback is **VRChat** (documented choice: the
+shipped state must be the safest app profile, and with the structural
+single-interface invariant it is safe by construction rather than by a flag).
+Legacy identities migrate without data loss: `vrchat_safe` -> `vrchat`
+(identical content), `default`/`alvr` -> `alvr_style`, `controller_only` ->
+`custom` capability state (library schema bumped to v2; the removed
+suppression flag is ignored during deserialization).
 
-- **Default (ALVR-style):** curls on, Full off, clicks on; index pinch ->
-  trigger, middle/ring/pinky combined curl -> grip, ring pinch -> A/X, middle
-  pinch -> B/Y, left pinky pinch -> system/menu; analog index curl -> trigger
-  value, combined middle/ring/pinky curl -> grip force/value. Menu is
-  left-only even with mirroring (explicit side restriction).
-- **VRChat-safe (shipped default):** Full on, gesture-action suppression on;
-  system + pose + skeleton bindings only. VRChat owns pinch gameplay
-  interpretation. Corrupt/missing store files and Reset fall back to this
-  preset verbatim, keeping restart/live parity.
+- **VRChat (shipped default):** Full skeleton on; bindings limited to what
+  VRChat does not derive from the skeleton — left pinky pinch -> system click
+  and finger-curl passthrough telemetry. No synthesized gameplay booleans or
+  action scalars exist at all (structural invariant). Corrupt/missing store
+  files and Reset fall back to this preset verbatim, keeping restart/live
+  parity.
+- **ALVR-style:** Partial emulation, curls on, Full off, clicks on; index
+  pinch -> trigger, middle/ring/pinky combined curl -> grip, ring pinch ->
+  A/X, middle pinch -> B/Y, left pinky pinch -> system/menu; analog index
+  curl -> trigger value, combined middle/ring/pinky curl -> grip force/value.
+  Menu is left-only even with mirroring (explicit side restriction).
 - **OpenGloves-compatible:** curls on, Full off, full knuckles-compatible
-  leaf set with Partial animation; same shared editor and explicit gestures.
-- **Controller only:** both finger capabilities off; hand bindings inert
-  (no hand device publishes, nothing to suppress).
+  leaf set with Partial animation for glove/Index-expecting apps; same shared
+  editor and explicit gestures.
 
 ## Additive transport proposal
 

@@ -230,9 +230,15 @@ except system click. Controller base poses compose the measured wrist transform 
 lost when no Full skeleton is published. The Partial skeleton is generated only from curls and
 fixed bind/fist transforms, not passed through as measured Full joint poses.
 The existing Full camera algorithm is unchanged and still needs the planned
-orientation/degeneracy fixture audit. Built-in presets (`default`,
-`vrchat_safe`, `opengloves`, `controller_only`) and the user preset library
-(`input_presets.json`: CRUD, validated atomic import/export, legacy
-`gesture_bindings.json` migration) are implemented in the bridge; `input.preset`
+orientation/degeneracy fixture audit. Full single-interface ownership is
+structural: while `input.full_tracking` is on, the driver suppresses every
+gesture-derived boolean and action scalar except the system click and the
+finger-curl telemetry, unconditionally — no setting or preset can re-enable a
+second click/grab interface. Built-in presets are target VR apps only
+(`vrchat` — the shipped default/Reset fallback, `alvr_style`, `opengloves`);
+capability states (controller-only, curls-only) are the Controls toggles. The
+user preset library (`input_presets.json` schema v2: CRUD, validated atomic
+import/export, legacy `gesture_bindings.json` migration, v1→v2 preset-identity
+migration without data loss) is implemented in the bridge; `input.preset`
 remains identity metadata on the driver side while the bridge owns binding
 content.

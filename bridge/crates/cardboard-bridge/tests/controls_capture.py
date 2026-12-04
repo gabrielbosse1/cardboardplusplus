@@ -40,14 +40,14 @@ for width, height, lang, theme in CASES:
     s.input_live = slint.ListModel([0.8 if i in [0, 11, 20, 21, 22, 23, 24, 26] else 0. for i in range(50)])
     try:
         s.input_preset_options = slint.ListModel([
-            {'id': 'vrchat_safe', 'label': '', 'detail': 'builtin', 'enabled': True},
-            {'id': 'opengloves', 'label': '', 'detail': 'builtin', 'enabled': True},
+            {'id': 'vrchat', 'label': '', 'detail': 'builtin', 'enabled': True},
+            {'id': 'alvr_style', 'label': '', 'detail': 'builtin', 'enabled': True},
             {'id': 'my preset', 'label': '', 'detail': 'custom', 'enabled': True},
         ])
         s.input_preset_index = 0
         s.input_preset_current_builtin = True
         s.input_preset_status_key = 1
-        s.input_preset_status_detail = 'vrchat_safe'
+        s.input_preset_status_detail = 'vrchat'
     except Exception:
         pass  # struct-model API varies; empty dropdown still renders
     s.row_summary = lambda h, t, g: 'Pinch'

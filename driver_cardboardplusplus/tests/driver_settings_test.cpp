@@ -66,8 +66,8 @@ int main() {
         }
         Check(!s.Find("input.app_derives_gestures"),
               "the suppression flag is gone: Full-ownership is structural, not an option");
-        Check(s.GetEffective("input.full_tracking").boolean,
-              "Full hand is the shipped capability default");
+        Check(s.GetEffective("input.full_tracking").boolean && s.GetEffective("input.preset").text == "vrchat",
+              "shipped default is the VRChat app preset with Full on");
         s.RequestChange("input.capacitive_sensing", Json::OfBool(true));
         s.RequestChange("input.full_tracking", Json::OfBool(false));
         s.RequestChange("input.preset", Json::OfStr("opengloves"));
@@ -80,6 +80,12 @@ int main() {
               "input capability type validation");
         Check(loaded.RequestChange("input.preset", Json::OfStr("unrecognized")).result == SetValueResult::OutOfRange,
               "unknown input preset rejected");
+        Check(loaded.RequestChange("input.preset", Json::OfStr("vrchat")).result == SetValueResult::Ok,
+              "vrchat app preset accepted");
+        Check(loaded.RequestChange("input.preset", Json::OfStr("vrchat_safe")).result == SetValueResult::OutOfRange &&
+              loaded.RequestChange("input.preset", Json::OfStr("controller_only")).result == SetValueResult::OutOfRange &&
+              loaded.RequestChange("input.preset", Json::OfStr("default")).result == SetValueResult::OutOfRange,
+              "removed preset identities are rejected");
     }
 
     // --- defaults are effective ---

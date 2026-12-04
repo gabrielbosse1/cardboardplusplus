@@ -320,7 +320,7 @@ def main():
         check(re.search(rf"\.on_{cb}\s*\(", rs_src) is not None, f"main.rs missing on_{cb} handler")
     try:
         bs.input_preset_options = slint.ListModel([
-            {"id": "vrchat_safe", "label": "", "detail": "builtin", "enabled": True},
+            {"id": "vrchat", "label": "", "detail": "builtin", "enabled": True},
             {"id": "my preset", "label": "", "detail": "custom", "enabled": True},
         ])
         check(len(list(bs.input_preset_options)) == 2, "preset option roundtrip failed")
