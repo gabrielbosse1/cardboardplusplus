@@ -32,14 +32,16 @@ public class DiagnosticsAndLatencyTest {
         assertEquals("<redacted-ip>",
                 DiagnosticsRedactor.classifyAddress(InetAddress.getByName("8.8.8.8")));
 
-        String raw = "Peer 192.168.1.42 mac AA:BB:CC:DD:EE:FF file /storage/emulated/0/DCIM/test.jpg";
-        String scrubbed = DiagnosticsRedactor.redactFreeText(raw);
+        String raw = "Peer 192.168.1.42 public 8.8.8.8 mac AA:BB:CC:DD:EE:FF file /storage/emulated/0/DCIM/test.jpg";
+        String scrubbed = DiagnosticsRedactor.redactText(raw);
         assertFalse(scrubbed.contains("192.168.1.42"));
+        assertFalse(scrubbed.contains("8.8.8.8"));
         assertFalse(scrubbed.contains("AA:BB:CC:DD:EE:FF"));
-        assertFalse(scrubbed.contains("/storage/emulated/0/DCIM/test.jpg"));
+        assertFalse(scrubbed.contains("/storage/emulated/0"));
+        assertTrue(scrubbed.contains("<lan-private>"));
         assertTrue(scrubbed.contains("<redacted-ip>"));
         assertTrue(scrubbed.contains("<redacted-mac>"));
-        assertTrue(scrubbed.contains("<redacted-path>"));
+        assertTrue(scrubbed.contains("<app-path>"));
     }
 
     @Test
@@ -47,22 +49,22 @@ public class DiagnosticsAndLatencyTest {
         DiagnosticsCollector collector = new DiagnosticsCollector(8);
         collector.setEnabled(false);
         collector.recordEvent("video", "ignored", "192.168.0.5");
-        assertEquals(0, collector.getBufferedEventCount());
+        assertEquals(0, collector.getRecentEvents().size());
 
         collector.setEnabled(true);
         for (int i = 0; i < 25; i++) {
             collector.recordEvent("audio", "pkt_" + i, "from 192.168.1." + i);
         }
-        assertEquals(8, collector.getBufferedEventCount());
-        assertEquals(17L, collector.getTotalEvictedEvents());
+        assertEquals(8, collector.getRecentEvents().size());
+        assertEquals(17L, collector.getEvictedEventCount());
 
         collector.registerSection("sample", () -> "{\"ok\":true}");
         File out = tmpFolder.newFile("diag.json");
         collector.exportToFile(out);
         String json = new String(Files.readAllBytes(out.toPath()), StandardCharsets.UTF_8);
-        assertTrue(json.contains("\"schemaVersion\":1"));
-        assertTrue(json.contains("\"sample\":{\"ok\":true}"));
-        assertTrue(json.contains("\"evicted\":17"));
+        assertTrue(json.contains("\"schemaVersion\": 1"));
+        assertTrue(json.contains("\"sample\": {\"ok\":true}"));
+        assertTrue(json.contains("\"ringEvictedEvents\": 17"));
         assertFalse("Raw IPv4 must never leak into exported diagnostics",
                 json.contains("192.168.1."));
     }
@@ -73,7 +75,6 @@ public class DiagnosticsAndLatencyTest {
         for (int i = 1; i <= 32; i++) {
             tracker.recordUs(i * 100L);
         }
-        // Window holds 1700..3200 us (16 samples).
         RollingLatencyTracker.Snapshot snap = tracker.snapshot();
         assertEquals(32L, snap.totalSamples);
         assertEquals(16, snap.windowSamples);

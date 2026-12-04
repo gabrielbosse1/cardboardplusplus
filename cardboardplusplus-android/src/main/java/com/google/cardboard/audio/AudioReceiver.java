@@ -152,6 +152,10 @@ public final class AudioReceiver {
         return nonzeroSamples.get();
     }
 
+    public long getDecodedFrames() {
+        return jitterBuffer.snapshot().decodedFrames;
+    }
+
     public long getLostPackets() {
         return jitterBuffer.snapshot().lostPackets;
     }

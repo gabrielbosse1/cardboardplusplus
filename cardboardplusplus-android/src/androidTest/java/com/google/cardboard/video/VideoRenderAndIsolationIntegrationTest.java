@@ -295,10 +295,8 @@ public class VideoRenderAndIsolationIntegrationTest {
                     0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f
                 });
 
-                final AtomicInteger videoAvailable = new AtomicInteger();
                 videoSt = new SurfaceTexture(videoTexId);
                 videoSt.setDefaultBufferSize(TEST_W, TEST_H);
-                videoSt.setOnFrameAvailableListener(st -> videoAvailable.incrementAndGet());
                 videoSurf = new Surface(videoSt);
 
                 final AtomicInteger camAvailable = new AtomicInteger();
@@ -317,19 +315,19 @@ public class VideoRenderAndIsolationIntegrationTest {
                 camSt.getTransformMatrix(camMtx);
 
                 // Phase 1: SteamVR mode renders Red left eye and Green right eye (never black).
-                decoder = new VideoDecoder(videoSurf);
+                decoder = new VideoDecoder(videoSurf, videoSt);
                 for (int i = 0; i < 6; i++) {
-                    byte[] au = stream.get(i);
-                    decoder.feedAccessUnit(au, au.length);
-                    decoder.drainOutputBuffers(true);
+                    decoder.feedFrame(stream.get(i));
+                    decoder.updateVideoTexture();
                 }
-                assertTrue("MediaCodec must deliver OES frame to video SurfaceTexture",
-                        awaitFrames(videoAvailable, 2500L));
-                while (videoAvailable.getAndSet(0) > 0) {
-                    videoSt.updateTexImage();
+                long decodeDeadline = System.currentTimeMillis() + 3000L;
+                while (System.currentTimeMillis() < decodeDeadline && !decoder.hasLatchedOesFrame()) {
+                    decoder.updateVideoTexture();
+                    Thread.sleep(15L);
                 }
-                float[] videoMtx = new float[16];
-                videoSt.getTransformMatrix(videoMtx);
+                assertTrue("MediaCodec must latch decoded OES frame on video SurfaceTexture",
+                        decoder.hasLatchedOesFrame());
+                float[] videoMtx = decoder.getTransformMatrixSnapshot();
 
                 drawOesTexture(prog, posLoc, uvLoc, mtxLoc, texLoc, quadPos, quadUv, videoTexId, videoMtx);
                 int[] leftPx = readPixelRgba(TEST_W / 4, TEST_H / 2);
@@ -343,11 +341,10 @@ public class VideoRenderAndIsolationIntegrationTest {
                         rightPx[1] >= 140 && rightPx[0] <= 95 && rightPx[2] <= 95);
 
                 // Phase 2: Switch to Camera Passthrough mode while SteamVR frames keep arriving.
-                // Drain decoder with renderOutput=false and render cameraTexId: zero Red/Green leak.
+                // Drain decoder without rendering and draw cameraTexId: zero Red/Green leak.
                 for (int i = 6; i < Math.min(stream.size(), 12); i++) {
-                    byte[] au = stream.get(i);
-                    decoder.feedAccessUnit(au, au.length);
-                    decoder.drainOutputBuffers(false);
+                    decoder.feedFrame(stream.get(i));
+                    decoder.drainWithoutRender();
                     drawOesTexture(prog, posLoc, uvLoc, mtxLoc, texLoc, quadPos, quadUv, cameraTexId, camMtx);
                     int[] camLeft = readPixelRgba(TEST_W / 4, TEST_H / 2);
                     int[] camRight = readPixelRgba((TEST_W * 3) / 4, TEST_H / 2);
@@ -360,17 +357,18 @@ public class VideoRenderAndIsolationIntegrationTest {
                 }
 
                 // Phase 3: Return to SteamVR mode without recreating MediaCodec -> Red/Green returns.
+                int framesBeforeResume = decoder.getTotalDecodedFrames();
                 for (int i = 0; i < 4; i++) {
-                    byte[] au = stream.get(i);
-                    decoder.feedAccessUnit(au, au.length);
-                    decoder.drainOutputBuffers(true);
+                    decoder.feedFrame(stream.get(i));
+                    decoder.updateVideoTexture();
                 }
-                if (awaitFrames(videoAvailable, 1500L)) {
-                    while (videoAvailable.getAndSet(0) > 0) {
-                        videoSt.updateTexImage();
-                    }
-                    videoSt.getTransformMatrix(videoMtx);
+                long resumeDeadline = System.currentTimeMillis() + 2000L;
+                while (System.currentTimeMillis() < resumeDeadline
+                        && decoder.getTotalDecodedFrames() <= framesBeforeResume) {
+                    decoder.updateVideoTexture();
+                    Thread.sleep(15L);
                 }
+                videoMtx = decoder.getTransformMatrixSnapshot();
                 drawOesTexture(prog, posLoc, uvLoc, mtxLoc, texLoc, quadPos, quadUv, videoTexId, videoMtx);
                 int[] resumeLeft = readPixelRgba(TEST_W / 4, TEST_H / 2);
                 assertTrue("Returning to SteamVR mode must immediately render SteamVR Red, got R="

@@ -64,7 +64,9 @@ jobs:
         CBPP_DEBUG_KEYSTORE: ${{ steps.debug-keystore.outputs.path }}
         CBPP_DEBUG_STORE_PASSWORD: ${{ env.CBPP_DEBUG_STORE_PASSWORD }}
         CBPP_DEBUG_KEY_PASSWORD: ${{ env.CBPP_DEBUG_KEY_PASSWORD }}
-      run: ./gradlew :app:lintDebug
+      run: |
+        set -o pipefail
+        ./gradlew :app:lintDebug 2>&1 | tee -a test.log
 
     - name: Run unit & protocol replay tests
       env:
@@ -73,7 +75,7 @@ jobs:
         CBPP_DEBUG_KEY_PASSWORD: ${{ env.CBPP_DEBUG_KEY_PASSWORD }}
       run: |
         set -o pipefail
-        ./gradlew testDebugUnitTest 2>&1 | tee test.log
+        ./gradlew testDebugUnitTest 2>&1 | tee -a test.log
         python3 - <<'PY'
         import glob, sys, xml.etree.ElementTree as ET
         files = sorted(glob.glob("cardboardplusplus-android/build/test-results/testDebugUnitTest/*.xml"))
@@ -86,19 +88,21 @@ jobs:
             sys.exit(f"ERROR: Unexpected unit test totals: total={total} skipped={skipped}")
         PY
 
-    - name: Test failure annotations
-      if: failure()
-      run: |
-        awk '/What went wrong/{p=1} p{print} /Try:/{if(p)exit}' test.log 2>/dev/null | head -30 | while IFS= read -r line; do echo "::error::${line:0:220}"; done
-        echo "::error::--- full tail ---"
-        tail -40 test.log 2>/dev/null | while IFS= read -r line; do echo "::error::${line:0:220}"; done
-
     - name: Build Debug & AndroidTest APKs
       env:
         CBPP_DEBUG_KEYSTORE: ${{ steps.debug-keystore.outputs.path }}
         CBPP_DEBUG_STORE_PASSWORD: ${{ env.CBPP_DEBUG_STORE_PASSWORD }}
         CBPP_DEBUG_KEY_PASSWORD: ${{ env.CBPP_DEBUG_KEY_PASSWORD }}
-      run: ./gradlew assembleDebug assembleDebugAndroidTest
+      run: |
+        set -o pipefail
+        ./gradlew assembleDebug assembleDebugAndroidTest 2>&1 | tee -a test.log
+
+    - name: Test failure annotations
+      if: failure()
+      run: |
+        grep -a -m 25 -E '\.java:[0-9]+: error:|FAILED|AssertionError|What went wrong' test.log 2>/dev/null | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+        echo "::error::--- full tail ---"
+        tail -40 test.log 2>/dev/null | while IFS= read -r line; do echo "::error::${line:0:220}"; done
 
     - name: Upload APK
       uses: actions/upload-artifact@v4

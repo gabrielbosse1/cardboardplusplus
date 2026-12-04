@@ -10,7 +10,7 @@ REPORT_DIR="/tmp/cbpp-e2e-reports"
 rm -rf "$REPORT_DIR"
 mkdir -p "$REPORT_DIR/phase1" "$REPORT_DIR/phase2"
 
-./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest 2>&1 | tee /tmp/cbpp-connected.log
 
 adb logcat -c || true
 
