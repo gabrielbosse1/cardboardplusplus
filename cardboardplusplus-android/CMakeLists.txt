@@ -22,6 +22,7 @@ add_compile_options(-Wall -Wextra)
 
 # Standard Android dependencies
 find_library(ANDROID_LIB android)
+find_library(EGL_LIB EGL)
 find_library(GLESv2_LIB GLESv2)
 find_library(GLESv3_LIB GLESv3)
 find_library(LOG_LIB log)
@@ -53,6 +54,7 @@ target_include_directories(cardboard_jni PRIVATE ${CARDBOARD_INCLUDE_DIR})
 # Build
 target_link_libraries(cardboard_jni
     ${ANDROID_LIB}
+    ${EGL_LIB}
     ${GLESv2_LIB}
     ${GLESv3_LIB}
     ${LOG_LIB}

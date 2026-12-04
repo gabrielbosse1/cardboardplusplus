@@ -17,7 +17,7 @@
 #include <android/log.h>
 #include <jni.h>
 
-#include <memory>
+#include <string>
 
 #include "cardboardplusplus_app.h"
 
@@ -35,25 +35,23 @@ inline ndk_cardboardplusplus::CardboardPlusPlusApp* native(jlong ptr) {
   return reinterpret_cast<ndk_cardboardplusplus::CardboardPlusPlusApp*>(ptr);
 }
 
-// VrActivity nulls its nativeApp field after nativeOnDestroy; any callback
-// racing that teardown (or arriving with a 0 handle from a failed create)
-// must no-op instead of dereferencing null. Every entry point routes here.
-#define JNI_APP_OR_RETURN(expr)                             \
-  do {                                                      \
-    auto* app_ = native(native_app);                        \
-    if (app_ == nullptr) return;                            \
-    expr;                                                   \
+#define JNI_APP_OR_RETURN(expr)      \
+  do {                               \
+    auto* app_ = native(native_app); \
+    if (app_ == nullptr) return;     \
+    expr;                            \
   } while (0)
-#define JNI_APP_OR_RETURN_VALUE(val, expr)                  \
-  do {                                                      \
-    auto* app_ = native(native_app);                        \
-    if (app_ == nullptr) return (val);                      \
-    expr;                                                   \
+
+#define JNI_APP_OR_RETURN_VALUE(val, expr) \
+  do {                                     \
+    auto* app_ = native(native_app);       \
+    if (app_ == nullptr) return (val);     \
+    expr;                                  \
   } while (0)
 
 JavaVM* javaVm;
 
-}  // anonymous namespace
+}  // namespace
 
 extern "C" {
 
@@ -69,8 +67,6 @@ JNI_METHOD(jlong, nativeOnCreate)
 
 JNI_METHOD(void, nativeOnDestroy)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
-  // Double-destroy (activity recreated, old callback) would delete a freed
-  // pointer; delete nullptr is a defined no-op, so guard explicitly.
   auto* app_ = native(native_app);
   if (app_ == nullptr) return;
   delete app_;
@@ -154,6 +150,100 @@ JNI_METHOD(void, nativeStartVideoReceiver)
 JNI_METHOD(void, nativeStopVideoReceiver)
 (JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
   JNI_APP_OR_RETURN(app_->StopVideoReceiver());
+}
+
+JNI_METHOD(void, nativeSetPassthroughEnabled)
+(JNIEnv* /*env*/, jobject /*obj*/, jlong native_app, jboolean enabled) {
+  JNI_APP_OR_RETURN(app_->SetPassthroughEnabled(enabled == JNI_TRUE));
+}
+
+JNI_METHOD(jboolean, nativeIsPassthroughEnabled)
+(JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
+  JNI_APP_OR_RETURN_VALUE(JNI_FALSE,
+                          return app_->IsPassthroughEnabled() ? JNI_TRUE : JNI_FALSE);
+}
+
+JNI_METHOD(void, nativeMarkCameraFrameReady)
+(JNIEnv* /*env*/, jobject /*obj*/, jlong native_app, jboolean ready) {
+  JNI_APP_OR_RETURN(app_->MarkCameraFrameReady(ready == JNI_TRUE));
+}
+
+JNI_METHOD(void, nativeMarkVideoFrameReady)
+(JNIEnv* /*env*/, jobject /*obj*/, jlong native_app, jboolean ready) {
+  JNI_APP_OR_RETURN(app_->MarkVideoFrameReady(ready == JNI_TRUE));
+}
+
+JNI_METHOD(void, nativeSetCameraTransformMatrix)
+(JNIEnv* env, jobject /*obj*/, jlong native_app, jfloatArray matrix) {
+  auto* app_ = native(native_app);
+  if (app_ == nullptr || matrix == nullptr || env->GetArrayLength(matrix) < 16) {
+    return;
+  }
+  jfloat vals[16];
+  env->GetFloatArrayRegion(matrix, 0, 16, vals);
+  app_->SetCameraTransformMatrix(vals);
+}
+
+JNI_METHOD(void, nativeSetVideoTransformMatrix)
+(JNIEnv* env, jobject /*obj*/, jlong native_app, jfloatArray matrix) {
+  auto* app_ = native(native_app);
+  if (app_ == nullptr || matrix == nullptr || env->GetArrayLength(matrix) < 16) {
+    return;
+  }
+  jfloat vals[16];
+  env->GetFloatArrayRegion(matrix, 0, 16, vals);
+  app_->SetVideoTransformMatrix(vals);
+}
+
+JNI_METHOD(void, nativeRequestVideoKeyframe)
+(JNIEnv* /*env*/, jobject /*obj*/, jlong native_app) {
+  JNI_APP_OR_RETURN(app_->RequestVideoKeyframe());
+}
+
+JNI_METHOD(jstring, nativeGetVideoSenderIp)
+(JNIEnv* env, jobject /*obj*/, jlong native_app) {
+  auto* app_ = native(native_app);
+  if (app_ == nullptr) {
+    return env->NewStringUTF("");
+  }
+  const std::string ip = app_->GetVideoSenderIp();
+  return env->NewStringUTF(ip.c_str());
+}
+
+JNI_METHOD(jlongArray, nativeGetDiagnosticsCounters)
+(JNIEnv* env, jobject /*obj*/, jlong native_app) {
+  constexpr jsize kCount = 19;
+  jlongArray out = env->NewLongArray(kCount);
+  if (out == nullptr) {
+    return nullptr;
+  }
+  jlong vals[kCount] = {0};
+  auto* app_ = native(native_app);
+  if (app_ != nullptr) {
+    const auto v = app_->GetVideoStatsSnapshot();
+    const auto r = app_->GetRenderDiagnostics();
+    vals[0] = static_cast<jlong>(r.gl_context_generation);
+    vals[1] = static_cast<jlong>(r.mode_switch_count);
+    vals[2] = static_cast<jlong>(r.video_frames_rendered);
+    vals[3] = static_cast<jlong>(r.camera_frames_rendered);
+    vals[4] = static_cast<jlong>(r.gl_error_count);
+    vals[5] = static_cast<jlong>(r.video_texture_id);
+    vals[6] = static_cast<jlong>(r.camera_texture_id);
+    vals[7] = r.passthrough_enabled ? 1 : 0;
+    vals[8] = r.video_active ? 1 : 0;
+    vals[9] = r.video_frame_ready ? 1 : 0;
+    vals[10] = r.camera_frame_ready ? 1 : 0;
+    vals[11] = r.textures_isolated ? 1 : 0;
+    vals[12] = static_cast<jlong>(v.datagrams_received);
+    vals[13] = static_cast<jlong>(v.frames_completed);
+    vals[14] = static_cast<jlong>(v.keyframes_completed);
+    vals[15] = static_cast<jlong>(v.incomplete_frames_dropped);
+    vals[16] = static_cast<jlong>(v.corrupt_headers_dropped);
+    vals[17] = static_cast<jlong>(v.dependent_pframes_skipped);
+    vals[18] = static_cast<jlong>(v.keyframe_requests_sent);
+  }
+  env->SetLongArrayRegion(out, 0, kCount, vals);
+  return out;
 }
 
 }  // extern "C"

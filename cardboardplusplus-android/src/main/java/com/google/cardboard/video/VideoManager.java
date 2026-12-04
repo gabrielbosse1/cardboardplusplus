@@ -1,138 +1,278 @@
 package com.google.cardboard.video;
+
+import android.graphics.SurfaceTexture;
+import android.os.SystemClock;
 import android.util.Log;
+import android.view.Surface;
 import com.google.cardboard.NativeBridge;
 import com.google.cardboard.core.AppConstants;
 import com.google.cardboard.core.DebugLog;
+import com.google.cardboard.diagnostics.DiagnosticsCollector;
+import com.google.cardboard.network.PeerAddressResolver;
 import com.google.cardboard.settings.AppSettings;
 import com.google.cardboard.telemetry.TelemetrySender;
-// Playback coordinator in video/; VrActivity and VrRenderer drive surface, start, texture, and pause.
+import java.net.InetAddress;
+
+/**
+ * Coordinates the UDP H.264 receiver, MediaCodec VideoDecoder, OES SurfaceTexture
+ * lifecycle across EGL contexts, stall watchdog, and net-stats reporting.
+ */
 public class VideoManager {
-  private static final String TAG = VideoManager.class.getSimpleName();
-  private static final DebugLog DBG = new DebugLog(TAG);
-  private final NativeBridge bridge;
-  private final AppSettings appSettings;
-  private VideoDecoder decoder;
-  private boolean surfaceCreated = false;
-  // Guards start() against the double surface-create path (see start()).
-  private boolean receiverStarted = false;
-  private Runnable reconnectAction;
-  private Runnable reconfigureAction;
-  private VideoWatchdog watchdog;
-  private NetStatsReporter netStats;
-  private TelemetrySender telemetrySender;
-  // Stores the native bridge and settings; called from VrActivity.onCreate on the UI thread.
-  public VideoManager(NativeBridge bridge, AppSettings appSettings) {
-    this.bridge = bridge;
-    this.appSettings = appSettings;
-  }
-  // Registers the telemetry path for net-stats; called from VrActivity.onCreate on the UI thread.
-  public void setTelemetrySender(TelemetrySender telemetrySender) {
-    this.telemetrySender = telemetrySender;
-  }
-  // Returns the hardware decode ceiling; called from VrActivity's decoder-cap thread.
-  public int[] queryDecoderCap() {
-    return DecoderCapabilityReporter.queryDecoderCapability();
-  }
-  // Registers the stall-recovery hook; called from VrActivity.onCreate with DiscoveryManager.pokeNow.
-  public void setReconnectAction(Runnable reconnectAction) {
-    this.reconnectAction = reconnectAction;
-  }
-  // Registers the codec-reset hook; called from VrActivity.onCreate with a keyframe request.
-  public void setReconfigureAction(Runnable reconfigureAction) {
-    this.reconfigureAction = reconfigureAction;
-  }
-  // Rebuilds the live decoder; called from VideoWatchdog's poll thread when frames
-  // arrive but nothing is decoded.
-  public void reconfigureDecoder() {
-    VideoDecoder d = decoder;
-    if (d != null) {
-      d.reconfigure();
+
+    private static final String TAG = VideoManager.class.getSimpleName();
+    private static final DebugLog DBG = new DebugLog(TAG);
+
+    private final NativeBridge bridge;
+    private final AppSettings appSettings;
+
+    private volatile VideoDecoder decoder;
+    private SurfaceTexture videoSurfaceTexture;
+    private Surface videoSurface;
+    private volatile int activeVideoTextureId = 0;
+    private volatile boolean surfaceCreated = false;
+    private volatile boolean receiverStarted = false;
+    private volatile int videoPort = AppConstants.VIDEO_PORT;
+
+    private Runnable reconnectAction;
+    private Runnable reconfigureAction;
+    private VideoWatchdog watchdog;
+    private NetStatsReporter netStats;
+    private TelemetrySender telemetrySender;
+    private volatile PeerAddressResolver peerResolver;
+    private long lastSenderProbeMs = 0L;
+
+    public VideoManager(NativeBridge bridge, AppSettings appSettings) {
+        this.bridge = bridge;
+        this.appSettings = appSettings;
     }
-  }
-  // Creates the decoder on a fresh video texture; called from VrActivity start and VrRenderer setup on the GL thread.
-  // Both callers fire after a resume (VrRenderer's EGL callback and
-  // VrActivity's queued event): the second must be a no-op, or it would
-  // release the healthy decoder the first one just built and restart
-  // reception mid-handshake.
-  public void onSurfaceCreated() {
-    if (surfaceCreated) {
-      return;
+
+    public void setTelemetrySender(TelemetrySender telemetrySender) {
+        this.telemetrySender = telemetrySender;
     }
-    if (decoder != null) {
-      decoder.release();
-      decoder = null;
+
+    public void setPeerAddressResolver(PeerAddressResolver resolver) {
+        this.peerResolver = resolver;
+        if (netStats != null) {
+            netStats.setPeerAddressResolver(resolver);
+        }
     }
-    int texId = bridge.createVideoTexture();
-    decoder =
-        new VideoDecoder(
-            bridge, texId, AppConstants.DEFAULT_VIDEO_WIDTH, AppConstants.DEFAULT_VIDEO_HEIGHT);
-    bridge.setVideoDecoder(decoder);
-    surfaceCreated = true;
-    Log.i(TAG, "Video decoder created (tex=" + texId + ")");
-  }
-  // Starts native reception plus watchdog and net-stats; called from VrActivity start and VrRenderer setup on the GL thread.
-  // Idempotent: a second call (double surface-create path) must not spawn
-  // a second receiver on the same port.
-  public void start() {
-    if (!surfaceCreated) {
-      Log.w(TAG, "start() called before surface created; ignoring");
-      return;
+
+    public void setVideoPort(int port) {
+        if (port > 0 && port <= 65535) {
+            this.videoPort = port;
+        }
     }
-    if (receiverStarted) {
-      return;
+
+    public int[] queryDecoderCap() {
+        return DecoderCapabilityReporter.queryDecoderCapability();
     }
-    receiverStarted = true;
-    bridge.startVideoReceiver(AppConstants.VIDEO_PORT);
-    Log.i(TAG, "Video receiver started on port " + AppConstants.VIDEO_PORT);
-    startWatchdog();
-    startNetStats();
-  }
-  // Lazily starts the stall watchdog; called from start on the GL thread.
-  private void startWatchdog() {
-    if (watchdog == null) {
-      watchdog = new VideoWatchdog(TAG, reconnectAction, reconfigureAction, () -> decoder);
+
+    public void setReconnectAction(Runnable reconnectAction) {
+        this.reconnectAction = reconnectAction;
     }
-    watchdog.start();
-  }
-  // Stops the stall watchdog; called from onPause on the UI thread.
-  private void stopWatchdog() {
-    if (watchdog != null) {
-      watchdog.stop();
+
+    public void setReconfigureAction(Runnable reconfigureAction) {
+        this.reconfigureAction = reconfigureAction;
     }
-  }
-  // Lazily starts net-stats reporting; called from start on the GL thread.
-  private void startNetStats() {
-    if (netStats == null) {
-      netStats = new NetStatsReporter(appSettings, () -> decoder, telemetrySender);
+
+    public void reconfigureDecoder() {
+        VideoDecoder d = decoder;
+        if (d != null) {
+            d.resetDecoder();
+        }
     }
-    netStats.start();
-  }
-  // Stops net-stats reporting; called from onPause on the UI thread.
-  private void stopNetStats() {
-    if (netStats != null) {
-      netStats.stop();
+
+    /**
+     * Allocates a fresh external OES texture on the active EGLContext and binds
+     * or retargets the MediaCodec output surface. Must run on the GL thread.
+     */
+    public synchronized void onSurfaceCreated() {
+        int texId = bridge.createVideoTexture();
+        if (texId <= 0) {
+            Log.e(TAG, "createVideoTexture returned invalid texture id=" + texId);
+            surfaceCreated = false;
+            return;
+        }
+
+        Surface oldSurface = videoSurface;
+        SurfaceTexture oldSurfaceTexture = videoSurfaceTexture;
+
+        SurfaceTexture newSt = new SurfaceTexture(texId);
+        newSt.setDefaultBufferSize(
+                AppConstants.DEFAULT_VIDEO_WIDTH, AppConstants.DEFAULT_VIDEO_HEIGHT);
+        Surface newSurf = new Surface(newSt);
+
+        videoSurfaceTexture = newSt;
+        videoSurface = newSurf;
+        activeVideoTextureId = texId;
+        bridge.markVideoFrameReady(false);
+
+        if (decoder != null) {
+            decoder.attachSurface(newSurf, newSt);
+        } else {
+            VideoDecoder created = new VideoDecoder(newSurf, newSt, bridge::requestVideoKeyframe);
+            created.setOutputFormatListener(bridge::setVideoVMax);
+            decoder = created;
+            bridge.setVideoDecoder(created);
+        }
+
+        if (oldSurface != null) {
+            try {
+                oldSurface.release();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (oldSurfaceTexture != null) {
+            try {
+                oldSurfaceTexture.release();
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        bridge.onVideoActive();
+        surfaceCreated = true;
+        DiagnosticsCollector.getInstance().recordEvent(
+                "video", "gl_surface_bound", "texId=" + texId);
+        Log.i(TAG, "Video surface bound (tex=" + texId + ")");
     }
-  }
-  // Drains decoder output into the GL texture; called from VrRenderer.onDrawFrame on the GL thread.
-  public void updateTexture() {
-    if (decoder != null) {
-      decoder.updateVideoTexture();
+
+    /**
+     * Starts native UDP H.264 reception, stall watchdog, and net-stats reporting.
+     * Safe to invoke before or after onSurfaceCreated; idempotent while running.
+     */
+    public synchronized void start() {
+        if (receiverStarted) {
+            return;
+        }
+        receiverStarted = true;
+        bridge.startVideoReceiver(videoPort);
+        Log.i(TAG, "Video receiver started on port " + videoPort);
+        startWatchdog();
+        startNetStats();
     }
-  }
-  // Releases the decoder and stops native reception; called from VrActivity.onPause on the UI thread.
-  public void onPause() {
-    stopWatchdog();
-    stopNetStats();
-    if (decoder != null) {
-      decoder.release();
-      decoder = null;
+
+    private void startWatchdog() {
+        if (watchdog == null) {
+            watchdog = new VideoWatchdog(TAG, reconnectAction, reconfigureAction, () -> decoder);
+        }
+        watchdog.start();
     }
-    bridge.stopVideoReceiver();
-    surfaceCreated = false;
-    receiverStarted = false;
-  }
-  // Reports whether the decoder surface exists; called from VrActivity startSession on the GL thread.
-  public boolean isStarted() {
-    return surfaceCreated;
-  }
+
+    private void stopWatchdog() {
+        if (watchdog != null) {
+            watchdog.stop();
+        }
+    }
+
+    private void startNetStats() {
+        if (netStats == null) {
+            netStats = new NetStatsReporter(appSettings, () -> decoder, telemetrySender);
+            netStats.setPeerAddressResolver(peerResolver);
+        }
+        netStats.start();
+    }
+
+    private void stopNetStats() {
+        if (netStats != null) {
+            netStats.stop();
+        }
+    }
+
+    /**
+     * Updates the SteamVR OES texture on the GL thread when SteamVR mode is active.
+     */
+    public void updateTexture() {
+        VideoDecoder d = decoder;
+        if (d == null) {
+            return;
+        }
+        boolean ready = d.updateVideoTexture();
+        if (ready) {
+            bridge.setVideoTransformMatrix(d.getTransformMatrixSnapshot());
+            bridge.markVideoFrameReady(true);
+        }
+        maybeRecordVideoPeer();
+    }
+
+    /**
+     * Drains decoded video frames without rendering to any surface while camera
+     * passthrough mode is active.
+     */
+    public void drainWithoutRender() {
+        VideoDecoder d = decoder;
+        if (d != null) {
+            d.drainWithoutRender();
+        }
+        maybeRecordVideoPeer();
+    }
+
+    private void maybeRecordVideoPeer() {
+        PeerAddressResolver resolver = peerResolver;
+        if (resolver == null) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastSenderProbeMs < 1000L) {
+            return;
+        }
+        lastSenderProbeMs = now;
+        String senderIp = bridge.getVideoSenderIp();
+        if (senderIp != null && !senderIp.isEmpty()) {
+            try {
+                resolver.notePeerObserved(InetAddress.getByName(senderIp), "driver_video");
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public synchronized void onPause() {
+        stopWatchdog();
+        stopNetStats();
+        bridge.setVideoDecoder(null);
+        bridge.stopVideoReceiver();
+
+        VideoDecoder d = decoder;
+        decoder = null;
+        if (d != null) {
+            d.release();
+        }
+        if (videoSurface != null) {
+            try {
+                videoSurface.release();
+            } catch (RuntimeException ignored) {
+            }
+            videoSurface = null;
+        }
+        if (videoSurfaceTexture != null) {
+            try {
+                videoSurfaceTexture.release();
+            } catch (RuntimeException ignored) {
+            }
+            videoSurfaceTexture = null;
+        }
+        activeVideoTextureId = 0;
+        surfaceCreated = false;
+        receiverStarted = false;
+    }
+
+    public boolean isStarted() {
+        return surfaceCreated && receiverStarted;
+    }
+
+    public VideoDecoder getDecoder() {
+        return decoder;
+    }
+
+    public int getActiveVideoTextureId() {
+        return activeVideoTextureId;
+    }
+
+    public String toDiagnosticsJson() {
+        VideoDecoder d = decoder;
+        return "{\"surfaceCreated\":" + surfaceCreated
+                + ",\"receiverStarted\":" + receiverStarted
+                + ",\"videoPort\":" + videoPort
+                + ",\"videoTextureId\":" + activeVideoTextureId
+                + ",\"decoder\":" + (d != null ? d.toDiagnosticsJson() : "null") + "}";
+    }
 }

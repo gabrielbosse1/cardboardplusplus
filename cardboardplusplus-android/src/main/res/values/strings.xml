@@ -50,6 +50,15 @@
     <string name="debug_off"
             description="Toast shown when debug logging is disabled. [CHAR_LIMIT=30]">
             Debug logging OFF</string>
+    <string name="export_diagnostics"
+            description="Short text shown on the settings menu to export redacted diagnostics. [CHAR_LIMIT=30]">
+            Export diagnostics</string>
+    <string name="diagnostics_exported"
+            description="Toast shown when diagnostics JSON is written to app cache. [CHAR_LIMIT=80]">
+            Redacted diagnostics saved to app cache</string>
+    <string name="diagnostics_export_failed"
+            description="Toast shown when diagnostics export fails. [CHAR_LIMIT=60]">
+            Could not export diagnostics</string>
     <string name="mic_permission_denied"
             description="Toast when the user denies the microphone permission. [CHAR_LIMIT=120]">
             Microphone denied — video and PC audio keep working. Re-enable the phone mic on the PC to ask again.</string>

@@ -1,303 +1,579 @@
 package com.google.cardboard.video;
+
+import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
-import android.graphics.SurfaceTexture;
-import android.os.Build;
-import android.os.Build.VERSION_CODES;
 import android.os.SystemClock;
-import android.util.Log;
 import android.view.Surface;
-import com.google.cardboard.NativeBridge;
+import com.google.cardboard.core.AppConstants;
 import com.google.cardboard.core.DebugLog;
+import com.google.cardboard.diagnostics.DiagnosticsCollector;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-// Hardware H.264 decoder in video/; VideoManager owns its lifecycle and VrRenderer pumps its output.
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+
+/**
+ * Hardware H.264 MediaCodec wrapper backed by an external OES SurfaceTexture.
+ * Separates input queuing from GL-thread output draining via a read-write lock,
+ * supports seamless output-surface retargeting across EGL context recreation,
+ * and provides non-rendering drain mode while camera passthrough is active.
+ */
 public class VideoDecoder {
-  private static final String TAG = "VideoDecoder";
-  private static final DebugLog DBG = new DebugLog(TAG);
-  // Upper bound accepted when parsing a keyframe's SPS; the driver clamps its
-  // encoder to 320x180-7680x7680, so anything outside that is malformed.
-  private static final int MAX_STREAM_DIM = 7680;
-  private final NativeBridge bridge;
-  private final int textureId;
-  private final int width;
-  private final int height;
-  private volatile SurfaceTexture surfaceTexture;
-  private volatile Surface surface;
-  private MediaCodec decoder;
-  private volatile long lastFrameAtMs = 0;
-  private volatile boolean frameRendered = false;
-  private int updateCount = 0;
-  private int decodedFrames = 0;
-  private volatile int totalDecodedFrames = 0;
-  private long lastDecodeLogNs = 0;
-  private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
-  private final Object codecLock = new Object();
-  private byte[] sps;
-  private byte[] pps;
-  private int codedW;
-  private int codedH;
-  private boolean configured = false;
-  // Creates the OES surface and MediaCodec sink; called from VideoManager.onSurfaceCreated on the GL thread.
-  public VideoDecoder(NativeBridge bridge, int textureId, int width, int height) {
-    this.bridge = bridge;
-    this.textureId = textureId;
-    this.width = width;
-    this.height = height;
-    int alignedW = (width + 15) & ~15;
-    int alignedH = (height + 15) & ~15;
-    surfaceTexture = new SurfaceTexture(textureId);
-    surfaceTexture.setDefaultBufferSize(width, height);
-    surface = new Surface(surfaceTexture);
-    Log.i(TAG, "Created video OES texture=" + textureId + " " + width + "x" + height
-        + " (aligned " + alignedW + "x" + alignedH + ")");
-  }
-  // Drains decoder output into the OES texture; called from VrRenderer via VideoManager.updateTexture on the GL thread.
-  public void updateVideoTexture() {
-    SurfaceTexture st = surfaceTexture;
-    if (st == null) return;
-    try {
-      boolean doUpdate;
-      synchronized (codecLock) {
-        doUpdate = drainOutputLocked();
-      }
-      if (doUpdate && frameRendered) {
-        st.updateTexImage();
-        frameRendered = false;
-      }
-    } catch (Exception e) {
-      Log.e(TAG, "updateVideoTexture error: " + e.getMessage());
+
+    private static final DebugLog DBG = new DebugLog("VideoDecoder");
+    private static final String MIME_AVC = "video/avc";
+    private static final long KEYFRAME_DEQUEUE_TIMEOUT_US = 5_000L;
+    private static final long FRAME_INTERVAL_US = 16_667L;
+    private static final long UNCONFIGURED_KF_REQ_GAP_MS = 250L;
+
+    public interface OutputFormatListener {
+        void onOutputVMaxChanged(float vMax);
     }
-  }
-  // Releases output buffers under the codec lock; called from updateVideoTexture on the GL thread.
-  private boolean drainOutputLocked() {
-    if (configured && decoder != null) {
-      int outIdx;
-      int drained = 0;
-      while ((outIdx = decoder.dequeueOutputBuffer(bufferInfo, 0)) >= 0) {
-        decoder.releaseOutputBuffer(outIdx, true);
-        frameRendered = true;
-        drained++;
-        decodedFrames++;
-        totalDecodedFrames++;
-      }
-      updateCount++;
-      if (updateCount % 60 == 0) {
-        DBG.i("updateVideoTexture #%d drained=%d configured=%b decoderNull=%b", updateCount, drained, configured, decoder == null);
-      }
-      long nowNs = System.nanoTime();
-      if (nowNs - lastDecodeLogNs >= 1_000_000_000L) {
-        double fps = decodedFrames * 1e9 / (nowNs - lastDecodeLogNs);
-        DBG.i("Decoded video FPS=%.1f (frames=%d)", Math.round(fps * 10) / 10.0, decodedFrames);
-        decodedFrames = 0;
-        lastDecodeLogNs = nowNs;
-      }
-      return true;
-    } else if (updateCount % 60 == 0) {
-      updateCount++;
-      DBG.i("updateVideoTexture #%d SKIP configured=%b", updateCount, configured);
+
+    private final ReentrantReadWriteLock stateLock = new ReentrantReadWriteLock();
+    private final Runnable keyframeRequestCallback;
+
+    private MediaCodec codec;
+    private volatile Surface outputSurface;
+    private volatile SurfaceTexture surfaceTexture;
+    private volatile OutputFormatListener formatListener;
+
+    private volatile boolean configured = false;
+    private volatile boolean released = false;
+    private byte[] lastSps;
+    private byte[] lastPps;
+    private int currentWidth = 0;
+    private int currentHeight = 0;
+    private volatile float texVMax = 1.0f;
+
+    private final AtomicInteger pendingSurfaceFrames = new AtomicInteger(0);
+    private final float[] transformMatrix = new float[16];
+    private volatile boolean firstOesFrameLatched = false;
+
+    private long nextPtsUs = 0L;
+    private volatile long lastFrameAtMs = 0L;
+    private volatile long lastUnconfiguredKfReqMs = 0L;
+
+    private final AtomicLong inputFramesQueued = new AtomicLong();
+    private final AtomicLong inputFramesDroppedNoBuffer = new AtomicLong();
+    private final AtomicLong unconfiguredFramesSkipped = new AtomicLong();
+    private final AtomicLong configureCount = new AtomicLong();
+    private final AtomicLong reconfigureCount = new AtomicLong();
+    private final AtomicLong codecErrorCount = new AtomicLong();
+    private final AtomicLong decodedFramesCount = new AtomicLong();
+    private final AtomicLong oesRenderedFrames = new AtomicLong();
+    private final AtomicLong droppedLateOutputFrames = new AtomicLong();
+    private final AtomicLong backgroundDrainedFrames = new AtomicLong();
+
+    private volatile int fpsCounter = 0;
+    private volatile long lastFpsTickMs = SystemClock.elapsedRealtime();
+    private volatile int measuredFps = 0;
+
+    public VideoDecoder(Surface surface, SurfaceTexture surfaceTexture) {
+        this(surface, surfaceTexture, null);
     }
-    return false;
-  }
-  // Returns the last decoded-frame timestamp; called from VideoWatchdog and NetStatsReporter polls.
-  public long getLastFrameAtMs() {
-    return lastFrameAtMs;
-  }
-  // Returns the lifetime decoded-frame count; called from NetStatsReporter on the reporter thread.
-  public int getTotalDecodedFrames() {
-    return totalDecodedFrames;
-  }
-  // Copies a direct buffer into a heap frame; called from the native video receiver on its network thread.
-  public void feedDirect(ByteBuffer src, int length, boolean isKey) {
-    if (src == null || length <= 0) return;
-    byte[] data = new byte[length];
-    int oldLimit = src.limit();
-    int oldPos = src.position();
-    try {
-      src.position(0);
-      src.limit(length);
-      src.get(data, 0, length);
-    } catch (Exception e) {
-      Log.e(TAG, "feedDirect copy failed: " + e.getMessage());
-      return;
-    } finally {
-      try {
-        src.limit(oldLimit);
-        src.position(oldPos);
-      } catch (Exception ignored) {
-      }
+
+    public VideoDecoder(
+            Surface surface,
+            SurfaceTexture surfaceTexture,
+            Runnable keyframeRequestCallback) {
+        this.keyframeRequestCallback = keyframeRequestCallback;
+        initDefaultMatrix();
+        attachSurfaceInternal(surface, surfaceTexture);
     }
-    feedFrame(data, isKey);
-  }
-  // Queues one Annex-B frame, configuring on SPS/PPS first; called from feedDirect on the network thread.
-  public void feedFrame(byte[] data, boolean isKey) {
-    if (data == null || data.length == 0) return;
-    lastFrameAtMs = SystemClock.elapsedRealtime();
-    byte[] newSps = isKey ? extractNal(data, 7) : null;
-    byte[] newPps = null;
-    int[] dims = null;
-    if (newSps != null) {
-      dims = parseSpsDimensions(newSps);
-      // A keyframe that survived a desynced reassembly can carry a garbage SPS.
-      // Only trust one that parses into a plausible frame size, otherwise it
-      // would be cached and reconfigure the codec into a broken state.
-      if (dims == null || dims[0] <= 0 || dims[0] > MAX_STREAM_DIM || dims[1] <= 0
-          || dims[1] > MAX_STREAM_DIM) {
-        newSps = null;
-        dims = null;
-      }
-      if (newSps != null && !Arrays.equals(newSps, sps)) {
-        newPps = extractNal(data, 8);
-      }
+
+    private void initDefaultMatrix() {
+        Arrays.fill(transformMatrix, 0.0f);
+        transformMatrix[0] = 1.0f;
+        transformMatrix[5] = -1.0f;
+        transformMatrix[10] = 1.0f;
+        transformMatrix[13] = 1.0f;
+        transformMatrix[15] = 1.0f;
     }
-    synchronized (codecLock) {
-      boolean changed = false;
-      if (newSps != null) {
-        if (dims != null && (codedW != dims[0] || codedH != dims[1])) {
-          codedW = dims[0];
-          codedH = dims[1];
-          changed = true;
+
+    public void setOutputFormatListener(OutputFormatListener listener) {
+        this.formatListener = listener;
+    }
+
+    /**
+     * Attaches or replaces the target Surface and SurfaceTexture on EGL surface
+     * creation, using MediaCodec.setOutputSurface when already configured.
+     */
+    public void attachSurface(Surface newSurface, SurfaceTexture newSurfaceTexture) {
+        stateLock.writeLock().lock();
+        try {
+            if (released) {
+                return;
+            }
+            attachSurfaceInternal(newSurface, newSurfaceTexture);
+            firstOesFrameLatched = false;
+            pendingSurfaceFrames.set(0);
+
+            if (codec != null && configured && newSurface != null && newSurface.isValid()) {
+                try {
+                    codec.setOutputSurface(newSurface);
+                    DiagnosticsCollector.getInstance().recordEvent(
+                            "video", "surface_retargeted",
+                            "w=" + currentWidth + " h=" + currentHeight);
+                    requestKeyframeIfCallback();
+                    return;
+                } catch (RuntimeException ex) {
+                    DBG.w("setOutputSurface failed, reconfiguring codec: " + ex.getMessage());
+                    if (lastSps != null && lastPps != null) {
+                        configureLocked(lastSps, lastPps, true);
+                        requestKeyframeIfCallback();
+                    } else {
+                        resetCodecLocked();
+                    }
+                }
+            }
+        } finally {
+            stateLock.writeLock().unlock();
         }
-        if (!Arrays.equals(newSps, sps)) {
-          sps = newSps;
-          changed = true;
+    }
+
+    private void attachSurfaceInternal(Surface newSurface, SurfaceTexture newSurfaceTexture) {
+        SurfaceTexture prevSt = this.surfaceTexture;
+        if (prevSt != null && prevSt != newSurfaceTexture) {
+            prevSt.setOnFrameAvailableListener(null);
         }
-        if (newPps != null && !Arrays.equals(newPps, pps)) {
-          pps = newPps;
-          changed = true;
+        this.outputSurface = newSurface;
+        this.surfaceTexture = newSurfaceTexture;
+        if (newSurfaceTexture != null) {
+            newSurfaceTexture.setOnFrameAvailableListener(
+                    st -> pendingSurfaceFrames.incrementAndGet());
         }
-        if (changed && configured) {
-          Log.i(TAG, "SPS/PPS or resolution changed (->" + codedW + "x" + codedH
-              + "); reconfiguring decoder");
-          reconfigureDecoderLocked();
-        }
-      }
-      if (!configured) {
-        if (sps != null && pps != null) {
-          if (!configureLocked()) {
-            Log.e(TAG, "MediaCodec configure failed; dropping until next keyframe");
+    }
+
+    /** Convenience entry point for byte-array callers and tests. */
+    public void feedFrame(byte[] data) {
+        if (data == null || data.length == 0) {
             return;
-          }
-        } else {
-          return;
         }
-      }
-      try {
-        int index = decoder.dequeueInputBuffer(isKey ? 10_000 : 0);
-        if (index < 0) {
-          if (isKey) Log.w(TAG, "No input buffer for keyframe, dropping frame");
-          return;
+        boolean isKey = H264NalParser.isKeyframe(data, data.length);
+        feedDirect(ByteBuffer.wrap(data), data.length, isKey);
+    }
+
+    /** Zero-copy entry point invoked by the native forwarding thread. */
+    public void feedDirect(ByteBuffer buf, int length, boolean isKey) {
+        if (buf == null || length <= 0 || released) {
+            return;
         }
-        ByteBuffer input = decoder.getInputBuffer(index);
-        if (input == null) return;
-        input.clear();
-        input.put(data, 0, data.length);
-        int flags = isKey ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
-        decoder.queueInputBuffer(index, 0, data.length, 0, flags);
-      } catch (Exception e) {
-        Log.e(TAG, "feedFrame error: " + e.getMessage());
-      }
+
+        byte[] candidateSps = null;
+        byte[] candidatePps = null;
+        boolean needConfigureOrReconfigure = false;
+
+        if (!configured || isKey) {
+            byte[] headerCopy = copyFromBuffer(buf, length);
+            candidateSps = H264NalParser.extractNal(headerCopy, 7);
+            candidatePps = H264NalParser.extractNal(headerCopy, 8);
+
+            if (!configured) {
+                if (candidateSps == null || candidatePps == null) {
+                    unconfiguredFramesSkipped.incrementAndGet();
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - lastUnconfiguredKfReqMs >= UNCONFIGURED_KF_REQ_GAP_MS) {
+                        lastUnconfiguredKfReqMs = now;
+                        requestKeyframeIfCallback();
+                    }
+                    return;
+                }
+                needConfigureOrReconfigure = true;
+            } else if (candidateSps != null) {
+                boolean spsChanged = !Arrays.equals(candidateSps, lastSps);
+                boolean ppsChanged = candidatePps != null && !Arrays.equals(candidatePps, lastPps);
+                if (spsChanged || ppsChanged) {
+                    if (candidatePps == null) {
+                        candidatePps = lastPps;
+                    }
+                    if (candidatePps != null) {
+                        needConfigureOrReconfigure = true;
+                    }
+                }
+            }
+        }
+
+        if (needConfigureOrReconfigure) {
+            stateLock.writeLock().lock();
+            try {
+                if (released) {
+                    return;
+                }
+                boolean isReconfig = configured;
+                if (!configureLocked(candidateSps, candidatePps, isReconfig)) {
+                    return;
+                }
+            } finally {
+                stateLock.writeLock().unlock();
+            }
+        }
+
+        stateLock.readLock().lock();
+        try {
+            if (released || !configured || codec == null) {
+                return;
+            }
+            long timeoutUs = isKey ? KEYFRAME_DEQUEUE_TIMEOUT_US : 0L;
+            int inIdx = codec.dequeueInputBuffer(timeoutUs);
+            if (inIdx < 0) {
+                inputFramesDroppedNoBuffer.incrementAndGet();
+                if (isKey) {
+                    requestKeyframeIfCallback();
+                }
+                return;
+            }
+
+            ByteBuffer codecIn = codec.getInputBuffer(inIdx);
+            if (codecIn == null || codecIn.capacity() < length) {
+                codec.queueInputBuffer(inIdx, 0, 0, 0L, 0);
+                inputFramesDroppedNoBuffer.incrementAndGet();
+                return;
+            }
+
+            codecIn.clear();
+            ByteBuffer dup = buf.duplicate();
+            dup.position(0);
+            dup.limit(length);
+            codecIn.put(dup);
+
+            long pts = nextPtsUs;
+            nextPtsUs += FRAME_INTERVAL_US;
+            int flags = isKey ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+            codec.queueInputBuffer(inIdx, 0, length, pts, flags);
+            lastFrameAtMs = SystemClock.elapsedRealtime();
+            inputFramesQueued.incrementAndGet();
+        } catch (IllegalStateException ex) {
+            codecErrorCount.incrementAndGet();
+            DBG.e("MediaCodec input error, scheduling recovery", ex);
+            recoverFromCodecError();
+        } finally {
+            stateLock.readLock().unlock();
+        }
     }
-  }
-  // Rebuilds the codec from the cached SPS/PPS; called from VideoWatchdog when
-  // frames keep arriving but nothing decodes. Leaves sps/pps cached so the next
-  // keyframe still refreshes them if the driver re-emits different ones.
-  public void reconfigure() {
-    synchronized (codecLock) {
-      if (!configured || decoder == null) {
-        return;
-      }
-      DBG.w("Frames arriving but none decoded; reconfiguring decoder");
-      reconfigureDecoderLocked();
+
+    private boolean configureLocked(byte[] sps, byte[] pps, boolean isReconfigure) {
+        Surface targetSurface = this.outputSurface;
+        if (targetSurface == null || !targetSurface.isValid()) {
+            return false;
+        }
+
+        int[] dims = H264NalParser.parseSpsDimensions(sps);
+        int width = (dims != null && dims[0] >= 64 && dims[0] <= 7680)
+                ? dims[0] : AppConstants.DEFAULT_VIDEO_WIDTH;
+        int height = (dims != null && dims[1] >= 64 && dims[1] <= 7680)
+                ? dims[1] : AppConstants.DEFAULT_VIDEO_HEIGHT;
+
+        resetCodecLocked();
+
+        try {
+            MediaFormat format = MediaFormat.createVideoFormat(MIME_AVC, width, height);
+            format.setByteBuffer("csd-0", ByteBuffer.wrap(sps));
+            format.setByteBuffer("csd-1", ByteBuffer.wrap(pps));
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+            }
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+
+            MediaCodec created = MediaCodec.createDecoderByType(MIME_AVC);
+            created.configure(format, targetSurface, null, 0);
+            created.start();
+
+            this.codec = created;
+            this.lastSps = Arrays.copyOf(sps, sps.length);
+            this.lastPps = Arrays.copyOf(pps, pps.length);
+            this.currentWidth = width;
+            this.currentHeight = height;
+            this.configured = true;
+
+            if (isReconfigure) {
+                reconfigureCount.incrementAndGet();
+            } else {
+                configureCount.incrementAndGet();
+            }
+
+            DiagnosticsCollector.getInstance().recordEvent(
+                    "video", isReconfigure ? "codec_reconfigured" : "codec_configured",
+                    "w=" + width + " h=" + height);
+            return true;
+        } catch (IOException | RuntimeException ex) {
+            codecErrorCount.incrementAndGet();
+            DBG.e("Failed to configure AVC MediaCodec (" + width + "x" + height + ")", ex);
+            resetCodecLocked();
+            return false;
+        }
     }
-  }
-  // Tears down and rebuilds MediaCodec on SPS change; called from feedFrame under the codec lock.
-  private void reconfigureDecoderLocked() {
-    try {
-      if (decoder != null) {
-        decoder.stop();
-        decoder.release();
-        decoder = null;
-      }
-    } catch (Exception e) {
-      Log.w(TAG, "decoder stop/release during reconfigure failed: " + e.getMessage());
+
+    private void recoverFromCodecError() {
+        stateLock.writeLock().lock();
+        try {
+            if (released) {
+                return;
+            }
+            resetCodecLocked();
+            requestKeyframeIfCallback();
+        } finally {
+            stateLock.writeLock().unlock();
+        }
     }
-    configured = false;
-    configureLocked();
-  }
-  // Configures MediaCodec from cached SPS/PPS; called from feedFrame and reconfigure under the codec lock.
-  private boolean configureLocked() {
-    try {
-      int baseW = codedW > 0 ? codedW : width;
-      int baseH = codedH > 0 ? codedH : height;
-      int alignedW = (baseW + 15) & ~15;
-      int alignedH = (baseH + 15) & ~15;
-      decoder = MediaCodec.createDecoderByType("video/avc");
-      MediaFormat format = MediaFormat.createVideoFormat("video/avc", alignedW, alignedH);
-      format.setByteBuffer("csd-0", ByteBuffer.wrap(sps));
-      format.setByteBuffer("csd-1", ByteBuffer.wrap(pps));
-      if (Build.VERSION.SDK_INT >= VERSION_CODES.R) {
-        format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
-      }
-      format.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 1);
-      decoder.configure(format, surface, null, 0);
-      if (surfaceTexture != null) {
-        surfaceTexture.setDefaultBufferSize(baseW, baseH);
-      }
-      decoder.start();
-      configured = true;
-      if (bridge != null) bridge.onVideoActive();
-      float vMax = (float) baseH / (float) alignedH;
-      if (bridge != null) bridge.setVideoVMax(vMax);
-      Log.i(TAG, "MediaCodec configured (SPS=" + sps.length + " PPS=" + pps.length
-          + " vMax=" + vMax + ")");
-      return true;
-    } catch (Exception e) {
-      Log.e(TAG, "MediaCodec configure failed: " + e.getMessage());
-      decoder = null;
-      return false;
+
+    private void resetCodecLocked() {
+        configured = false;
+        if (codec != null) {
+            try {
+                codec.stop();
+            } catch (RuntimeException ignored) {
+            }
+            try {
+                codec.release();
+            } catch (RuntimeException ignored) {
+            }
+            codec = null;
+        }
     }
-  }
-  // Releases codec, surface, and texture; called from VideoManager.onPause and onSurfaceCreated.
-  public void release() {
-    synchronized (codecLock) {
-      releaseLocked();
+
+    /**
+     * Drains decoded output on the GL thread in SteamVR mode: drops superseded
+     * queued outputs, renders the newest frame to the OES Surface, and latches
+     * SurfaceTexture.updateTexImage() when a buffer is available.
+     *
+     * @return true when the OES texture holds a valid rendered SteamVR frame.
+     */
+    public boolean updateVideoTexture() {
+        if (!stateLock.readLock().tryLock()) {
+            return firstOesFrameLatched;
+        }
+        boolean renderedToSurface = false;
+        try {
+            if (released || !configured || codec == null || surfaceTexture == null) {
+                return false;
+            }
+
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            int latestOutIdx = -1;
+            while (true) {
+                int outIdx = codec.dequeueOutputBuffer(info, 0L);
+                if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    break;
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    handleOutputFormatChanged(codec.getOutputFormat());
+                } else if (outIdx >= 0) {
+                    decodedFramesCount.incrementAndGet();
+                    if (info.size > 0) {
+                        if (latestOutIdx >= 0) {
+                            codec.releaseOutputBuffer(latestOutIdx, false);
+                            droppedLateOutputFrames.incrementAndGet();
+                        }
+                        latestOutIdx = outIdx;
+                    } else {
+                        codec.releaseOutputBuffer(outIdx, false);
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            if (latestOutIdx >= 0) {
+                codec.releaseOutputBuffer(latestOutIdx, true);
+                renderedToSurface = true;
+            }
+
+            int available = pendingSurfaceFrames.getAndSet(0);
+            if (renderedToSurface || available > 0) {
+                surfaceTexture.updateTexImage();
+                surfaceTexture.getTransformMatrix(transformMatrix);
+                firstOesFrameLatched = true;
+                oesRenderedFrames.incrementAndGet();
+                tickFps();
+            }
+            return firstOesFrameLatched;
+        } catch (RuntimeException ex) {
+            codecErrorCount.incrementAndGet();
+            DBG.e("Error updating video OES texture", ex);
+            return firstOesFrameLatched;
+        } finally {
+            stateLock.readLock().unlock();
+        }
     }
-    Log.i(TAG, "VideoDecoder released");
-  }
-  // Releases codec and GL objects without logging; called from release under the codec lock.
-  private void releaseLocked() {
-    try {
-      if (decoder != null) {
-        decoder.stop();
-        decoder.release();
-        decoder = null;
-      }
-    } catch (Exception e) {
-      Log.w(TAG, "decoder release failed: " + e.getMessage());
+
+    /**
+     * Drains MediaCodec output buffers with render=false while camera passthrough
+     * mode is active so the codec stays live without touching any GL surface.
+     */
+    public void drainWithoutRender() {
+        if (!stateLock.readLock().tryLock()) {
+            return;
+        }
+        try {
+            if (released || !configured || codec == null) {
+                return;
+            }
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            while (true) {
+                int outIdx = codec.dequeueOutputBuffer(info, 0L);
+                if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    break;
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    handleOutputFormatChanged(codec.getOutputFormat());
+                } else if (outIdx >= 0) {
+                    decodedFramesCount.incrementAndGet();
+                    backgroundDrainedFrames.incrementAndGet();
+                    codec.releaseOutputBuffer(outIdx, false);
+                } else {
+                    break;
+                }
+            }
+        } catch (RuntimeException ex) {
+            codecErrorCount.incrementAndGet();
+            DBG.w("Error draining background video output: " + ex.getMessage());
+        } finally {
+            stateLock.readLock().unlock();
+        }
     }
-    try {
-      if (surface != null) {
-        surface.release();
-        surface = null;
-      }
-    } catch (Exception e) {
+
+    private void handleOutputFormatChanged(MediaFormat fmt) {
+        if (fmt == null) {
+            return;
+        }
+        int visibleHeight = currentHeight;
+        if (fmt.containsKey("crop-bottom") && fmt.containsKey("crop-top")) {
+            visibleHeight = fmt.getInteger("crop-bottom") - fmt.getInteger("crop-top") + 1;
+        } else if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) {
+            visibleHeight = fmt.getInteger(MediaFormat.KEY_HEIGHT);
+        }
+        int sliceHeight = fmt.containsKey(MediaFormat.KEY_SLICE_HEIGHT)
+                ? fmt.getInteger(MediaFormat.KEY_SLICE_HEIGHT)
+                : visibleHeight;
+        if (sliceHeight < visibleHeight) {
+            sliceHeight = visibleHeight;
+        }
+        if (visibleHeight > 0 && sliceHeight > 0) {
+            float computed = (float) visibleHeight / (float) sliceHeight;
+            texVMax = Math.min(1.0f, Math.max(0.1f, computed));
+            OutputFormatListener listener = formatListener;
+            if (listener != null) {
+                listener.onOutputVMaxChanged(texVMax);
+            }
+        }
     }
-    try {
-      if (surfaceTexture != null) {
-        surfaceTexture.release();
-        surfaceTexture = null;
-      }
-    } catch (Exception e) {
+
+    private void tickFps() {
+        fpsCounter++;
+        long now = SystemClock.elapsedRealtime();
+        long elapsed = now - lastFpsTickMs;
+        if (elapsed >= 1000L) {
+            measuredFps = (int) ((fpsCounter * 1000L) / elapsed);
+            fpsCounter = 0;
+            lastFpsTickMs = now;
+        }
     }
-    configured = false;
-    sps = null;
-    pps = null;
-  }
-  private static byte[] extractNal(byte[] data, int nalType) {
-    return H264NalParser.extractNal(data, nalType);
-  }
-  private static int[] parseSpsDimensions(byte[] sps) {
-    return H264NalParser.parseSpsDimensions(sps);
-  }
+
+    private void requestKeyframeIfCallback() {
+        if (keyframeRequestCallback != null) {
+            try {
+                keyframeRequestCallback.run();
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private static byte[] copyFromBuffer(ByteBuffer buf, int length) {
+        byte[] copy = new byte[length];
+        ByteBuffer dup = buf.duplicate();
+        dup.position(0);
+        dup.limit(length);
+        dup.get(copy);
+        return copy;
+    }
+
+    public float[] getTransformMatrixSnapshot() {
+        return Arrays.copyOf(transformMatrix, 16);
+    }
+
+    public float getTexVMax() {
+        return texVMax;
+    }
+
+    public boolean isConfigured() {
+        return configured;
+    }
+
+    public boolean hasLatchedOesFrame() {
+        return firstOesFrameLatched;
+    }
+
+    public int getTotalDecodedFrames() {
+        long val = oesRenderedFrames.get();
+        return (int) Math.min(Integer.MAX_VALUE, val);
+    }
+
+    public long getCodecDecodedFrames() {
+        return decodedFramesCount.get();
+    }
+
+    public void reconfigure() {
+        resetDecoder();
+    }
+
+    public long getLastFrameAtMs() {
+        return lastFrameAtMs;
+    }
+
+    public int getFps() {
+        return measuredFps;
+    }
+
+    public void resetDecoder() {
+        stateLock.writeLock().lock();
+        try {
+            if (released) {
+                return;
+            }
+            resetCodecLocked();
+            lastSps = null;
+            lastPps = null;
+            firstOesFrameLatched = false;
+            pendingSurfaceFrames.set(0);
+            requestKeyframeIfCallback();
+        } finally {
+            stateLock.writeLock().unlock();
+        }
+    }
+
+    public void release() {
+        stateLock.writeLock().lock();
+        try {
+            released = true;
+            SurfaceTexture st = surfaceTexture;
+            if (st != null) {
+                st.setOnFrameAvailableListener(null);
+            }
+            surfaceTexture = null;
+            outputSurface = null;
+            resetCodecLocked();
+        } finally {
+            stateLock.writeLock().unlock();
+        }
+    }
+
+    public String toDiagnosticsJson() {
+        return "{\"configured\":" + configured
+                + ",\"firstOesFrameLatched\":" + firstOesFrameLatched
+                + ",\"width\":" + currentWidth
+                + ",\"height\":" + currentHeight
+                + ",\"fps\":" + measuredFps
+                + ",\"configureCount\":" + configureCount.get()
+                + ",\"reconfigureCount\":" + reconfigureCount.get()
+                + ",\"inputQueued\":" + inputFramesQueued.get()
+                + ",\"inputDroppedNoBuffer\":" + inputFramesDroppedNoBuffer.get()
+                + ",\"unconfiguredSkipped\":" + unconfiguredFramesSkipped.get()
+                + ",\"codecDecoded\":" + decodedFramesCount.get()
+                + ",\"oesRendered\":" + oesRenderedFrames.get()
+                + ",\"droppedLateOutput\":" + droppedLateOutputFrames.get()
+                + ",\"backgroundDrained\":" + backgroundDrainedFrames.get()
+                + ",\"codecErrors\":" + codecErrorCount.get() + "}";
+    }
 }

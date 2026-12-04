@@ -1,4 +1,5 @@
 package com.google.cardboard.telemetry;
+
 import android.content.Context;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -6,6 +7,7 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Display;
 import android.view.Surface;
@@ -13,204 +15,257 @@ import android.view.WindowManager;
 import com.google.cardboard.BuildConfig;
 import com.google.cardboard.core.AppConstants;
 import com.google.cardboard.core.DebugLog;
+import com.google.cardboard.diagnostics.DiagnosticsRedactor;
+import com.google.cardboard.diagnostics.RollingLatencyTracker;
 import com.google.cardboard.network.NetworkUtils;
+import com.google.cardboard.network.PeerAddressResolver;
 import com.google.cardboard.settings.AppSettings;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-// Phone motion uplink: fuses accel/gyro/magnetometer + the rotation-vector
-// sensor and streams tag-0x10 gyro frames (10Hz raw) and tag-0x12 fused
-// orientation quats to the bridge on UDP 42071. The 0x12 quats are the live
-// head-tracking path (bridge forwards them to the driver on UDP 42074).
-// Runs its sensors on a dedicated HandlerThread; VrActivity owns start/stop.
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Streams head-pose rotation vectors (tag 0x12) and 10 Hz raw IMU samples
+ * (tag 0x10) on UDP 42071, answers Bridge RTT echo requests (0x21 -> 0x22),
+ * and dispatches CBMC microphone control messages.
+ */
 public class TelemetrySender implements SensorEventListener {
+
     private static final String TAG = TelemetrySender.class.getSimpleName();
     private static final DebugLog DBG = new DebugLog(TAG);
     private static final byte GYRO_TAG = AppConstants.TELEMETRY_TAG_GYRO;
     private static final byte ROTATION_TAG = AppConstants.TELEMETRY_TAG_ROTATION;
+    private static final long MIN_RAW_INTERVAL_NS = 100_000_000L;
+    private static final long ROTATION_CACHE_MS = 1000L;
+    private static final long RETARGET_POLL_MS = 250L;
+
     private final Context context;
     private final SensorManager sensorManager;
     private final AppSettings appSettings;
+    private volatile PeerAddressResolver peerResolver;
+
     private volatile DatagramSocket socket;
     private volatile InetAddress bridgeAddress;
+    private volatile InetAddress lastLearnedBridgePeer;
     private volatile boolean connected;
+    private volatile boolean running;
+
     private final float[] accel = new float[3];
     private final float[] gyro = new float[3];
     private final float[] mag = new float[3];
-    // Latest fused orientation quat [w,x,y,z] in SteamVR space, written by
-    // handleRotationVector on the sensor thread and read by sendRotationPacket.
     private final float[] rotationQuat = new float[4];
-    // Raw-frame throttle: at most one 0x10 packet per 100ms (accel/gyro/mag
-    // events fire far faster; the bridge only needs the latest).
-    private long lastRawNs = 0;
-    private static final long MIN_RAW_INTERVAL_NS = 100_000_000L;
-    // Pre-sized LE buffers for the 45-byte gyro and 25-byte rotation frames;
-    // reused every send to avoid allocation on the sensor thread.
+    private long lastRawNs = 0L;
+    private long lastRotEventNs = 0L;
+
     private final ByteBuffer rawBuf = ByteBuffer.allocate(45).order(ByteOrder.LITTLE_ENDIAN);
     private final ByteBuffer rotBuf = ByteBuffer.allocate(25).order(ByteOrder.LITTLE_ENDIAN);
-    // Scratch packet reused by both send paths (single sensor thread only).
-    private final DatagramPacket sendPacket = new DatagramPacket(new byte[0], 0);
+    private final DatagramPacket rawPacket = new DatagramPacket(new byte[45], 45);
+    private final DatagramPacket rotPacket = new DatagramPacket(new byte[25], 25);
+
     private HandlerThread sensorThread;
     private Handler sensorHandler;
+    private Thread connectThread;
+    private Thread controlThread;
+
     private final float[] tmpA = new float[4];
     private final float[] tmpB = new float[4];
     private int cachedRotation = Surface.ROTATION_0;
-    private long lastRotCheckMs = 0;
-    private static final long ROTATION_CACHE_MS = 1000;
-    private volatile boolean running;
-    // Bridge -> phone control datagrams arrive on this same socket (the
-    // bridge learns its address from our hello): RTT echo probes (0x21) and
-    // microphone control ("CBMC").
+    private long lastRotCheckMs = 0L;
+
+    private final AtomicLong rotationPacketsSent = new AtomicLong();
+    private final AtomicLong gyroPacketsSent = new AtomicLong();
+    private final AtomicLong echoRepliesSent = new AtomicLong();
+    private final AtomicLong sendErrors = new AtomicLong();
+    private final RollingLatencyTracker sensorToSendTracker = new RollingLatencyTracker(128);
+    private final RollingLatencyTracker sensorCadenceTracker = new RollingLatencyTracker(128);
+
     public interface ControlListener {
         void onMicControl(boolean enabled);
     }
+
     private volatile ControlListener controlListener;
-    private Thread controlThread;
+
     public void setControlListener(ControlListener listener) {
         this.controlListener = listener;
     }
+
+    public void setPeerAddressResolver(PeerAddressResolver resolver) {
+        this.peerResolver = resolver;
+    }
+
+    public InetAddress getLastBridgeAddress() {
+        return lastLearnedBridgePeer;
+    }
+
     public TelemetrySender(Context context, AppSettings appSettings) {
         this.context = context;
         this.sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         this.appSettings = appSettings;
     }
-    // Starts sensor listeners at GAME rate on a dedicated thread plus the
-    // connect loop. Prefers the drift-free game rotation vector, falls back
-    // to the magnetometer-based one. Called from VrActivity.onResume.
-    public void start() {
-        if (running) return;
+
+    public synchronized void start() {
+        if (running) {
+            return;
+        }
         running = true;
         connected = false;
+        lastRawNs = 0L;
+        lastRotEventNs = 0L;
+
         sensorThread = new HandlerThread("TelemetrySensors");
         sensorThread.start();
         sensorHandler = new Handler(sensorThread.getLooper());
-        Sensor accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-        Sensor gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
-        Sensor magSensor = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
-        for (Sensor s : sensorManager.getSensorList(Sensor.TYPE_ROTATION_VECTOR)) {
-            DBG.d("ROT_SENSOR avail: type=11 vendor=%s name=%s handle=%d", s.getVendor(), s.getName(), s.getName().hashCode());
+
+        if (sensorManager != null) {
+            Sensor accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            Sensor gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+            Sensor magSensor = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
+            Sensor rotVecSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+            if (rotVecSensor == null) {
+                rotVecSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+            }
+
+            int delay = SensorManager.SENSOR_DELAY_GAME;
+            if (accelSensor != null) {
+                sensorManager.registerListener(this, accelSensor, delay, sensorHandler);
+            }
+            if (gyroSensor != null) {
+                sensorManager.registerListener(this, gyroSensor, delay, sensorHandler);
+            }
+            if (magSensor != null) {
+                sensorManager.registerListener(this, magSensor, delay, sensorHandler);
+            }
+            if (rotVecSensor != null) {
+                sensorManager.registerListener(this, rotVecSensor, delay, sensorHandler);
+            }
+
+            Log.i(TAG, "TelemetrySender started ("
+                    + (accelSensor != null ? "accel" : "no-accel") + ", "
+                    + (gyroSensor != null ? "gyro" : "no-gyro") + ", "
+                    + (magSensor != null ? "mag" : "no-mag") + ", "
+                    + (rotVecSensor != null ? "rotVec" : "no-rotVec") + ")");
         }
-        for (Sensor s : sensorManager.getSensorList(Sensor.TYPE_GAME_ROTATION_VECTOR)) {
-            DBG.d("GAME_SENSOR avail: type=15 vendor=%s name=%s handle=%d", s.getVendor(), s.getName(), s.getName().hashCode());
-        }
-        Sensor rotVecSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-        if (rotVecSensor == null) rotVecSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
-        if (rotVecSensor != null) DBG.i("Using rotVecSensor: %s vendor=%s", rotVecSensor.getName(), rotVecSensor.getVendor());
-        if (accelSensor == null) DBG.w("No accelerometer found");
-        if (gyroSensor == null) DBG.w("No gyroscope found");
-        if (magSensor == null) DBG.w("No magnetometer found");
-        if (rotVecSensor == null) DBG.w("No rotation vector sensor found");
-        int delay = SensorManager.SENSOR_DELAY_GAME;
-        if (accelSensor != null) sensorManager.registerListener(this, accelSensor, delay, sensorHandler);
-        if (gyroSensor != null) sensorManager.registerListener(this, gyroSensor, delay, sensorHandler);
-        if (magSensor != null) sensorManager.registerListener(this, magSensor, delay, sensorHandler);
-        if (rotVecSensor != null) sensorManager.registerListener(this, rotVecSensor, delay, sensorHandler);
-        Thread connectThread = new Thread(this::connectLoop, "telemetry-connect");
-        connectThread.setDaemon(true);
-        connectThread.start();
-        Log.i(TAG, "TelemetrySender started ("
-                + (accelSensor != null ? "accel" : "no-accel") + ", "
-                + (gyroSensor != null ? "gyro" : "no-gyro") + ", "
-                + (magSensor != null ? "mag" : "no-mag") + ", "
-                + (rotVecSensor != null ? "rotVec" : "no-rotVec") + ")"
-                + (DBG.isEnabled() ? " [DEBUG]" : ""));
+
+        Thread ct = new Thread(this::connectLoop, "CbppTelemetryConnect");
+        ct.setDaemon(true);
+        connectThread = ct;
+        ct.start();
     }
-    // Unregisters everything, closes the socket, and stops the sensor thread.
-    // Called from VrActivity.onPause; safe to call when never started.
-    public void stop() {
+
+    public synchronized void stop() {
         running = false;
         connected = false;
-        sensorManager.unregisterListener(this);
+        if (sensorManager != null) {
+            sensorManager.unregisterListener(this);
+        }
         DatagramSocket s = socket;
+        socket = null;
+        bridgeAddress = null;
         if (s != null && !s.isClosed()) {
             s.close();
         }
-        socket = null;
-        bridgeAddress = null;
-        if (sensorThread != null) {
-            sensorThread.quitSafely();
-            sensorThread = null;
+        Thread ct = connectThread;
+        connectThread = null;
+        if (ct != null) {
+            ct.interrupt();
         }
+        HandlerThread st = sensorThread;
+        sensorThread = null;
         sensorHandler = null;
-        Log.i(TAG, "TelemetrySender stopped");
+        if (st != null) {
+            st.quitSafely();
+            try {
+                st.join(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
-    // Daemon loop: binds a socket, resolves the PC (settings IP or broadcast),
-    // announces the phone hello, then every 500ms re-resolves (roaming PC /
-    // DHCP change) and re-hellos on retarget. Sleeps 2s between reconnects.
+
+    private InetAddress resolveCurrentTarget() throws Exception {
+        PeerAddressResolver resolver = peerResolver;
+        if (resolver != null) {
+            InetAddress resolved = resolver.resolveTargetOrBroadcast();
+            if (resolved != null) {
+                return resolved;
+            }
+        }
+        return NetworkUtils.getPcOrBroadcastAddress(appSettings.getPcIp());
+    }
+
     private void connectLoop() {
         while (running) {
             try {
-                // Close the previous generation so its control receiver exits.
                 DatagramSocket old = socket;
-                if (old != null && !old.isClosed()) old.close();
+                if (old != null && !old.isClosed()) {
+                    old.close();
+                }
                 DatagramSocket s = new DatagramSocket();
-                InetAddress addr = NetworkUtils.getPcOrBroadcastAddress(appSettings.getPcIp());
+                s.setBroadcast(true);
+                InetAddress addr = resolveCurrentTarget();
                 socket = s;
                 bridgeAddress = addr;
                 connected = true;
-                Log.i(TAG, "Telemetry connected to " + addr.getHostAddress() + ":" + AppConstants.TELEMETRY_PORT);
+
                 startControlReceiver(s);
-                try {
-                    byte[] hello = phoneHelloBytes();
-                    s.send(new DatagramPacket(hello, hello.length, addr, AppConstants.TELEMETRY_PORT));
-                    DBG.d("Sent phone hello to %s:%d", addr.getHostAddress(), AppConstants.TELEMETRY_PORT);
-        } catch (Exception e) {
-          Log.w(TAG, "phone hello send failed", e);
-        }
-                String lastPcIp = appSettings.getPcIp();
-                if (lastPcIp == null) lastPcIp = "";
-                long lastResolveMs = System.currentTimeMillis();
-                while (running && connected) {
-                    Thread.sleep(500);
+                sendPhoneHello(s, addr);
+
+                while (running && !s.isClosed()) {
+                    Thread.sleep(RETARGET_POLL_MS);
                     try {
-                        String cur = appSettings.getPcIp();
-                        if (cur == null) cur = "";
-                        long now = System.currentTimeMillis();
-                        if (!cur.equals(lastPcIp) || now - lastResolveMs > 5000) {
-                            InetAddress fresh =
-                                    NetworkUtils.getPcOrBroadcastAddress(cur);
-                            lastPcIp = cur;
-                            lastResolveMs = now;
-                            if (!fresh.equals(bridgeAddress)) {
-                                bridgeAddress = fresh;
-                                Log.i(TAG, "Telemetry retargeted to "
-                                        + fresh.getHostAddress() + ":"
-                                        + AppConstants.TELEMETRY_PORT);
-                                try {
-                                    byte[] hello = phoneHelloBytes();
-                                    s.send(new DatagramPacket(hello, hello.length,
-                                            fresh, AppConstants.TELEMETRY_PORT));
-                                } catch (Exception e) {
-                                    Log.w(TAG, "retarget hello send failed", e);
-                                }
-                            }
+                        InetAddress fresh = resolveCurrentTarget();
+                        if (fresh != null && !fresh.equals(bridgeAddress)) {
+                            bridgeAddress = fresh;
+                            sendPhoneHello(s, fresh);
                         }
                     } catch (Exception e) {
-                        Log.w(TAG, "Telemetry retarget failed: "
-                                + e.getClass().getSimpleName());
+                        DBG.w("Telemetry retarget lookup failed: " + e.getClass().getSimpleName());
                     }
                 }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
             } catch (Exception e) {
                 connected = false;
-                Log.w(TAG, "Telemetry connection failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
-                DBG.d("Telemetry reconnecting in 2s...");
+                if (running) {
+                    Log.w(TAG, "Telemetry socket setup failed: " + e.getClass().getSimpleName());
+                }
             }
-            if (!running) break;
-            try { Thread.sleep(2000); } catch (InterruptedException ie) { break; }
+            if (!running) {
+                break;
+            }
+            try {
+                Thread.sleep(1000L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
         }
     }
-    // One receiver per socket generation; it exits when the socket closes.
+
+    private void sendPhoneHello(DatagramSocket s, InetAddress target) {
+        if (s == null || s.isClosed() || target == null) {
+            return;
+        }
+        try {
+            byte[] hello = phoneHelloBytes();
+            s.send(new DatagramPacket(hello, hello.length, target, AppConstants.TELEMETRY_PORT));
+        } catch (Exception e) {
+            sendErrors.incrementAndGet();
+        }
+    }
+
     private void startControlReceiver(DatagramSocket s) {
-        Thread t = new Thread(() -> controlLoop(s), "telemetry-control");
+        Thread t = new Thread(() -> controlLoop(s), "CbppTelemetryCtrl");
         t.setDaemon(true);
         controlThread = t;
         t.start();
     }
-    // Answers bridge echo probes immediately (RTT measurement) and forwards
-    // mic control to the listener. Datagrams from any host other than the
-    // bridge we target are ignored (a broadcast target accepts the sender).
+
     private void controlLoop(DatagramSocket s) {
         byte[] buf = new byte[64];
         DatagramPacket pkt = new DatagramPacket(buf, buf.length);
@@ -218,71 +273,112 @@ public class TelemetrySender implements SensorEventListener {
             try {
                 pkt.setLength(buf.length);
                 s.receive(pkt);
-                if (!fromBridge(pkt.getAddress())) continue;
+                InetAddress src = pkt.getAddress();
+                if (!fromBridge(src)) {
+                    continue;
+                }
                 int n = pkt.getLength();
+                boolean validControl = false;
                 if (isEchoRequest(buf, n)) {
+                    validControl = true;
                     byte[] resp = echoResponse(buf);
                     s.send(new DatagramPacket(resp, resp.length, pkt.getSocketAddress()));
+                    echoRepliesSent.incrementAndGet();
                 } else if (isMicControl(buf, n)) {
+                    validControl = true;
                     ControlListener l = controlListener;
-                    if (l != null) l.onMicControl(buf[4] != 0);
+                    if (l != null) {
+                        l.onMicControl(buf[4] != 0);
+                    }
+                }
+
+                if (validControl && src != null && !src.isAnyLocalAddress() && !src.isMulticastAddress()) {
+                    lastLearnedBridgePeer = src;
+                    PeerAddressResolver resolver = peerResolver;
+                    if (resolver != null) {
+                        resolver.notePeerObserved(src, "bridge_ctrl");
+                        InetAddress updated = resolver.resolveTargetOrBroadcast();
+                        if (updated != null) {
+                            bridgeAddress = updated;
+                        }
+                    }
                 }
             } catch (Exception e) {
-                if (!running || s.isClosed()) break;
+                if (!running || s.isClosed()) {
+                    break;
+                }
             }
         }
     }
+
     private boolean fromBridge(InetAddress src) {
         InetAddress target = bridgeAddress;
-        if (target == null || src == null) return false;
-        if (target.equals(src)) return true;
+        if (target == null || src == null) {
+            return false;
+        }
+        if (target.equals(src) || src.isLoopbackAddress()) {
+            return true;
+        }
+        InetAddress learned = lastLearnedBridgePeer;
+        if (learned != null && learned.equals(src)) {
+            return true;
+        }
         byte[] t = target.getAddress();
-        // Broadcast target (no PC IP configured yet): trust the responder.
-        return t.length == 4 && (t[3] & 0xFF) == 255;
+        return t != null && t.length == 4 && (t[3] & 0xFF) == 255;
     }
+
     static boolean isEchoRequest(byte[] buf, int n) {
         return n >= 9 && buf[0] == AppConstants.TELEMETRY_TAG_ECHO_REQ;
     }
+
     static byte[] echoResponse(byte[] req) {
         byte[] resp = new byte[9];
         resp[0] = AppConstants.TELEMETRY_TAG_ECHO_RESP;
         System.arraycopy(req, 1, resp, 1, 8);
         return resp;
     }
+
     static boolean isMicControl(byte[] buf, int n) {
-        if (n < 5) return false;
+        if (n < 5) {
+            return false;
+        }
         for (int i = 0; i < 4; i++) {
-            if (buf[i] != AppConstants.MIC_CONTROL_MAGIC[i]) return false;
+            if (buf[i] != AppConstants.MIC_CONTROL_MAGIC[i]) {
+                return false;
+            }
         }
         return true;
     }
-    // Builds the "CARDBOARD_PHONE_HELLO vN" connect announcement with the
-    // app version suffix the bridge logs. Static for the contract test.
+
     static byte[] phoneHelloBytes() {
-        return AppConstants.phoneHello(BuildConfig.VERSION_NAME).getBytes();
+        return AppConstants.phoneHello(BuildConfig.VERSION_NAME).getBytes(StandardCharsets.UTF_8);
     }
-    // Shared UDP send for other phone components (camera streamer reuses the
-    // connected socket). False when down; a send failure marks disconnected
-    // so connectLoop re-establishes.
+
+    /**
+     * Thread-safe datagram transmission over the active telemetry socket.
+     * Transient send errors increment a diagnostic counter without tearing down
+     * the live sensor stream.
+     */
     public boolean sendDatagram(byte[] data) {
         DatagramSocket s = socket;
         InetAddress addr = bridgeAddress;
-        if (s == null || s.isClosed() || addr == null || !connected) return false;
+        if (s == null || s.isClosed() || addr == null || !connected || data == null) {
+            return false;
+        }
         try {
             s.send(new DatagramPacket(data, data.length, addr, AppConstants.TELEMETRY_PORT));
             return true;
         } catch (Exception e) {
-            Log.w(TAG, "Shared telemetry send failed: " + e.getClass().getSimpleName());
-            connected = false;
+            sendErrors.incrementAndGet();
             return false;
         }
     }
-    // Sensor callback (runs on the TelemetrySensors thread): caches the three
-    // raw axes and throttles raw frames to 10Hz; every rotation-vector event
-    // is transformed and sent immediately as the head pose.
+
     @Override
     public void onSensorChanged(SensorEvent event) {
-        if (!connected) return;
+        if (!connected) {
+            return;
+        }
         switch (event.sensor.getType()) {
             case Sensor.TYPE_ACCELEROMETER:
                 System.arraycopy(event.values, 0, accel, 0, 3);
@@ -300,11 +396,11 @@ public class TelemetrySender implements SensorEventListener {
             case Sensor.TYPE_GAME_ROTATION_VECTOR:
                 handleRotationVector(event);
                 break;
+            default:
+                break;
         }
     }
-    // Fixed remap chain (Android sensor frame -> SteamVR frame): world tilt,
-    // per-display-rotation inverse, then a 180-degree roll. Q_DEV_INV is
-    // indexed by Surface rotation (0/90/180/270).
+
     private static final float S = 0.70710678f;
     private static final float[] Q_WORLD = {S, -S, 0f, 0f};
     private static final float[] Q_ROLL180 = {0f, 0f, 0f, 1f};
@@ -314,22 +410,30 @@ public class TelemetrySender implements SensorEventListener {
         {0f, 0f, 0f, -1f},
         {S, 0f, 0f, -S},
     };
-    // Quaternion multiply a*b into out ([w,x,y,z] order). No allocation: the
-    // remap chain in handleRotationVector runs per sensor event.
+
     private static void qmulInto(float[] a, float[] b, float[] out) {
-        out[0] = a[0]*b[0] - a[1]*b[1] - a[2]*b[2] - a[3]*b[3];
-        out[1] = a[0]*b[1] + a[1]*b[0] + a[2]*b[3] - a[3]*b[2];
-        out[2] = a[0]*b[2] - a[1]*b[3] + a[2]*b[0] + a[3]*b[1];
-        out[3] = a[0]*b[3] + a[1]*b[2] - a[2]*b[1] + a[3]*b[0];
+        out[0] = a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3];
+        out[1] = a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2];
+        out[2] = a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1];
+        out[3] = a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0];
     }
-    // Remaps one rotation-vector sample into SteamVR space and emits the
-    // 0x12 quat packet immediately (unthrottled: this is the head pose).
-    // Derives w when the sensor omits it (3-component events).
+
     private void handleRotationVector(SensorEvent event) {
-        float x = event.values[0], y = event.values[1], z = event.values[2];
-        float w = event.values.length > 3 ? event.values[3]
+        if (lastRotEventNs > 0L && event.timestamp > lastRotEventNs) {
+            sensorCadenceTracker.recordNs(event.timestamp - lastRotEventNs);
+        }
+        lastRotEventNs = event.timestamp;
+
+        float x = event.values[0];
+        float y = event.values[1];
+        float z = event.values[2];
+        float w = event.values.length > 3
+                ? event.values[3]
                 : (float) Math.sqrt(Math.max(0f, 1f - x * x - y * y - z * z));
-        tmpB[0] = w; tmpB[1] = x; tmpB[2] = y; tmpB[3] = z;
+        tmpB[0] = w;
+        tmpB[1] = x;
+        tmpB[2] = y;
+        tmpB[3] = z;
         qmulInto(Q_WORLD, tmpB, tmpA);
         int rot = getDisplayRotation();
         qmulInto(tmpA, Q_DEV_INV[rot & 3], tmpB);
@@ -340,21 +444,22 @@ public class TelemetrySender implements SensorEventListener {
         rotationQuat[3] = tmpA[3];
         sendRotationPacket(event.timestamp);
     }
-    // Emits a raw gyro frame at most every 100ms, driven by whichever raw
-    // sensor fired (accel/gyro/mag share one throttle clock).
+
     private void maybeSendRaw(long timestampNs) {
-        if (timestampNs - lastRawNs < MIN_RAW_INTERVAL_NS) return;
+        if (timestampNs - lastRawNs < MIN_RAW_INTERVAL_NS) {
+            return;
+        }
         lastRawNs = timestampNs;
         sendRawPacket(timestampNs);
     }
-    // Builds and sends the 45-byte tag-0x10 frame (timestamp + gyro/accel/mag
-    // triples), remapping x/y for 90/270-degree displays. Reuses rawBuf and
-    // the shared sendPacket; send failure marks the link down.
+
     private void sendRawPacket(long timestampNs) {
         DatagramSocket s = socket;
         InetAddress addr = bridgeAddress;
-        if (s == null || s.isClosed() || addr == null) return;
-        long timestampMs = timestampNs / 1_000_000;
+        if (s == null || s.isClosed() || addr == null) {
+            return;
+        }
+        long timestampMs = timestampNs / 1_000_000L;
         rawBuf.clear();
         rawBuf.put(GYRO_TAG);
         rawBuf.putLong(timestampMs);
@@ -373,50 +478,64 @@ public class TelemetrySender implements SensorEventListener {
             putVec3(rawBuf, mag[0], mag[1], mag[2]);
         }
         try {
-            sendPacket.setData(rawBuf.array(), 0, rawBuf.position());
-            sendPacket.setAddress(addr);
-            sendPacket.setPort(AppConstants.TELEMETRY_PORT);
-            s.send(sendPacket);
+            rawPacket.setData(rawBuf.array(), 0, rawBuf.position());
+            rawPacket.setAddress(addr);
+            rawPacket.setPort(AppConstants.TELEMETRY_PORT);
+            s.send(rawPacket);
+            gyroPacketsSent.incrementAndGet();
         } catch (Exception e) {
-            Log.w(TAG, "Telemetry send failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
-            connected = false;
+            sendErrors.incrementAndGet();
+            if (s.isClosed()) {
+                connected = false;
+            }
         }
     }
-    // Appends one xyz triple to a telemetry buffer.
+
     private static void putVec3(ByteBuffer buf, float x, float y, float z) {
         buf.putFloat(x);
         buf.putFloat(y);
         buf.putFloat(z);
     }
-    // Builds and sends the 25-byte tag-0x12 frame (timestamp + [w,x,y,z]).
-    // Same reuse/failure contract as sendRawPacket.
+
     private void sendRotationPacket(long timestampNs) {
         DatagramSocket s = socket;
         InetAddress addr = bridgeAddress;
-        if (s == null || s.isClosed() || addr == null) return;
-        long timestampMs = timestampNs / 1_000_000;
+        if (s == null || s.isClosed() || addr == null) {
+            return;
+        }
+        long timestampMs = timestampNs / 1_000_000L;
         rotBuf.clear();
         rotBuf.put(ROTATION_TAG);
         rotBuf.putLong(timestampMs);
-        for (float v : rotationQuat) rotBuf.putFloat(v);
+        for (float v : rotationQuat) {
+            rotBuf.putFloat(v);
+        }
         try {
-            sendPacket.setData(rotBuf.array(), 0, rotBuf.position());
-            sendPacket.setAddress(addr);
-            sendPacket.setPort(AppConstants.TELEMETRY_PORT);
-            s.send(sendPacket);
+            rotPacket.setData(rotBuf.array(), 0, rotBuf.position());
+            rotPacket.setAddress(addr);
+            rotPacket.setPort(AppConstants.TELEMETRY_PORT);
+            s.send(rotPacket);
+            rotationPacketsSent.incrementAndGet();
+            long nowBootNs = SystemClock.elapsedRealtimeNanos();
+            if (nowBootNs >= timestampNs) {
+                sensorToSendTracker.recordNs(nowBootNs - timestampNs);
+            }
         } catch (Exception e) {
-            Log.w(TAG, "Rotation send failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
-            connected = false;
+            sendErrors.incrementAndGet();
+            if (s.isClosed()) {
+                connected = false;
+            }
         }
     }
-    // Unused (interface requirement); accuracy changes need no handling.
+
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
-    // Cached display rotation (refreshed at most 1Hz): remaps both raw axes
-    // and quats when the phone is held landscape.
+
     private int getDisplayRotation() {
-        long now = System.currentTimeMillis();
-        if (now - lastRotCheckMs < ROTATION_CACHE_MS) return cachedRotation;
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastRotCheckMs < ROTATION_CACHE_MS) {
+            return cachedRotation;
+        }
         lastRotCheckMs = now;
         try {
             WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
@@ -424,7 +543,19 @@ public class TelemetrySender implements SensorEventListener {
                 Display display = wm.getDefaultDisplay();
                 cachedRotation = display.getRotation();
             }
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) {
+        }
         return cachedRotation;
+    }
+
+    public String toDiagnosticsJson() {
+        return "{\"connected\":" + connected
+                + ",\"targetClass\":\"" + DiagnosticsRedactor.classifyAddress(bridgeAddress) + "\""
+                + ",\"rotationPacketsSent\":" + rotationPacketsSent.get()
+                + ",\"gyroPacketsSent\":" + gyroPacketsSent.get()
+                + ",\"echoRepliesSent\":" + echoRepliesSent.get()
+                + ",\"sendErrors\":" + sendErrors.get()
+                + ",\"sensorToSendUs\":" + sensorToSendTracker.snapshot().toJson()
+                + ",\"sensorCadenceUs\":" + sensorCadenceTracker.snapshot().toJson() + "}";
     }
 }

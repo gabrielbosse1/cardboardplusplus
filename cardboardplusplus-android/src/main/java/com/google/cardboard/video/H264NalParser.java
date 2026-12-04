@@ -168,8 +168,10 @@ final class H264NalParser {
     // Reads an unsigned Exp-Golomb code; called for SPS width, height, and crop fields.
     int readUe() {
       int zeros = 0;
-      while (read(1) == 0 && zeros < 32) zeros++;
+      while (read(1) == 0 && zeros < 31) zeros++;
       if (zeros == 0) return 0;
+      if (zeros >= 31 && (pos >> 3) >= len) return 0;
+      if (zeros >= 31) return 0;
       return (1 << zeros) - 1 + read(zeros);
     }
     // Reads a signed Exp-Golomb code; called for SPS scaling-list and POC fields.

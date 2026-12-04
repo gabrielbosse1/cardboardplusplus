@@ -1,4 +1,5 @@
 package com.google.cardboard.camera;
+
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.ImageFormat;
@@ -19,331 +20,457 @@ import android.view.Surface;
 import com.google.cardboard.NativeBridge;
 import com.google.cardboard.core.AppConstants;
 import com.google.cardboard.core.DebugLog;
+import com.google.cardboard.diagnostics.DiagnosticsCollector;
 import java.util.ArrayList;
-// Camera2 lifecycle owner in camera/; VrActivity drives open/pause/release and routes frames to CameraStreamer.
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Manages the Camera2 preview OES SurfaceTexture and YUV_420_888 ImageReader
+ * session, selecting a 30 fps target cadence for hand-tracking capture and
+ * keeping preview OES texture state isolated from the SteamVR video pipeline.
+ */
 public class CameraController {
-  private static final String TAG = CameraController.class.getSimpleName();
-  private static final DebugLog DBG = new DebugLog(TAG);
-  // Receiver for YUV frames; CameraStreamer implements it and VrActivity wires it via setFrameCallback.
-  public interface FrameCallback {
-    // Handles one camera image; returns true when ownership is taken, false when the caller closes it.
-    boolean onFrame(Image image);
-  }
-  private final Context context;
-  private final NativeBridge bridge;
-  private CameraManager cameraManager;
-  private CameraDevice cameraDevice;
-  private CameraCaptureSession captureSession;
-  private SurfaceTexture cameraSurfaceTexture;
-  private Surface cameraSurface;
-  private ImageReader imageReader;
-  private HandlerThread cameraThread;
-  private Handler cameraHandler;
-  private boolean cameraInitialized = false;
-  private boolean cameraTexturePassed = false;
-  private final Object cameraLock = new Object();
-  private FrameCallback frameCallback;
-  private int cameraWidth = AppConstants.DEFAULT_CAMERA_WIDTH;
-  private int cameraHeight = AppConstants.DEFAULT_CAMERA_HEIGHT;
-  private int streamWidth = AppConstants.CAMERA_STREAM_WIDTH;
-  private int streamHeight = AppConstants.CAMERA_STREAM_HEIGHT;
-  // Stores the activity context and native bridge; called from VrActivity.onCreate on the UI thread.
-  public CameraController(Context context, NativeBridge bridge) {
-    this.context = context;
-    this.bridge = bridge;
-  }
-  // Reports whether the OES texture reached native; called from VrActivity start and VrRenderer setup.
-  public boolean isTexturePassed() {
-    return cameraTexturePassed;
-  }
-  // Registers the frame consumer; called from VrActivity startSession with the CameraStreamer.
-  public void setFrameCallback(FrameCallback callback) {
-    this.frameCallback = callback;
-  }
-  // Creates the OES preview texture from the native id; called on the GL thread before openCamera.
-  public void ensureCameraTexture(int textureId) {
-    if (cameraSurfaceTexture == null) {
-      cameraSurfaceTexture = new SurfaceTexture(textureId);
-      cameraSurfaceTexture.setDefaultBufferSize(cameraWidth, cameraHeight);
-      cameraSurface = new Surface(cameraSurfaceTexture);
-      cameraTexturePassed = true;
-      bridge.onCameraTextureInitialized(textureId, cameraWidth, cameraHeight);
-      DBG.i("Camera texture created: %d", textureId);
+
+    private static final String TAG = CameraController.class.getSimpleName();
+    private static final DebugLog DBG = new DebugLog(TAG);
+    private static final int TARGET_TRACKING_FPS = 30;
+    private static final int IMAGE_READER_MAX_IMAGES = 3;
+
+    public interface FrameCallback {
+        boolean onFrame(Image image);
     }
-  }
-  // Pushes the latest camera texel to the GL pipeline; called from VrRenderer.onDrawFrame on the GL thread.
-  public void updateCameraTexture() {
-    try {
-      if (cameraSurfaceTexture != null) {
-        cameraSurfaceTexture.updateTexImage();
-      }
-    } catch (Exception e) {
+
+    private final Context context;
+    private final NativeBridge bridge;
+    private final Object cameraLock = new Object();
+
+    private CameraManager cameraManager;
+    private CameraDevice cameraDevice;
+    private CameraCaptureSession captureSession;
+    private volatile SurfaceTexture cameraSurfaceTexture;
+    private volatile Surface cameraSurface;
+    private ImageReader imageReader;
+    private HandlerThread cameraThread;
+    private Handler cameraHandler;
+
+    private volatile boolean cameraInitialized = false;
+    private volatile boolean cameraTexturePassed = false;
+    private volatile int activeCameraTextureId = 0;
+    private volatile FrameCallback frameCallback;
+
+    private int cameraWidth = AppConstants.DEFAULT_CAMERA_WIDTH;
+    private int cameraHeight = AppConstants.DEFAULT_CAMERA_HEIGHT;
+    private int streamWidth = AppConstants.CAMERA_STREAM_WIDTH;
+    private int streamHeight = AppConstants.CAMERA_STREAM_HEIGHT;
+
+    private final AtomicInteger previewFramesAvailable = new AtomicInteger(0);
+    private final float[] transformMatrix = new float[16];
+    private final AtomicLong passthroughLatchedFrames = new AtomicLong();
+    private final AtomicLong backgroundPreviewDrains = new AtomicLong();
+
+    public CameraController(Context context, NativeBridge bridge) {
+        this.context = context;
+        this.bridge = bridge;
     }
-  }
-  // Opens the back camera and its handler thread; called from VrActivity startSession and VrRenderer setup.
-  @SuppressLint("MissingPermission")
-  public void openCamera() {
-    synchronized (cameraLock) {
-      if (cameraInitialized) {
-        return;
-      }
+
+    public boolean isTexturePassed() {
+        return cameraTexturePassed;
     }
-    cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
-    if (cameraManager == null) {
-      Log.w(TAG, "CameraManager not available");
-      return;
+
+    public int getActiveCameraTextureId() {
+        return activeCameraTextureId;
     }
-    try {
-      String backCameraId = CameraUtils.findBackCameraId(cameraManager);
-      if (backCameraId == null) {
-        Log.w(TAG, "No back camera found");
-        return;
-      }
-      CameraCharacteristics characteristics =
-          cameraManager.getCameraCharacteristics(backCameraId);
-      android.hardware.camera2.params.StreamConfigurationMap map =
-          characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-      Size chosen =
-          CameraUtils.chooseOutputSize(
-              map, AppConstants.MIN_CAMERA_WIDTH, AppConstants.MIN_CAMERA_HEIGHT);
-      cameraWidth = chosen.getWidth();
-      cameraHeight = chosen.getHeight();
-      Size yuvChosen =
-          CameraUtils.chooseYuvOutputSize(
-              map, AppConstants.CAMERA_STREAM_WIDTH, AppConstants.CAMERA_STREAM_HEIGHT);
-      streamWidth = yuvChosen.getWidth();
-      streamHeight = yuvChosen.getHeight();
-      if (cameraSurfaceTexture != null) {
-        cameraSurfaceTexture.setDefaultBufferSize(cameraWidth, cameraHeight);
-      }
-      synchronized (cameraLock) {
-        cameraThread = new HandlerThread("CameraThread");
-        cameraThread.start();
-        cameraHandler = new Handler(cameraThread.getLooper());
-      }
-      cameraManager.openCamera(backCameraId, new CameraDeviceCallback(), cameraHandler);
-      Log.i(TAG, "Camera opening, size: " + cameraWidth + "x" + cameraHeight
-          + " stream: " + streamWidth + "x" + streamHeight);
-    } catch (Exception e) {
-      Log.w(TAG, "Could not open camera: " + e.getMessage());
+
+    public void setFrameCallback(FrameCallback callback) {
+        this.frameCallback = callback;
     }
-  }
-  // Builds the preview plus YUV capture session; called from CameraDeviceCallback.onOpened on the camera thread.
-  private void createCaptureSession() {
-    if (cameraDevice == null || cameraSurface == null) {
-      return;
+
+    public void ensureCameraTexture(int textureId) {
+        if (textureId <= 0) {
+            Log.e(TAG, "Rejected invalid camera GL texture id=" + textureId);
+            return;
+        }
+        if (cameraSurfaceTexture == null) {
+            SurfaceTexture st = new SurfaceTexture(textureId);
+            st.setDefaultBufferSize(cameraWidth, cameraHeight);
+            st.setOnFrameAvailableListener(tex -> previewFramesAvailable.incrementAndGet());
+            cameraSurfaceTexture = st;
+            cameraSurface = new Surface(st);
+            activeCameraTextureId = textureId;
+            cameraTexturePassed = true;
+            bridge.markCameraFrameReady(false);
+            bridge.onCameraTextureInitialized(textureId, cameraWidth, cameraHeight);
+            DiagnosticsCollector.getInstance().recordEvent(
+                    "camera", "gl_texture_bound", "texId=" + textureId);
+            DBG.i("Camera texture created: %d", textureId);
+        }
     }
-    try {
-      imageReader =
-          ImageReader.newInstance(
-              streamWidth, streamHeight, ImageFormat.YUV_420_888,  2);
-      imageReader.setOnImageAvailableListener(
-          reader -> {
-            Image image = reader.acquireLatestImage();
-            if (image == null) return;
-            boolean taken = false;
+
+    /**
+     * Updates the camera OES texture and transform matrix on the GL thread when
+     * camera passthrough mode is active.
+     */
+    public void updateCameraTexture() {
+        SurfaceTexture st = cameraSurfaceTexture;
+        if (st == null || !cameraTexturePassed) {
+            return;
+        }
+        try {
+            if (previewFramesAvailable.getAndSet(0) > 0) {
+                st.updateTexImage();
+                st.getTransformMatrix(transformMatrix);
+                bridge.setCameraTransformMatrix(transformMatrix);
+                bridge.markCameraFrameReady(true);
+                passthroughLatchedFrames.incrementAndGet();
+            }
+        } catch (RuntimeException e) {
+            DBG.w("Camera updateTexImage failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Drains queued Camera2 preview buffers on the GL thread while SteamVR mode
+     * is active so the Camera2 session continues delivering ImageReader frames
+     * for hand tracking without displaying camera pixels.
+     */
+    public void drainPreviewWithoutDisplay() {
+        SurfaceTexture st = cameraSurfaceTexture;
+        if (st == null || !cameraTexturePassed) {
+            return;
+        }
+        try {
+            if (previewFramesAvailable.getAndSet(0) > 0) {
+                st.updateTexImage();
+                backgroundPreviewDrains.incrementAndGet();
+            }
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    static Range<Integer> chooseTargetFpsRange(Range<Integer>[] ranges) {
+        if (ranges == null || ranges.length == 0) {
+            return null;
+        }
+        Range<Integer> best30 = null;
+        for (Range<Integer> r : ranges) {
+            if (r.getUpper() == TARGET_TRACKING_FPS) {
+                if (best30 == null || r.getLower() > best30.getLower()) {
+                    best30 = r;
+                }
+            }
+        }
+        if (best30 != null) {
+            return best30;
+        }
+        Range<Integer> lowestCovering30 = null;
+        for (Range<Integer> r : ranges) {
+            if (r.getUpper() >= TARGET_TRACKING_FPS) {
+                if (lowestCovering30 == null
+                        || r.getUpper() < lowestCovering30.getUpper()
+                        || (r.getUpper().equals(lowestCovering30.getUpper())
+                                && r.getLower() > lowestCovering30.getLower())) {
+                    lowestCovering30 = r;
+                }
+            }
+        }
+        if (lowestCovering30 != null) {
+            return lowestCovering30;
+        }
+        Range<Integer> fallback = ranges[0];
+        for (Range<Integer> r : ranges) {
+            if (r.getUpper() > fallback.getUpper()) {
+                fallback = r;
+            }
+        }
+        return fallback;
+    }
+
+    @SuppressLint("MissingPermission")
+    public void openCamera() {
+        synchronized (cameraLock) {
+            if (cameraInitialized || cameraThread != null) {
+                return;
+            }
+        }
+        cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+        if (cameraManager == null) {
+            Log.w(TAG, "CameraManager not available");
+            return;
+        }
+        try {
+            String backCameraId = CameraUtils.findBackCameraId(cameraManager);
+            if (backCameraId == null) {
+                Log.w(TAG, "No back camera found");
+                return;
+            }
+            CameraCharacteristics characteristics =
+                    cameraManager.getCameraCharacteristics(backCameraId);
+            android.hardware.camera2.params.StreamConfigurationMap map =
+                    characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size chosen = CameraUtils.chooseOutputSize(
+                    map, AppConstants.MIN_CAMERA_WIDTH, AppConstants.MIN_CAMERA_HEIGHT);
+            cameraWidth = chosen.getWidth();
+            cameraHeight = chosen.getHeight();
+            Size yuvChosen = CameraUtils.chooseYuvOutputSize(
+                    map, AppConstants.CAMERA_STREAM_WIDTH, AppConstants.CAMERA_STREAM_HEIGHT);
+            streamWidth = yuvChosen.getWidth();
+            streamHeight = yuvChosen.getHeight();
+
+            SurfaceTexture st = cameraSurfaceTexture;
+            if (st != null) {
+                st.setDefaultBufferSize(cameraWidth, cameraHeight);
+            }
+
+            Handler handler;
+            synchronized (cameraLock) {
+                if (cameraInitialized || cameraThread != null) {
+                    return;
+                }
+                cameraThread = new HandlerThread("CameraThread");
+                cameraThread.start();
+                cameraHandler = new Handler(cameraThread.getLooper());
+                handler = cameraHandler;
+            }
+            cameraManager.openCamera(backCameraId, new CameraDeviceCallback(), handler);
+            Log.i(TAG, "Camera opening, preview=" + cameraWidth + "x" + cameraHeight
+                    + " yuv=" + streamWidth + "x" + streamHeight);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not open camera: " + e.getMessage());
+            stopCameraThreadLocked();
+        }
+    }
+
+    private void createCaptureSession() {
+        Surface previewSurf = cameraSurface;
+        if (cameraDevice == null || previewSurf == null || !previewSurf.isValid()) {
+            return;
+        }
+        try {
+            imageReader = ImageReader.newInstance(
+                    streamWidth, streamHeight, ImageFormat.YUV_420_888, IMAGE_READER_MAX_IMAGES);
+            imageReader.setOnImageAvailableListener(
+                    reader -> {
+                        Image image = null;
+                        boolean taken = false;
+                        try {
+                            image = reader.acquireLatestImage();
+                            if (image == null) {
+                                return;
+                            }
+                            FrameCallback cb = frameCallback;
+                            if (cb != null) {
+                                taken = cb.onFrame(image);
+                            }
+                        } catch (RuntimeException ex) {
+                            DBG.w("ImageReader acquire error: " + ex.getMessage());
+                        } finally {
+                            if (!taken && image != null) {
+                                try {
+                                    image.close();
+                                } catch (RuntimeException ignored) {
+                                }
+                            }
+                        }
+                    },
+                    cameraHandler);
+
+            final CaptureRequest.Builder captureRequestBuilder =
+                    cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            captureRequestBuilder.addTarget(previewSurf);
+            captureRequestBuilder.addTarget(imageReader.getSurface());
+
             try {
-              if (frameCallback != null) {
-                taken = frameCallback.onFrame(image);
-              }
-            } finally {
-              if (!taken) {
-                image.close();
-              }
+                CameraCharacteristics chars =
+                        cameraManager.getCameraCharacteristics(cameraDevice.getId());
+                Range<Integer>[] ranges =
+                        chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+                Range<Integer> best = chooseTargetFpsRange(ranges);
+                if (best != null) {
+                    captureRequestBuilder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best);
+                    Log.i(TAG, "Camera AE target FPS range: " + best);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "FPS range selection skipped: " + e.getMessage());
             }
-          },
-          cameraHandler);
-      final CaptureRequest.Builder captureRequestBuilder =
-          cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-      captureRequestBuilder.addTarget(cameraSurface);
-      captureRequestBuilder.addTarget(imageReader.getSurface());
-      try {
-        String camId = cameraDevice.getId();
-        CameraCharacteristics chars = cameraManager.getCameraCharacteristics(camId);
-        Range<Integer>[] ranges =
-            chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-        if (ranges != null && ranges.length > 0) {
-          Range<Integer> best = null;
-          for (Range<Integer> r : ranges) {
-            if (best == null
-                || r.getUpper() > best.getUpper()
-                || (r.getUpper().equals(best.getUpper()) && r.getLower() > best.getLower())) {
-              best = r;
-            }
-          }
-          if (best != null) {
-            captureRequestBuilder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best);
-            Log.i(TAG, "Camera fps range: " + best);
-          }
-        }
-      } catch (Exception e) {
-        Log.w(TAG, "FPS range not pinned: " + e.getMessage());
-      }
-      cameraDevice.createCaptureSession(
-          new ArrayList<Surface>() {
-            {
-              add(cameraSurface);
-              add(imageReader.getSurface());
-            }
-          },
-          new PreviewSessionCallback(captureRequestBuilder),
-          cameraHandler);
-    } catch (Exception e) {
-      Log.w(TAG, "Failed to create capture session: " + e.getMessage());
-    }
-  }
-  // Tears down session, device, and GL textures; called from VrActivity.onPause on the UI thread.
-  public void onPause() {
-    bridge.resetCameraTexture();
-    synchronized (cameraLock) {
-      cameraInitialized = false;
-      if (captureSession != null) {
-        try {
-          captureSession.close();
+
+            ArrayList<Surface> outputs = new ArrayList<>(2);
+            outputs.add(previewSurf);
+            outputs.add(imageReader.getSurface());
+            cameraDevice.createCaptureSession(
+                    outputs, new PreviewSessionCallback(captureRequestBuilder), cameraHandler);
         } catch (Exception e) {
+            Log.w(TAG, "Failed to create capture session: " + e.getMessage());
         }
-        captureSession = null;
-      }
-      if (cameraDevice != null) {
-        try {
-          cameraDevice.close();
-        } catch (Exception e) {
+    }
+
+    public void onPause() {
+        bridge.resetCameraTexture();
+        teardownInternal();
+    }
+
+    public void release() {
+        teardownInternal();
+    }
+
+    private void teardownInternal() {
+        HandlerThread threadToJoin;
+        ImageReader readerToClose;
+        synchronized (cameraLock) {
+            cameraInitialized = false;
+            if (captureSession != null) {
+                try {
+                    captureSession.close();
+                } catch (Exception ignored) {
+                }
+                captureSession = null;
+            }
+            if (cameraDevice != null) {
+                try {
+                    cameraDevice.close();
+                } catch (Exception ignored) {
+                }
+                cameraDevice = null;
+            }
+            readerToClose = imageReader;
+            imageReader = null;
+            threadToJoin = cameraThread;
+            cameraThread = null;
+            cameraHandler = null;
         }
-        cameraDevice = null;
-      }
-      if (cameraThread != null) {
-        cameraThread.quitSafely();
-        cameraThread = null;
-      }
-      cameraHandler = null;
-    }
-    if (imageReader != null) {
-      try {
-        imageReader.close();
-      } catch (Exception e) {
-      }
-      imageReader = null;
-    }
-    if (cameraSurface != null) {
-      try {
-        cameraSurface.release();
-      } catch (Exception e) {
-      }
-      cameraSurface = null;
-    }
-    if (cameraSurfaceTexture != null) {
-      try {
-        cameraSurfaceTexture.release();
-      } catch (Exception e) {
-      }
-      cameraSurfaceTexture = null;
-    }
-    cameraTexturePassed = false;
-  }
-  // Releases all camera resources; called from VrActivity.onDestroy on the UI thread.
-  public void release() {
-    synchronized (cameraLock) {
-      if (captureSession != null) {
-        captureSession.close();
-        captureSession = null;
-      }
-      if (cameraDevice != null) {
-        cameraDevice.close();
-        cameraDevice = null;
-      }
-      if (cameraThread != null) {
-        cameraThread.quitSafely();
-        cameraThread = null;
-      }
-      cameraInitialized = false;
-      cameraHandler = null;
-    }
-    if (imageReader != null) {
-      imageReader.close();
-      imageReader = null;
-    }
-    if (cameraSurface != null) {
-      cameraSurface.release();
-      cameraSurface = null;
-    }
-    if (cameraSurfaceTexture != null) {
-      cameraSurfaceTexture.release();
-      cameraSurfaceTexture = null;
-    }
-    cameraTexturePassed = false;
-  }
-  // Device state listener started by openCamera; runs on the camera handler thread.
-  private final class CameraDeviceCallback extends CameraDevice.StateCallback {
-    // Stores the opened device and starts the session; invoked by Camera2 on the camera thread.
-    @Override
-    public void onOpened(CameraDevice camera) {
-      synchronized (cameraLock) {
-        if (!cameraInitialized) {
-          cameraDevice = camera;
-          try {
-            createCaptureSession();
-            cameraInitialized = true;
-          } catch (Exception e) {
-            Log.w(TAG, "Session setup failed: " + e.getMessage());
-            camera.close();
-            cameraDevice = null;
-          }
-        } else {
-          camera.close();
+        if (readerToClose != null) {
+            try {
+                readerToClose.close();
+            } catch (Exception ignored) {
+            }
         }
-      }
-    }
-    // Clears the device reference on disconnect; invoked by Camera2 on the camera thread.
-    @Override
-    public void onDisconnected(CameraDevice camera) {
-      synchronized (cameraLock) {
-        camera.close();
-        if (cameraDevice == camera) {
-          cameraDevice = null;
+        if (threadToJoin != null) {
+            threadToJoin.quitSafely();
+            try {
+                threadToJoin.join(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
-      }
-    }
-    // Clears the device reference on error; invoked by Camera2 on the camera thread.
-    @Override
-    public void onError(CameraDevice camera, int error) {
-      synchronized (cameraLock) {
-        camera.close();
-        if (cameraDevice == camera) {
-          cameraDevice = null;
+        Surface surf = cameraSurface;
+        cameraSurface = null;
+        if (surf != null) {
+            try {
+                surf.release();
+            } catch (Exception ignored) {
+            }
         }
-      }
-    }
-  }
-  // Session state listener that starts the repeating preview request; runs on the camera handler thread.
-  private final class PreviewSessionCallback extends CameraCaptureSession.StateCallback {
-    private final CaptureRequest.Builder captureRequestBuilder;
-    // Holds the preview request builder; called from createCaptureSession on the camera thread.
-    PreviewSessionCallback(CaptureRequest.Builder captureRequestBuilder) {
-      this.captureRequestBuilder = captureRequestBuilder;
-    }
-    // Stores the session and starts repeating preview; invoked by Camera2 on the camera thread.
-    @Override
-    public void onConfigured(CameraCaptureSession session) {
-      synchronized (cameraLock) {
-        if (!cameraInitialized || cameraDevice == null) {
-          session.close();
-          return;
+        SurfaceTexture st = cameraSurfaceTexture;
+        cameraSurfaceTexture = null;
+        if (st != null) {
+            try {
+                st.setOnFrameAvailableListener(null);
+                st.release();
+            } catch (Exception ignored) {
+            }
         }
-        captureSession = session;
-      }
-      try {
-        captureRequestBuilder.set(
-            CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-        captureRequestBuilder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
-        session.setRepeatingRequest(captureRequestBuilder.build(), null, cameraHandler);
-      } catch (Exception e) {
-        Log.w(TAG, "Failed to start preview: " + e.getMessage());
-      }
+        previewFramesAvailable.set(0);
+        activeCameraTextureId = 0;
+        cameraTexturePassed = false;
     }
-    // Logs session configuration failure; invoked by Camera2 on the camera thread.
-    @Override
-    public void onConfigureFailed(CameraCaptureSession session) {
-      Log.w(TAG, "Camera configuration failed");
+
+    private void stopCameraThreadLocked() {
+        synchronized (cameraLock) {
+            if (cameraThread != null) {
+                cameraThread.quitSafely();
+                cameraThread = null;
+            }
+            cameraHandler = null;
+            cameraInitialized = false;
+        }
     }
-  }
+
+    private final class CameraDeviceCallback extends CameraDevice.StateCallback {
+        @Override
+        public void onOpened(CameraDevice camera) {
+            synchronized (cameraLock) {
+                if (!cameraInitialized && cameraThread != null) {
+                    cameraDevice = camera;
+                    try {
+                        createCaptureSession();
+                        cameraInitialized = true;
+                    } catch (Exception e) {
+                        Log.w(TAG, "Session setup failed: " + e.getMessage());
+                        camera.close();
+                        cameraDevice = null;
+                    }
+                } else {
+                    camera.close();
+                }
+            }
+        }
+
+        @Override
+        public void onDisconnected(CameraDevice camera) {
+            synchronized (cameraLock) {
+                camera.close();
+                if (cameraDevice == camera) {
+                    cameraDevice = null;
+                    cameraInitialized = false;
+                }
+            }
+        }
+
+        @Override
+        public void onError(CameraDevice camera, int error) {
+            synchronized (cameraLock) {
+                camera.close();
+                if (cameraDevice == camera) {
+                    cameraDevice = null;
+                    cameraInitialized = false;
+                }
+            }
+        }
+    }
+
+    private final class PreviewSessionCallback extends CameraCaptureSession.StateCallback {
+        private final CaptureRequest.Builder captureRequestBuilder;
+
+        PreviewSessionCallback(CaptureRequest.Builder captureRequestBuilder) {
+            this.captureRequestBuilder = captureRequestBuilder;
+        }
+
+        @Override
+        public void onConfigured(CameraCaptureSession session) {
+            Handler handler;
+            synchronized (cameraLock) {
+                if (!cameraInitialized || cameraDevice == null || cameraHandler == null) {
+                    session.close();
+                    return;
+                }
+                captureSession = session;
+                handler = cameraHandler;
+            }
+            try {
+                captureRequestBuilder.set(
+                        CaptureRequest.CONTROL_AF_MODE,
+                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                captureRequestBuilder.set(
+                        CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+                session.setRepeatingRequest(captureRequestBuilder.build(), null, handler);
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to start repeating camera request: " + e.getMessage());
+            }
+        }
+
+        @Override
+        public void onConfigureFailed(CameraCaptureSession session) {
+            Log.w(TAG, "Camera capture session configuration failed");
+        }
+    }
+
+    public String toDiagnosticsJson() {
+        return "{\"initialized\":" + cameraInitialized
+                + ",\"texturePassed\":" + cameraTexturePassed
+                + ",\"cameraTextureId\":" + activeCameraTextureId
+                + ",\"previewSize\":\"" + cameraWidth + "x" + cameraHeight + "\""
+                + ",\"yuvSize\":\"" + streamWidth + "x" + streamHeight + "\""
+                + ",\"passthroughLatchedFrames\":" + passthroughLatchedFrames.get()
+                + ",\"backgroundPreviewDrains\":" + backgroundPreviewDrains.get() + "}";
+    }
 }
