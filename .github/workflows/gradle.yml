@@ -223,10 +223,25 @@ jobs:
     - name: Emulator failure annotations
       if: failure()
       run: |
-        for f in /tmp/cbpp-host-audio.log /tmp/cbpp-connected.log; do
+        for f in /tmp/cbpp-connected.log /tmp/cbpp-host-audio.log; do
           [ -f "$f" ] || continue
-          grep -a -m 10 -E 'FAILED|AssertionError|Exception|panicked|error' "$f" | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+          grep -a -m 15 -E 'FAILED|AssertionError|AssertionFailedError|INSTRUMENTATION|Process crashed|SIGSEGV|panicked' "$f" | while IFS= read -r line; do echo "::error::${line:0:220}"; done
         done
         find /tmp/cbpp-e2e-reports -name '*.xml' 2>/dev/null | while IFS= read -r x; do
-          grep -o 'message="[^"]*"' "$x" | head -5 | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+          python3 - "$x" <<'PY'
+        import sys, xml.etree.ElementTree as ET
+        root = ET.parse(sys.argv[1]).getroot()
+        for case in root.iter("testcase"):
+            for tag in ("failure", "error"):
+                node = case.find(tag)
+                if node is None:
+                    continue
+                detail = (node.get("message") or "").strip() or (node.text or "").strip()
+                head = " | ".join(part.strip() for part in detail.splitlines()[:6])
+                print(f"::error title={case.get('classname')}.{case.get('name')} {tag}::{head[:400]}")
+        PY
         done
+        logcat=/tmp/cbpp-e2e-reports/emulator-logcat.txt
+        if [ -f "$logcat" ]; then
+          grep -a -m 12 -E 'FATAL EXCEPTION|AndroidRuntime|SIGSEGV|signal [0-9]|beginning of crash' "$logcat" | while IFS= read -r line; do echo "::error::logcat ${line:0:220}"; done
+        fi

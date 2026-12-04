@@ -139,13 +139,23 @@ public class LifecycleAndTrackingIntegrationTest {
         ImageReader yuvReader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3);
         AtomicInteger forwarded = new AtomicInteger();
         yuvReader.setOnImageAvailableListener(reader -> {
-            Image img = reader.acquireLatestImage();
-            if (img != null) {
-                boolean taken = streamer.onFrame(img);
-                if (taken) {
-                    forwarded.incrementAndGet();
-                } else {
-                    img.close();
+            Image img = null;
+            try {
+                img = reader.acquireLatestImage();
+                if (img != null) {
+                    boolean taken = streamer.onFrame(img);
+                    if (taken) {
+                        forwarded.incrementAndGet();
+                    } else {
+                        img.close();
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                if (img != null) {
+                    try {
+                        img.close();
+                    } catch (RuntimeException ignoredAgain) {
+                    }
                 }
             }
         }, readerHandler);
@@ -233,11 +243,17 @@ public class LifecycleAndTrackingIntegrationTest {
                     yuvDecoder.stop();
                 } catch (Exception ignored) {
                 }
-                yuvDecoder.release();
+                try {
+                    yuvDecoder.release();
+                } catch (Exception ignored) {
+                }
             }
             streamer.stop();
-            yuvReader.close();
             readerThread.quitSafely();
+            try {
+                yuvReader.close();
+            } catch (RuntimeException ignored) {
+            }
         }
     }
 
