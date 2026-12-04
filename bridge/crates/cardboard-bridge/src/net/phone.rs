@@ -119,7 +119,7 @@ fn telemetry_loop(sock: UdpSocket, state: SharedState) {
             if let Ok(mut s) = state.lock() {
                 let fw = if cfg!(windows) { "Windows firewall" } else { "firewall (ufw/firewalld/nftables)" };
                 s.push_log(format!(
-                    "telemetry bound but silent after 10s — check {fw} inbound UDP {TELEMETRY_PORT} and the phone's Wi-Fi"
+                    "telemetry bound but silent after 10s — check {fw} inbound UDP 42070/42071/42072/42077 and the phone's Wi-Fi"
                 ));
             }
         }

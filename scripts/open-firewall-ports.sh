@@ -8,8 +8,9 @@
 # needs no equivalent: its installers open the ports with netsh directly.
 #
 # Options: --remove            close the ports instead of opening them
-#          --ports "42071 42072"  override the port list (default telemetry
-#                                42071 + camera 42072, the two ports the
+#          --ports "42070 42071 42072 42077"  override the port list (default
+#                                discovery 42070, telemetry 42071, camera
+#                                42072 and phone mic 42077 -- the ports the
 #                                Android phone connects to on the LAN)
 #          -h|--help            show this help
 # Inputs: CBPP_FW_PORTS (same as --ports).
