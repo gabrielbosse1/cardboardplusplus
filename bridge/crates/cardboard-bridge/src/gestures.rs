@@ -70,12 +70,12 @@ pub struct GestureStore {
 }
 
 impl GestureStore {
-    /// Shipped initial state = the `vrchat` app preset: the Full hand with
-    /// bindings limited to what VRChat does not derive from the skeleton
+    /// Shipped initial state = the `full_hand` preset: the Full hand with
+    /// bindings limited to what apps do not derive from the skeleton
     /// (system click + curl passthrough telemetry). Safety is structural: the
     /// driver never exposes a second gesture-derived interface while Full is
     /// active, regardless of preset. Reset and corrupt-file fallback return
-    /// the same content (`builtin_preset("vrchat")`), keeping restart/live
+    /// the same content (`builtin_preset("full_hand")`), keeping restart/live
     /// parity. Menu gestures stay left-only (see `enforce_system_left_only`).
     pub fn defaults() -> GestureStore {
         let mut bindings = [[Binding::unbound(); TARGETS]; HANDS];
@@ -88,7 +88,7 @@ impl GestureStore {
         // Left pinky pinch → system click only (dashboard stays reachable;
         // the right hand never carries system gestures).
         bindings[0][12] = Binding { conds: [Cond::new(8, 70), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
-        GestureStore { version: 2, capacitive: false, full: true, preset: "vrchat".into(), mirror: true, bindings }
+        GestureStore { version: 2, capacitive: false, full: true, preset: "full_hand".into(), mirror: true, bindings }
     }
 
     /// Mirror enforcement: with mirroring on the right column follows the
@@ -277,10 +277,10 @@ impl GestureStore {
             return GestureStore::defaults();
         };
         if let Ok(mut store)=serde_json::from_str::<GestureStore>(&raw) {
-            // Identity migration: stores saved before the app-preset-only
+            // Identity migration: stores saved before the neutral-preset
             // library keep their bindings and adopt the current preset id
-            // (`vrchat_safe` content == `vrchat`; `controller_only` becomes a
-            // custom capability state; `default`/`alvr` == `alvr_style`).
+            // (every legacy app-named identity maps through
+            // `migrated_preset_name`; `controller_only` becomes `custom`).
             store.preset=migrated_preset_name(&store.preset);
             if store.validate().is_ok() {return store;}
             return Self::defaults();
@@ -346,54 +346,75 @@ fn kind_name(kind: i32) -> &'static str {
     }
 }
 
-/// Built-in preset ids. Presets represent a target VR app/project only —
-/// capability states (controller-only, curls-only) are owned by the Controls
-/// toggles, not the preset menu. Each id is also recognized by the driver's
-/// `input.preset` enum (see `driver_profile`).
-pub const BUILTIN_PRESETS: [&str; 3] = ["vrchat", "alvr_style", "opengloves"];
+/// Built-in preset ids. Presets are neutral input styles named for what they
+/// do, not for any target app — capability states (controller-only,
+/// curls-only) are owned by the Controls toggles, not the preset menu.
+/// App compatibility (VRChat / ALVR / OpenGloves) is documented per preset in
+/// `builtin_preset`, never shown as the primary label. Each id is also
+/// recognized by the driver's `input.preset` enum (see `driver_profile`).
+pub const BUILTIN_PRESETS: [&str; 3] = ["full_hand", "gesture_controller", "glove_index"];
 
-/// Maps preset identities that existed before the app-preset-only library to
+/// Maps preset identities that existed before the neutral-preset library to
 /// their current meaning (identity rename only — stored bindings are kept
 /// verbatim so migration never loses data):
-/// - `vrchat_safe` -> `vrchat` (same content; safety became structural),
-/// - `controller_only` -> `custom` (a capability state, not an app preset),
-/// - `default` / `alvr` -> `alvr_style` (the ALVR-style gesture map).
+/// - `vrchat_safe` / `vrchat` -> `full_hand` (the full-skeleton preset),
+/// - `controller_only` -> `custom` (a capability state, not a preset),
+/// - `default` / `alvr` / `alvr_style` -> `gesture_controller`,
+/// - `opengloves` -> `glove_index`.
 pub fn migrated_preset_name(name: &str) -> String {
     match name {
-        "vrchat_safe" => "vrchat".into(),
+        "vrchat_safe" | "vrchat" => "full_hand".into(),
         "controller_only" => "custom".into(),
-        "default" | "alvr" => "alvr_style".into(),
+        "default" | "alvr" | "alvr_style" => "gesture_controller".into(),
+        "opengloves" => "glove_index".into(),
         other => other.into(),
     }
+}
+
+/// Strips the retired "— built-in" display suffix from a stored custom name.
+/// The suffix was rendered by the UI and never part of the identity, but
+/// exports saved through older builds could carry it; migration cleans it.
+fn migrated_custom_name(name: &str) -> String {
+    migrated_preset_name(name)
+        .trim_end_matches(" — built-in")
+        .trim_end_matches("— built-in")
+        .trim_end()
+        .to_string()
 }
 
 /// Content of one built-in preset. Restart/live parity: applying a preset and
 /// restarting with the same preset name produce identical stores, because both
 /// paths call this function (live: `input_preset_apply`; restart: the store is
 /// persisted verbatim and loaded back). The shipped default/Reset fallback is
-/// `vrchat`: the Full hand is safe by construction (single-interface ownership
-/// is enforced structurally by the driver whenever Full is active), and its
-/// bindings cover only what VRChat does not derive from the skeleton — system
-/// click and the finger-curl telemetry. Emulation presets (`alvr_style`,
-/// `opengloves`) run Partial so bindings drive buttons/axes normally. Menu
-/// gestures stay left-only under mirroring.
+/// `full_hand`: the Full hand is safe by construction (single-interface
+/// ownership is enforced structurally by the driver whenever Full is active),
+/// and its bindings cover only what apps do not derive from the skeleton —
+/// system click and the finger-curl telemetry. `gesture_controller` and
+/// `glove_index` run Partial so bindings drive buttons/axes normally.
+/// Compatibility notes (internal metadata, not user-facing labels):
+/// `full_hand` serves full-skeleton apps such as VRChat; `gesture_controller`
+/// mirrors the ALVR hand-tracking controller map; `glove_index` targets
+/// OpenGloves / Index-knuckles-class glove drivers. Menu gestures stay
+/// left-only under mirroring.
 pub fn builtin_preset(name: &str) -> Option<GestureStore> {
     let pinch = |t: i32| Binding { conds: [Cond::new(0, t), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
     let one = |k: i32, t: i32| Binding { conds: [Cond::new(k, t), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
     let analog = |src: i32| Binding { source: src, ..Binding::unbound() };
     let mut s = GestureStore::defaults();
     match name {
-        // VRChat (shipped default, = `defaults()`): Full skeleton on, bindings
-        // limited to what VRChat does not derive from the skeleton — left
-        // pinky pinch -> system click and curl passthrough telemetry. No
-        // synthesized gameplay booleans/scalars are exposed at all.
-        "vrchat" => {}
-        // ALVR-style, Partial emulation: curls on, Full off, clicks on, per
-        // the ALVR hand-tracking map. Index pinch -> trigger, finger-min
+        // Full hand tracking (shipped default, = `defaults()`): Full
+        // skeleton on, bindings limited to what apps do not derive from the
+        // skeleton — left pinky pinch -> system click and curl passthrough
+        // telemetry. No synthesized gameplay booleans/scalars are exposed at
+        // all. (Compatibility target: VRChat-class full-skeleton apps.)
+        "full_hand" => {}
+        // Gesture controller, Partial emulation: curls on, Full off, clicks
+        // on, mirroring the ALVR hand-tracking map (compatibility target).
+        // Index pinch -> trigger, finger-min
         // (middle/ring/pinky) -> grip, ring pinch -> A/X, middle pinch -> B/Y,
         // left pinky pinch -> system/menu, analog index curl -> trigger value,
         // finger-min curl -> grip force/value.
-        "alvr_style" => {
+        "gesture_controller" => {
             for hand in 0..HANDS {
                 let h = &mut s.bindings[hand];
                 h[0] = pinch(70);
@@ -406,12 +427,12 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
             }
             s.capacitive = true; s.full = false;
         }
-        // OpenGloves glove-style mapping for glove/Index-expecting apps:
+        // Glove / Index compatible mapping for glove-expecting apps:
         // knuckles-compatible curls/components — five curl channels drive the
         // analog rows directly (trigger = index curl, grip = finger-min
         // force), the stick rides thumb X/Y, A = pinch, B = middle pinch,
         // left system = pinky pinch.
-        "opengloves" => {
+        "glove_index" => {
             for hand in 0..HANDS {
                 let h = &mut s.bindings[hand];
                 h[11] = analog(1);
@@ -442,7 +463,7 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
 pub fn valid_preset_name(name: &str) -> Result<String, String> {
     let n = name.trim();
     if n.is_empty() || n.len() > 64 { return Err("invalid preset name".into()); }
-    if BUILTIN_PRESETS.contains(&n) { return Err("built-in presets cannot be replaced".into()); }
+    if BUILTIN_PRESETS.contains(&n) { return Err("protected presets cannot be replaced".into()); }
     Ok(n.to_string())
 }
 
@@ -453,12 +474,15 @@ pub struct CustomPreset {
     pub store: GestureStore,
 }
 
-/// Library schema: version 2 = app-preset-only world (no `vrchat_safe`,
-/// no `controller_only`, no suppression flag). Version 1 files are migrated on
-/// load/import via `migrated_preset_name`; entries that were capability-state
-/// presets (not app presets) are dropped without data loss — their capability
-/// state is reproduced by the Controls toggles. Entries that fail validation
-/// are dropped when loaded, never fatal at startup.
+/// Library schema: version 3 = neutral, behavior-describing preset identities
+/// (`full_hand`, `gesture_controller`, `glove_index`) over the v2
+/// app-preset-only world. Version 1/2 files are migrated on load/import:
+/// legacy identities map through `migrated_preset_name`, retired "— built-in"
+/// display suffixes are stripped from custom names, entries named after any
+/// built-in are dropped without data loss (their content lives in the
+/// code-defined presets) and capability-state presets are reproduced by the
+/// Controls toggles. Entries that fail validation are dropped when loaded,
+/// never fatal at startup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetLibrary {
     pub version: u32,
@@ -466,22 +490,26 @@ pub struct PresetLibrary {
 }
 
 impl Default for PresetLibrary {
-    /// Version 2 from birth so an in-memory fresh library equals what
+    /// Version 3 from birth so an in-memory fresh library equals what
     /// `save_to` persists and `load_from` reads back (restart parity).
     fn default() -> Self {
-        Self { version: 2, presets: Vec::new() }
+        Self { version: 3, presets: Vec::new() }
     }
 }
 
-/// Rewrites pre-v2 entries into the current schema. v1 builtin-named entries
-/// (`vrchat_safe`, `controller_only`, `default`, `alvr`) collapse into the v2
-/// builtins or capability toggles with no data loss: `vrchat_safe` and
-/// `default` carried exactly today's `vrchat`/`alvr_style` content, and
-/// `controller_only` was a capability state the Controls toggles reproduce.
-/// Custom-named entries pass through untouched (the suppression flag field no
+/// Rewrites pre-v3 entries into the current schema. Entries named after any
+/// legacy or current built-in (`vrchat_safe`, `vrchat`, `controller_only`,
+/// `default`, `alvr`, `alvr_style`, `opengloves`) collapse into the code-
+/// defined presets or capability toggles with no data loss. Custom-named
+/// entries keep their content, get their name cleaned through
+/// `migrated_custom_name`, and pass through (the suppression flag field no
 /// longer exists and is simply ignored during deserialization).
-fn migrate_v1_presets(presets: Vec<CustomPreset>) -> Vec<CustomPreset> {
-    presets.into_iter().filter(|p| !matches!(p.name.as_str(), "vrchat_safe" | "controller_only" | "default" | "alvr")).collect()
+fn migrate_legacy_presets(presets: Vec<CustomPreset>) -> Vec<CustomPreset> {
+    presets
+        .into_iter()
+        .filter(|p| !matches!(p.name.as_str(), "vrchat_safe" | "vrchat" | "controller_only" | "default" | "alvr" | "alvr_style" | "opengloves"))
+        .map(|p| CustomPreset { name: migrated_custom_name(&p.name), store: p.store })
+        .collect()
 }
 
 impl PresetLibrary {
@@ -492,9 +520,9 @@ impl PresetLibrary {
     pub fn load_from(path: &Path) -> PresetLibrary {
         let Ok(raw) = std::fs::read_to_string(path) else { return PresetLibrary::default() };
         match serde_json::from_str::<PresetLibrary>(&raw) {
-            Ok(mut lib) if lib.version <= 2 => {
-                if lib.version < 2 { lib.presets = migrate_v1_presets(lib.presets); }
-                lib.version = 2;
+            Ok(mut lib) if lib.version <= 3 => {
+                if lib.version < 3 { lib.presets = migrate_legacy_presets(lib.presets); }
+                lib.version = 3;
                 lib.retain_valid();
                 lib
             }
@@ -510,7 +538,7 @@ impl PresetLibrary {
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
-        let mut lib = self.clone(); lib.version = 2; lib.retain_valid();
+        let mut lib = self.clone(); lib.version = 3; lib.retain_valid();
         let text = serde_json::to_vec_pretty(&lib)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         atomic_write(path, &text)
@@ -543,7 +571,7 @@ impl PresetLibrary {
     /// currently applied store (so a tweaked built-in can travel to another
     /// machine). Atomic replacement; returns the entry count.
     pub fn export_to(&self, extra: Option<&GestureStore>, path: &Path) -> std::io::Result<usize> {
-        let mut out = PresetLibrary { version: 2, presets: self.presets.clone() };
+        let mut out = PresetLibrary { version: 3, presets: self.presets.clone() };
         if let Some(store) = extra {
             if out.presets.iter().all(|p| p.name != store.preset) {
                 out.presets.push(CustomPreset { name: store.preset.clone(), store: store.clone() });
@@ -566,11 +594,12 @@ impl PresetLibrary {
     pub fn import_from(&mut self, path: &Path) -> Result<(usize, usize), String> {
         let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let lib: PresetLibrary = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        if lib.version > 2 { return Err("unsupported preset schema".into()); }
-        // v1 transfer files are migrated (legacy preset identities collapse
-        // into the current builtins / capability toggles); v2 passes through.
+        if lib.version > 3 { return Err("unsupported preset schema".into()); }
+        // Pre-v3 transfer files are migrated (legacy preset identities
+        // collapse into the current presets / capability toggles); v3 passes
+        // through.
         let mut imported = 0; let mut skipped = 0;
-        for p in migrate_v1_presets(lib.presets) {
+        for p in migrate_legacy_presets(lib.presets) {
             match valid_preset_name(&p.name) {
                 Err(_) => skipped += 1,
                 Ok(_) if BUILTIN_PRESETS.contains(&p.name.as_str()) => skipped += 1,
@@ -614,9 +643,9 @@ mod tests {
     #[test]
     fn defaults_match_the_spec_table() {
         let s = GestureStore::defaults();
-        // Shipped default is the vrchat app preset: Full on, curls on
+        // Shipped default is the neutral full-hand preset: Full on, curls on
         // (analog passthrough), actions unbound, left system only.
-        assert_eq!(s.preset, "vrchat");
+        assert_eq!(s.preset, "full_hand");
         assert!(s.full);
         assert!(!s.capacitive);
         assert!(s.mirror);
@@ -633,7 +662,7 @@ mod tests {
         // Left pinky pinch → system click; right system never bound.
         assert_eq!(s.bindings[0][12].conds[0], Cond::new(8, 70));
         assert!(!s.bindings[1][12].is_bound());
-        assert_eq!(s, builtin_preset("vrchat").unwrap());
+        assert_eq!(s, builtin_preset("full_hand").unwrap());
     }
 
     #[test]
@@ -759,10 +788,10 @@ mod tests {
         }
         assert!(builtin_preset("nope").is_none());
 
-        // ALVR-style = Partial emulation: trigger pinch, finger-min grip,
-        // A ring pinch, B middle pinch, left system pinky pinch, analog index
-        // curl -> trigger value, finger-min -> grip force, curls on.
-        let base = builtin_preset("alvr_style").unwrap();
+        // Gesture controller = Partial emulation: trigger pinch, finger-min
+        // grip, A ring pinch, B middle pinch, left system pinky pinch, analog
+        // index curl -> trigger value, finger-min -> grip force, curls on.
+        let base = builtin_preset("gesture_controller").unwrap();
         assert_eq!(base.bindings[0][0].conds[0], Cond::new(0, 70));
         assert_eq!(base.bindings[0][1].conds[0], Cond::new(11, 70));
         assert_eq!(base.bindings[0][2].conds[0], Cond::new(7, 70));
@@ -773,21 +802,24 @@ mod tests {
         assert!(!base.bindings[1][12].is_bound());
         assert!(base.capacitive && !base.full);
 
-        // VRChat is the shipped default verbatim: system/pose/skeleton only,
-        // no synthesized action bindings, curls passthrough allowed.
-        let vrchat = builtin_preset("vrchat").unwrap();
-        assert_eq!(vrchat, GestureStore::defaults());
-        for hand in vrchat.bindings.iter() {
+        // Full hand tracking is the shipped default verbatim:
+        // system/pose/skeleton only, no synthesized action bindings, curls
+        // passthrough allowed.
+        let full_hand = builtin_preset("full_hand").unwrap();
+        assert_eq!(full_hand, GestureStore::defaults());
+        for hand in full_hand.bindings.iter() {
             for t in [0usize, 1, 2, 3, 10, 11] {
-                assert!(!hand[t].is_bound(), "vrchat action target {t} must stay unbound");
+                assert!(!hand[t].is_bound(), "full_hand action target {t} must stay unbound");
             }
         }
-        assert!(vrchat.full && !vrchat.capacitive);
+        assert!(full_hand.full && !full_hand.capacitive);
         assert!(builtin_preset("vrchat_safe").is_none() && builtin_preset("controller_only").is_none()
-            && builtin_preset("default").is_none(), "removed preset ids are gone");
+            && builtin_preset("default").is_none() && builtin_preset("vrchat").is_none()
+            && builtin_preset("alvr_style").is_none() && builtin_preset("opengloves").is_none(),
+            "removed preset ids are gone");
 
-        // OpenGloves: curl passthrough on all five curl rows.
-        let og = builtin_preset("opengloves").unwrap();
+        // Glove / Index compatible: curl passthrough on all five curl rows.
+        let og = builtin_preset("glove_index").unwrap();
         for (t, src) in [(20, 5), (21, 1), (22, 2), (23, 3), (24, 4)] {
             assert_eq!(og.bindings[1][t].source, src);
         }
@@ -798,22 +830,28 @@ mod tests {
     fn legacy_preset_identities_migrate_without_data_loss() {
         // Applied-store identity mapping keeps bindings verbatim.
         let path = tmp_path("legacy-store");
-        let mut old = builtin_preset("alvr_style").unwrap();
-        old.preset = "default".into(); // as saved before the rename
+        let mut old = builtin_preset("gesture_controller").unwrap();
+        old.preset = "default".into(); // as saved before the renames
         old.save_to(&path).expect("save");
         let loaded = GestureStore::load_from(&path);
-        assert_eq!(loaded.preset, "alvr_style");
+        assert_eq!(loaded.preset, "gesture_controller");
         assert_eq!(loaded.bindings, old.bindings);
         let _ = std::fs::remove_file(&path);
 
-        // vrchat_safe applied store -> vrchat (content identical).
+        // vrchat_safe / vrchat applied stores -> full_hand (content identical).
         let path = tmp_path("legacy-vrchat");
-        let mut old = builtin_preset("vrchat").unwrap();
+        let mut old = builtin_preset("full_hand").unwrap();
         old.preset = "vrchat_safe".into();
         old.save_to(&path).expect("save");
         let loaded = GestureStore::load_from(&path);
-        assert_eq!(loaded.preset, "vrchat");
-        assert_eq!(loaded.bindings, builtin_preset("vrchat").unwrap().bindings);
+        assert_eq!(loaded.preset, "full_hand");
+        assert_eq!(loaded.bindings, builtin_preset("full_hand").unwrap().bindings);
+        let mut old = builtin_preset("full_hand").unwrap();
+        old.preset = "vrchat".into();
+        old.save_to(&path).expect("save");
+        let loaded = GestureStore::load_from(&path);
+        assert_eq!(loaded.preset, "full_hand");
+        assert_eq!(loaded.bindings, builtin_preset("full_hand").unwrap().bindings);
         let _ = std::fs::remove_file(&path);
 
         // controller_only applied store -> custom capability state; the
@@ -832,35 +870,39 @@ mod tests {
     }
 
     #[test]
-    fn preset_library_v1_files_and_transfers_migrate_to_v2() {
+    fn preset_library_legacy_files_and_transfers_migrate_to_v3() {
         // A v1 library file (with the old suppress field present) migrates:
-        // legacy builtin-named entries collapse into the v2 builtins, customs
-        // pass through untouched.
+        // legacy builtin-named entries collapse into the code-defined
+        // presets, customs pass through (retired display suffixes stripped).
         let path = tmp_path("library-v1");
-        let mut custom = builtin_preset("opengloves").unwrap();
+        let mut custom = builtin_preset("glove_index").unwrap();
         custom.preset = "glove tune".into();
+        let mut suffixed = custom.clone();
+        suffixed.preset = "glove tune — built-in".into();
         let v1 = format!(
             r#"{{"version":1,"presets":[
                 {{"name":"vrchat_safe","store":{}}},
                 {{"name":"controller_only","store":{}}},
-                {{"name":"glove tune","store":{}}}
+                {{"name":"glove tune — built-in","store":{}}}
             ]}}"#,
-            serde_json::to_string(&builtin_preset("vrchat").unwrap()).unwrap(),
+            serde_json::to_string(&builtin_preset("full_hand").unwrap()).unwrap(),
             serde_json::to_string(&GestureStore::defaults()).unwrap(),
-            serde_json::to_string(&custom).unwrap(),
+            serde_json::to_string(&suffixed).unwrap(),
         );
         std::fs::write(&path, v1).expect("write v1 library");
         let lib = PresetLibrary::load_from(&path);
-        assert_eq!(lib.version, 2);
+        assert_eq!(lib.version, 3);
         assert_eq!(lib.presets.len(), 1, "legacy builtin-named entries collapse, customs survive");
         assert_eq!(lib.get("glove tune"), Some(custom.clone()));
+        assert!(lib.get("glove tune — built-in").is_none(), "display suffix stripped");
         let _ = std::fs::remove_file(&path);
 
-        // A v1 transfer file with a `default` entry imports as alvr_style?
-        // No: builtin-named entries are skipped in favor of code-defined
-        // presets; the (identical) content survives as the builtin.
+        // A legacy transfer file with a `default` entry imports as
+        // gesture_controller? No: builtin-named entries are skipped in favor
+        // of code-defined presets; the (identical) content survives as the
+        // builtin.
         let export_path = tmp_path("transfer-v1");
-        let applied = builtin_preset("alvr_style").unwrap();
+        let applied = builtin_preset("gesture_controller").unwrap();
         let mut old_named = applied.clone();
         old_named.preset = "default".into();
         let v1 = format!(
@@ -876,14 +918,19 @@ mod tests {
         assert!(target.get("alvr_style").is_none() && target.get("default").is_none());
         let _ = std::fs::remove_file(&export_path);
 
-        // v2 roundtrip stays stable and never resurrects legacy names.
+        // v2 files migrate in place; v3 roundtrip stays stable and never
+        // resurrects legacy names.
         let path = tmp_path("library-v2");
         let mut lib = PresetLibrary::default();
         lib.upsert(custom.clone()).expect("upsert");
         lib.save_to(&path).expect("save");
+        std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("\"version\": 3", "\"version\": 2")).unwrap();
+        let migrated = PresetLibrary::load_from(&path);
+        assert_eq!(migrated, lib, "v2 content migrates losslessly");
+        assert_eq!(migrated.version, 3);
         let reloaded = PresetLibrary::load_from(&path);
         assert_eq!(reloaded, lib);
-        assert_eq!(reloaded.version, 2);
+        assert_eq!(reloaded.version, 3);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -906,8 +953,8 @@ mod tests {
         applied.save_to(&tmp_path("applied-store")).expect("save store");
         assert_eq!(GestureStore::load_from(&tmp_path("applied-store")), applied);
         // Built-in names are protected; delete is custom-only.
-        assert!(lib.upsert(builtin_preset("vrchat").unwrap()).is_err());
-        assert!(lib.remove("vrchat").is_err());
+        assert!(lib.upsert(builtin_preset("full_hand").unwrap()).is_err());
+        assert!(lib.remove("full_hand").is_err());
         assert!(lib.remove("my gloves").expect("remove"));
         assert!(lib.get("my gloves").is_none());
         let _ = std::fs::remove_file(&path);
@@ -920,7 +967,7 @@ mod tests {
         std::fs::write(&path, "{not json").expect("write");
         assert_eq!(PresetLibrary::load_from(&path), PresetLibrary::default());
         let mut lib = PresetLibrary::default();
-        let mut bad = builtin_preset("opengloves").unwrap();
+        let mut bad = builtin_preset("glove_index").unwrap();
         bad.preset = "bad thresholds".into();
         bad.bindings[0][0].conds[0].thresh = 500; // validate() must reject
         lib.presets.push(CustomPreset { name: bad.preset.clone(), store: bad });
@@ -934,11 +981,11 @@ mod tests {
         let export_path = tmp_path("export");
         let _ = std::fs::remove_file(&export_path);
         let mut lib = PresetLibrary::default();
-        let mut mine = builtin_preset("opengloves").unwrap();
+        let mut mine = builtin_preset("glove_index").unwrap();
         mine.preset = "gloves tweaked".into();
         lib.upsert(mine).expect("upsert");
         // Export customs plus the (built-in-named) applied store.
-        let applied = builtin_preset("alvr_style").unwrap();
+        let applied = builtin_preset("gesture_controller").unwrap();
         let n = lib.export_to(Some(&applied), &export_path).expect("export");
         assert_eq!(n, 2);
         // Import into a fresh library: customs upserted, builtin names skipped.
@@ -946,7 +993,7 @@ mod tests {
         let (imported, skipped) = target.import_from(&export_path).expect("import");
         assert_eq!((imported, skipped), (1, 1));
         assert!(target.get("gloves tweaked").is_some());
-        assert!(target.get("alvr_style").is_none());
+        assert!(target.get("gesture_controller").is_none());
         // Corrupt exchange file: error, and the library stays untouched.
         std::fs::write(&export_path, "{oops").expect("write");
         let before = target.clone();

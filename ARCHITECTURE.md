@@ -234,11 +234,13 @@ orientation/degeneracy fixture audit. Full single-interface ownership is
 structural: while `input.full_tracking` is on, the driver suppresses every
 gesture-derived boolean and action scalar except the system click and the
 finger-curl telemetry, unconditionally — no setting or preset can re-enable a
-second click/grab interface. Built-in presets are target VR apps only
-(`vrchat` — the shipped default/Reset fallback, `alvr_style`, `opengloves`);
-capability states (controller-only, curls-only) are the Controls toggles. The
-user preset library (`input_presets.json` schema v2: CRUD, validated atomic
-import/export, legacy `gesture_bindings.json` migration, v1→v2 preset-identity
-migration without data loss) is implemented in the bridge; `input.preset`
-remains identity metadata on the driver side while the bridge owns binding
+second click/grab interface. Built-in presets are neutral input styles
+(`full_hand` — the shipped default/Reset fallback, `gesture_controller`,
+`glove_index`); app compatibility (VRChat / ALVR / OpenGloves) is internal
+metadata, not a label; capability states (controller-only, curls-only) are
+the Controls toggles. The user preset library (`input_presets.json` schema
+v3: CRUD, validated atomic import/export, legacy `gesture_bindings.json`
+migration, v1/v2→v3 preset-identity migration without data loss) is
+implemented in the bridge; `input.preset` remains identity metadata on the
+driver side (legacy ids migrate on load) while the bridge owns binding
 content.

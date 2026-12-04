@@ -79,12 +79,15 @@ remains a device-pose envelope; the SteamVR skeleton root is identity.
 
 Input settings use existing TCP 42075 set/state/changed/profile flows:
 `input.capacitive_sensing` (default false), `input.full_tracking` (true), and
-`input.preset` (vrchat). All are Hot, persisted settings. Full-ownership
+`input.preset` (full_hand). All are Hot, persisted settings. Full-ownership
 suppression is structural — there is no `input.app_derives_gestures` setting;
 the driver never exposes a second gesture-derived input interface while
 `input.full_tracking` is on, regardless of preset. Preset identity options are
-vrchat, alvr_style, opengloves, custom (target VR apps/projects; capability
-states are bridge toggles, not presets). Identity is metadata in this
+full_hand, gesture_controller, glove_index, custom (neutral input styles;
+app compatibility is metadata, not identity; capability states are bridge
+toggles, not presets). Persisted legacy identities (vrchat_safe, vrchat,
+alvr_style, opengloves, controller_only, default, alvr) migrate on driver
+load. Identity is metadata in this
 contract; selecting it alone does not load a binding set or change
 capabilities.
 The Controls tab is not yet wired to these settings. See

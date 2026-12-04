@@ -242,14 +242,14 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
     Bool("input.capacitive_sensing", "Index-style capacitive finger sensing", "Sensoriamento capacitivo de dedos estilo Index",
          "Publish emulated finger curls and Partial skeletal input.",
          "Publicar flexão emulada dos dedos e esqueleto Partial.", ApplyMode::Hot, false);
-    Bool("input.full_tracking", "Full finger tracking", "Rastreamento completo dos dedos",
+    Bool("input.full_tracking", "Full hand tracking", "Rastreamento manual completo",
          "Use a dedicated Full skeletal hand device without restarting SteamVR.",
          "Usar um dispositivo de mão Full dedicado sem reiniciar o SteamVR.", ApplyMode::Hot, true);
     Enum("input.preset", "Input preset", "Predefinição de entrada",
          "Input preset identity; binding definitions are edited in the bridge.",
          "Identidade da predefinição; os vínculos são editados na ponte.", ApplyMode::Hot,
-         {{"vrchat", true, ""}, {"alvr_style", true, ""}, {"opengloves", true, ""},
-          {"custom", true, ""}}, "vrchat");
+         {{"full_hand", true, ""}, {"gesture_controller", true, ""}, {"glove_index", true, ""},
+          {"custom", true, ""}}, "full_hand");
     Enum("debug.log_level", "Driver log level", "Nível de log do driver",
          "Verbose logging writes debug detail to the SteamVR driver log.",
          "O log detalhado grava informações extras no log do driver.",
@@ -887,6 +887,21 @@ bool DriverSettings::Save() {
     return PersistLocked();
 }
 
+// Preset identities were renamed to neutral, behavior-describing ids
+// ("full_hand", "gesture_controller", "glove_index"); map every legacy
+// app-named identity so persisted selections survive the rename. Unknown
+// values still fall through to ValidateValue and reset to the default.
+static Json NormalizeLegacyInputPreset(Json value) {
+    if (!value.IsString()) return value;
+    const char* mapped = nullptr;
+    if (value.text == "vrchat" || value.text == "vrchat_safe") mapped = "full_hand";
+    else if (value.text == "alvr_style" || value.text == "alvr" || value.text == "default") mapped = "gesture_controller";
+    else if (value.text == "opengloves") mapped = "glove_index";
+    else if (value.text == "controller_only") mapped = "custom";
+    if (mapped) SettingsLog(("settings: mapped legacy input.preset '" + value.text + "' -> '" + mapped + "'").c_str());
+    return mapped ? Json::OfStr(mapped) : value;
+}
+
 bool DriverSettings::Load() {
     std::lock_guard<std::mutex> lock(lock_);
     if (storage_dir_.empty()) return false;
@@ -925,8 +940,10 @@ bool DriverSettings::Load() {
                 unknown_keys_.push_back(kv.first);
                 continue;
             }
+            Json value = kv.second;
+            if (kv.first == "input.preset") value = NormalizeLegacyInputPreset(std::move(value));
             Json normalized;
-            SetOutcome v = ValidateValue(*desc, kv.second, normalized);
+            SetOutcome v = ValidateValue(*desc, value, normalized);
             if (v.result != SetValueResult::Ok) {
                 // A bad value falls back to the default for that key only;
                 // the rest of the file still loads.
