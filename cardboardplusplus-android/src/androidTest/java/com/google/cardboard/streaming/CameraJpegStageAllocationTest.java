@@ -7,7 +7,6 @@ import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.graphics.YuvImage;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
-import java.io.ByteArrayOutputStream;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -26,8 +25,8 @@ public class CameraJpegStageAllocationTest {
     private static final int H = 192;
     private static final int JPEG_QUALITY = 38;
 
-    private static byte[] buildNv21Frame(int seed) {
-        byte[] nv21 = new byte[W * H * 3 / 2];
+    /** Writes a deterministic frame with the given seed into the same array. */
+    private static void fillNv21Frame(byte[] nv21, int seed) {
         for (int r = 0; r < H; r++) {
             for (int c = 0; c < W; c++) {
                 nv21[r * W + c] = (byte) ((r * 5 + c * 7 + seed * 13) & 0xFF);
@@ -38,7 +37,6 @@ public class CameraJpegStageAllocationTest {
             nv21[uvBase + 2 * i] = (byte) (0x80 + ((i + seed) & 0x1F));
             nv21[uvBase + 2 * i + 1] = (byte) (0x40 + ((i + seed) & 0x1F));
         }
-        return nv21;
     }
 
     private static byte[] encodeOnce(byte[] nv21, int seq) {
@@ -51,7 +49,7 @@ public class CameraJpegStageAllocationTest {
         return packet;
     }
 
-    private static byte[] encodeReused(YuvImage reused, Rect rect, byte[] nv21, int seq) {
+    private static byte[] encodeReused(YuvImage reused, Rect rect, int seq) {
         CameraStreamer.FramedJpegBuffer out = new CameraStreamer.FramedJpegBuffer(16384);
         out.resetForFrame(seq);
         reused.compressToJpeg(rect, JPEG_QUALITY, out);
@@ -62,15 +60,18 @@ public class CameraJpegStageAllocationTest {
 
     @Test
     public void reusedEncoderProducesIdenticalJpegOutputToPerFrameConstruction() {
-        byte[] firstFrame = buildNv21Frame(0);
-        YuvImage reused = new YuvImage(firstFrame, ImageFormat.NV21, W, H, null);
+        // One backing array whose contents are rewritten per frame, mirroring
+        // the production NV21 scratch lifecycle the reused encoder is bound to.
+        byte[] scratch = new byte[W * H * 3 / 2];
+        fillNv21Frame(scratch, 0);
+        YuvImage reused = new YuvImage(scratch, ImageFormat.NV21, W, H, null);
         Rect rect = new Rect(0, 0, W, H);
 
         for (int seed = 0; seed < 12; seed++) {
-            byte[] nv21 = (seed == 0) ? firstFrame : buildNv21Frame(seed);
+            fillNv21Frame(scratch, seed);
             for (int seq : new int[] {0, 1, 0x1234, 0xFFFF}) {
-                byte[] perFrame = encodeOnce(nv21, seq);
-                byte[] reusedOut = encodeReused(reused, rect, nv21, seq);
+                byte[] perFrame = encodeOnce(scratch, seq);
+                byte[] reusedOut = encodeReused(reused, rect, seq);
                 assertArrayEquals("seed=" + seed + " seq=" + seq, perFrame, reusedOut);
                 assertTrue("JPEG payload must be plausible (seed=" + seed + ")",
                         perFrame.length > 1000 && perFrame.length < 60000);
@@ -80,13 +81,7 @@ public class CameraJpegStageAllocationTest {
         // Allocation telemetry is printed as evidence when the runtime stat is
         // exposed; it is informational and never asserted on.
         String allocStats = android.os.Debug.getRuntimeStat("art.getAllocStats");
-        if (allocStats != null) {
-            System.out.println("art.getAllocStats after JPEG stage: " + allocStats);
-        } else {
-            ByteArrayOutputStream sink = new ByteArrayOutputStream();
-            System.out.println("art.getAllocStats unavailable on this runtime; "
-                    + "per-frame savings are arithmetic: encoder (~112 B) + rect (~48 B) "
-                    + "x 30 fps, sink bytes=" + sink.size());
-        }
+        System.out.println("art.getAllocStats after JPEG stage: "
+                + (allocStats != null ? allocStats : "unavailable on this runtime"));
     }
 }
