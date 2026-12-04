@@ -88,6 +88,29 @@ jobs:
             sys.exit(f"ERROR: Unexpected unit test totals: total={total} skipped={skipped}")
         PY
 
+    - name: Emit JVM microbenchmark evidence annotations
+      if: always()
+      run: |
+        python3 - <<'PY'
+        import glob
+        import xml.etree.ElementTree as ET
+        for path in sorted(glob.glob(
+                "cardboardplusplus-android/build/test-results/testDebugUnitTest/*.xml")):
+            try:
+                root = ET.parse(path).getroot()
+            except Exception:
+                continue
+            for case in root.iter("testcase"):
+                out = case.find("system-out")
+                if out is None or not (out.text or "").strip():
+                    continue
+                for line in (out.text or "").splitlines():
+                    if "bench BEST" in line or "parity cases" in line:
+                        msg = (line[:240].replace("%", "%25")
+                               .replace("\r", "%0D").replace("\n", "%0A"))
+                        print(f"::notice title=JVM microbenchmark::{msg}")
+        PY
+
     - name: Build Debug & AndroidTest APKs
       env:
         CBPP_DEBUG_KEYSTORE: ${{ steps.debug-keystore.outputs.path }}

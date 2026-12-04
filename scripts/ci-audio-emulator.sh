@@ -30,6 +30,11 @@ cleanup() {
   adb shell dumpsys dropbox --print 2>/dev/null | head -c 400000 > "$REPORT_DIR/dropbox.txt" || true
   adb exec-out run-as com.cardboardplusplus cat cache/cbpp-test-diagnostics.json \
     > "$REPORT_DIR/cbpp-test-diagnostics.json" 2>/dev/null || true
+  # Surface emulator-side measurement markers from instrumentation stdout.
+  grep -a -E "dequeue A/B|jpeg stage bench|art.getAllocStats" \
+    "$REPORT_DIR/emulator-logcat.txt" 2>/dev/null | head -12 | while IFS= read -r line; do
+    printf '::notice title=Emulator microbenchmark::%s\n' "${line:0:240}"
+  done || true
   tail -n 40 /tmp/cbpp-host-audio.log || true
   exit "$status"
 }
