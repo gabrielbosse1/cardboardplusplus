@@ -12,8 +12,10 @@
 #   models/hand_landmarker.task and (when a built driver .so exists, or
 #   CBPP_DRIVER_SO points at one) a driver bundle in driver/ for the in-app
 #   Install button, all under ${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus/.
-# Side effects: cargo build output in bridge/target/; .desktop entry + icons.
-# Dependencies: bash, coreutils; cargo (Rust stable) unless --no-build.
+# Side effects: cargo build output in bridge/target/; .desktop entry + icons;
+#   firewall rules for the phone's inbound UDP ports (best-effort).
+# Dependencies: bash, coreutils; cargo (Rust stable) unless --no-build;
+#   ufw/firewall-cmd/nft/iptables (whichever is active, best-effort).
 # Idempotent: yes (overwrites the installed copies).
 # OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
 # All installs are per-user (no root) unless noted.
@@ -22,6 +24,8 @@ scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 here="$(cd "${scripts_dir}/.." && pwd)"
 # shellcheck source=lib/linux-common.sh
 source "${scripts_dir}/lib/linux-common.sh"
+# shellcheck source=lib/firewall.sh
+source "${scripts_dir}/lib/firewall.sh"
 
 no_build=0
 while [ "$#" -gt 0 ]; do
@@ -87,6 +91,12 @@ if cbpp_has_cmd ffmpeg; then
 else
     cbpp_warn "ffmpeg not found — preview stays dark. Install it with --deps or your package manager."
 fi
+
+# The bridge listens on 0.0.0.0 for the Android phone (telemetry UDP 42071,
+# camera UDP 42072). Open those inbound ports in whatever Linux firewall is
+# active, through the unified helper (ufw/firewalld/nftables/iptables).
+# Best-effort: a system with no firewall (or without root) still installs.
+cbpp_fw_open_ports || cbpp_warn "firewall: inbound UDP 42071/42072 not opened — run scripts/open-firewall-ports.sh as root, or allow them manually"
 
 echo
 cbpp_log "bridge installed. Launch from the applications menu, or: ${bin_dir}/cardboard-bridge-svc"

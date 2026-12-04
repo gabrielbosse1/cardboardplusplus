@@ -10,7 +10,8 @@
 #
 # Options: --purge-data (also delete the MediaPipe venv and the wizard marker
 #   setup.done in ${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus/).
-# Side effects: file deletion as above; vrpathreg removedriver. Never
+# Side effects: file deletion as above; vrpathreg removedriver; firewall
+#   rule removal for the bridge's inbound UDP ports (best-effort). Never
 #   terminates SteamVR; SteamVR drops the driver on its next start.
 # Dependencies: bash, coreutils; vrpathreg (optional).
 # Idempotent: yes (missing files are skipped).
@@ -20,6 +21,8 @@ set -euo pipefail
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/linux-common.sh
 source "${scripts_dir}/lib/linux-common.sh"
+# shellcheck source=lib/firewall.sh
+source "${scripts_dir}/lib/firewall.sh"
 
 purge_data=0
 while [ "$#" -gt 0 ]; do
@@ -53,6 +56,10 @@ rm -f "$(cbpp_bin_dir)/cardboard-bridge-svc"
 rm -f "$(cbpp_applications_dir)/cardboardplusplus.desktop"
 find "$(cbpp_icons_dir)" -path '*/apps/cardboardplusplus.png' -delete 2>/dev/null || true
 cbpp_log "removed bridge binary, desktop entry and icons"
+
+# Mirror the installer: drop the inbound UDP rules the bridge needed
+# (best-effort -- a system whose firewall was never touched reports it).
+cbpp_fw_close_ports || cbpp_warn "firewall: could not remove inbound UDP 42071/42072 rules (run scripts/open-firewall-ports.sh --remove as root)"
 
 if cbpp_has_cmd update-desktop-database; then
     update-desktop-database "$(cbpp_applications_dir)" 2>/dev/null || true

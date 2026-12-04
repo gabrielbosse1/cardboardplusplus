@@ -19,7 +19,8 @@
 # Dependencies: bash, coreutils, sudo or doas (for --deps only); the
 #   component scripts list their own.
 # Side effects: system packages (with --deps), plus everything the component
-#   scripts write (see their headers). Does not stop SteamVR.
+# scripts write (see their headers), including the bridge's inbound UDP
+# firewall rules (best-effort). Does not stop SteamVR.
 # Idempotent: yes; reruns reinstall over the previous per-user install.
 # OS: Linux (bash 4+). Working directory: any; paths resolve from this script.
 # All installs are per-user (no root) unless noted.
