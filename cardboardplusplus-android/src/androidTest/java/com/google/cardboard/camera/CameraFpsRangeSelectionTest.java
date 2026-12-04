@@ -37,31 +37,31 @@ public class CameraFpsRangeSelectionTest {
 
     @Test
     public void exactFixedThirtyWinsOverWiderThirtyCapRanges() {
-        assertEquals("[30,30]",
+        assertEquals(new Range<>(30, 30).toString(),
                 CameraController.chooseTargetFpsRange(ranges(new int[] {7, 30}, new int[] {30, 30}, new int[] {15, 30})).toString());
-        assertEquals("[30,30]",
+        assertEquals(new Range<>(30, 30).toString(),
                 CameraController.chooseTargetFpsRange(ranges(new int[] {30, 30}, new int[] {10, 60})).toString());
     }
 
     @Test
     public void highestLowerBoundWinsAmongThirtyCappedRanges() {
-        assertEquals("[15,30]",
+        assertEquals(new Range<>(15, 30).toString(),
                 CameraController.chooseTargetFpsRange(ranges(new int[] {7, 30}, new int[] {15, 30})).toString());
     }
 
     @Test
     public void narrowestCoveringRangeWinsWhenThirtyCapIsAbsent() {
-        assertEquals("[20,40]",
+        assertEquals(new Range<>(20, 40).toString(),
                 CameraController.chooseTargetFpsRange(ranges(new int[] {10, 60}, new int[] {20, 40})).toString());
-        assertEquals("[10,60]",
+        assertEquals(new Range<>(10, 60).toString(),
                 CameraController.chooseTargetFpsRange(ranges(new int[] {10, 25}, new int[] {10, 60})).toString());
     }
 
     @Test
     public void highestUpperBoundFallbackWhenNothingCoversThirty() {
-        assertEquals("[10,20]",
+        assertEquals(new Range<>(10, 20).toString(),
                 CameraController.chooseTargetFpsRange(ranges(new int[] {10, 20}, new int[] {5, 15})).toString());
-        assertEquals("[24,24]",
+        assertEquals(new Range<>(24, 24).toString(),
                 CameraController.chooseTargetFpsRange(ranges(new int[] {24, 24})).toString());
     }
 }
