@@ -108,12 +108,13 @@ public class LifecycleAndTrackingIntegrationTest {
             DiagnosticsCollector.getInstance().exportToFile(exportFile);
             String json = new String(Files.readAllBytes(exportFile.toPath()), StandardCharsets.UTF_8);
 
-            assertTrue(json.contains("\"schemaVersion\":1"));
-            assertTrue(json.contains("\"native\":{"));
-            assertTrue(json.contains("\"video\":{"));
-            assertTrue(json.contains("\"audio\":{"));
-            assertTrue(json.contains("\"telemetry\":{"));
-            assertTrue(json.contains("\"cameraStreamer\":{"));
+            assertTrue("Expected schemaVersion 1 in " + json,
+                    json.contains("\"schemaVersion\": 1"));
+            assertTrue("Expected native section", json.contains("\"native\": {"));
+            assertTrue("Expected video section", json.contains("\"video\": {"));
+            assertTrue("Expected audio section", json.contains("\"audio\": {"));
+            assertTrue("Expected telemetry section", json.contains("\"telemetry\": {"));
+            assertTrue("Expected cameraStreamer section", json.contains("\"cameraStreamer\": {"));
             assertFalse("Exported diagnostics JSON must never contain raw LAN IPv4",
                     json.contains("192.168.88.19"));
         }
@@ -135,7 +136,7 @@ public class LifecycleAndTrackingIntegrationTest {
         HandlerThread readerThread = new HandlerThread("CbppTestYuvReader");
         readerThread.start();
         Handler readerHandler = new Handler(readerThread.getLooper());
-        ImageReader yuvReader = ImageReader.newInstance(320, 180, ImageFormat.YUV_420_888, 3);
+        ImageReader yuvReader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3);
         AtomicInteger forwarded = new AtomicInteger();
         yuvReader.setOnImageAvailableListener(reader -> {
             Image img = reader.acquireLatestImage();
@@ -158,9 +159,9 @@ public class LifecycleAndTrackingIntegrationTest {
             }
             assertTrue("CameraStreamer socket must become ready", streamer.isStreaming());
 
-            // Decode synthetic 320x180 H.264 frames into real YUV_420_888 Images.
+            // Decode synthetic 640x480 H.264 frames into real YUV_420_888 Images.
             List<byte[]> h264 = VideoRenderAndIsolationIntegrationTest
-                    .generateSyntheticSbsH264Stream(320, 180, 8);
+                    .generateSyntheticSbsH264Stream(640, 480, 8);
             byte[] firstAu = h264.get(0);
             ByteBuffer csd0 = null;
             ByteBuffer csd1 = null;
@@ -172,7 +173,7 @@ public class LifecycleAndTrackingIntegrationTest {
                     csd1 = ByteBuffer.wrap(firstAu, span[0], span[1] - span[0]);
                 }
             }
-            MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 320, 180);
+            MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 640, 480);
             if (csd0 != null) {
                 fmt.setByteBuffer("csd-0", csd0);
             }
