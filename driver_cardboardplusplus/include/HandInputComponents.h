@@ -7,6 +7,39 @@
 #include <array>
 
 namespace cbpp {
+
+// Device identity used by HandDriver::Activate. Centralized so the mock-driver
+// tests can assert the full matrix without a SteamVR runtime, and so no hand
+// device can silently fall back to a generic gamepad render model. Every
+// variant — buttons-only, curl/Partial, and Full — exposes a Knuckles render
+// model so SteamVR never substitutes a Steam Controller.
+struct HandDeviceIdentity {
+    const char* model_number;   // Prop_ModelNumber_String
+    const char* controller_type; // Prop_ControllerType_String
+    const char* input_profile;   // Prop_InputProfilePath_String
+    const char* render_model;    // Prop_RenderModelName_String (never empty)
+    int role;                   // TrackedControllerRole_LeftHand / _RightHand
+};
+
+inline HandDeviceIdentity HandIdentityFor(HandDeviceKind kind, int hand) {
+    const bool full = kind == HandDeviceKind::Full;
+    const char* knu = hand == 0
+        ? "{indexcontroller}/rendermodels/valve_controller_knu_1_0_left"
+        : "{indexcontroller}/rendermodels/valve_controller_knu_1_0_right";
+    const char* profile =
+        full ? "{cardboardplusplus}/input/hand_profile.json"
+             : kind == HandDeviceKind::Curl
+                 ? "{cardboardplusplus}/input/curl_controller_profile.json"
+                 : "{cardboardplusplus}/input/controller_profile.json";
+    return HandDeviceIdentity{
+        full ? "CardboardPlusPlus Hand" : "CardboardPlusPlus Gesture Controller",
+        full ? "cardboardplusplus_hand" : "cardboardplusplus_controller",
+        profile,
+        knu, // Knuckles render model for every variant, including Full.
+        hand == 0 ? TrackedControllerRole_LeftHand : TrackedControllerRole_RightHand,
+    };
+}
+
 static constexpr const char* kInputBooleanPaths[wire::kControllerBooleanCount] = {
     "/input/system/click", "/input/system/touch", "/input/trigger/click", "/input/trigger/touch",
     "/input/grip/touch", "/input/a/click", "/input/a/touch", "/input/b/click", "/input/b/touch",

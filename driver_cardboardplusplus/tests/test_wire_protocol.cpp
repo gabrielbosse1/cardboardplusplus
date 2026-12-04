@@ -313,6 +313,33 @@ static void test_port_constants() {
     assert(wire::kDiscoveryPort == 42070);
     printf("PASS: port constants match wire contract\n");
 }
+// Device identity must never fall back to a generic gamepad: every hand variant
+// (buttons-only, curl/Partial, Full) exposes a Knuckles render model, a valid
+// controller type, a shipped input profile and correct left/right roles. Pure
+// logic from HandInputComponents.h, no SteamVR runtime required.
+static void test_device_identity_has_no_gamepad_fallback() {
+    for (int k = 0; k < 3; ++k) {
+        cbpp::HandDeviceKind kind = static_cast<cbpp::HandDeviceKind>(k);
+        for (int hand = 0; hand < 2; ++hand) {
+            auto id = cbpp::HandIdentityFor(kind, hand);
+            assert(id.render_model && id.render_model[0] != '\0');
+            assert(strstr(id.render_model, "valve_controller_knu_1_0") != nullptr);
+            assert(hand == 0 ? strstr(id.render_model, "_left") != nullptr
+                             : strstr(id.render_model, "_right") != nullptr);
+            assert(id.controller_type && id.controller_type[0] != '\0');
+            assert(strcmp(id.controller_type, "steamcontroller") != 0);
+            assert(id.input_profile && strstr(id.input_profile, "input/") != nullptr);
+            int expected_role = hand == 0 ? TrackedControllerRole_LeftHand
+                                         : TrackedControllerRole_RightHand;
+            assert(id.role == expected_role);
+        }
+    }
+    // Full skeleton specifically must carry a Knuckles render model (the human
+    // test reported a Steam Controller in Full mode).
+    auto full_left = cbpp::HandIdentityFor(cbpp::HandDeviceKind::Full, 0);
+    assert(strstr(full_left.render_model, "valve_controller_knu_1_0_left") != nullptr);
+    printf("PASS: device identity has no gamepad fallback\n");
+}
 static void test_cardboard_cap_string() {
     assert(strcmp(wire::kCardboardCap, "CARDBOARD_CAP") == 0);
     assert(wire::kCardboardCapLen == sizeof("CARDBOARD_CAP") - 1);
@@ -868,6 +895,7 @@ int main() {
     test_bridge_cfg_parsing();
     test_phone_discovery_message();
     test_stats_construction();
+    test_device_identity_has_no_gamepad_fallback();
     test_length_prefix_big_endian();
     test_length_prefix_large_payload();
     test_idr_insertion_missing_idr_after_pps();
