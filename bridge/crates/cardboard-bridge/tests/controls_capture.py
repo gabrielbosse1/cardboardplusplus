@@ -26,7 +26,7 @@ for width,height,lang,theme in [(1180,760,'en','black'), (1180,760,'pt-BR','whit
     s.input_full=False;s.input_capacitive=True;s.input_tracked=True
     s.input_live=slint.ListModel([0.8 if i in [0,11,20,21,22,23,24,26] else 0. for i in range(50)])
     s.row_summary=lambda h,t,g:'Pinch'
-    s.row_bound=lambda h,t:True
+    s.row_bound=lambda h,t,g:True
     s.row_kind=lambda h,t,g:0 if t<20 else [5,1,2,3,4][t-20]
     parts=[1,2,3,4,5,6,5,5,6,6,2,1,7,7,1,2,3,4,5,6,2,2,2,2,2]
     s.target_part=lambda t:parts[t]

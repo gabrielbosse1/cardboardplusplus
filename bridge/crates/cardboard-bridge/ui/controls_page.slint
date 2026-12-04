@@ -34,7 +34,7 @@ component HandDiagramView inherits Rectangle {
     Rectangle {
         width: Math.min(parent.width,parent.height*548/798);
         height:self.width*798/548;
-        x:(parent.width-self.width)/2;y:(parent.height-self.height)/2;
+        x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
     Image { source: root.base-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; }
     Image { source: root.trigger-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 1; }
     Image { source: root.palm-source; width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; visible: root.part == 2; }
@@ -112,7 +112,7 @@ component BindingRow inherits Rectangle {
     in-out property <int> hover-token;
 
     property <string> raw-summary: BridgeState.row-summary(root.hand, root.target-idx, BridgeState.gesture-generation);
-    property <bool> is-bound: BridgeState.row-bound(root.hand, root.target-idx);
+    property <bool> is-bound: BridgeState.row-bound(root.hand, root.target-idx, BridgeState.gesture-generation);
     property <string> summary-text: root.is-bound ? I18n.input-sources[BridgeState.row-kind(root.hand,root.target-idx,BridgeState.gesture-generation)+1] : I18n.unbound-label;
     property <float> value: BridgeState.input-live.length == 50 ? BridgeState.input-live[root.hand*25+root.target-idx] : 0;
 
@@ -499,24 +499,27 @@ export component ControlsPage inherits ScrollView {
 
             VerticalLayout {
                 padding: 16px;
-                spacing: 14px;
+                spacing: 10px;
 
                 SectionHeader {title:I18n.input-title;subtitle:I18n.bindings-locked;}
-                ToggleRow {label:I18n.input-capacitive;description:I18n.input-capacitive-desc;
+                HorizontalLayout {spacing:20px;
+                ToggleRow {horizontal-stretch:1;label:I18n.input-capacitive;
                     checked <=> BridgeState.input-capacitive;
                     toggled(b)=>{BridgeState.input-capabilities(b,BridgeState.input-full,BridgeState.input-suppress);}}
-                ToggleRow {label:I18n.input-full;description:I18n.input-full-desc;
+                ToggleRow {horizontal-stretch:1;label:I18n.input-full;
                     checked <=> BridgeState.input-full;
                     toggled(b)=>{BridgeState.input-capabilities(BridgeState.input-capacitive,b,BridgeState.input-suppress);}}
-                ToggleRow {label:I18n.input-suppress;description:I18n.input-suppress-desc;
+                }
+                Text {text:I18n.input-full-desc;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
+                ToggleRow {label:I18n.input-suppress;enabled:BridgeState.input-full;
                     checked <=> BridgeState.input-suppress;
                     toggled(b)=>{BridgeState.input-capabilities(BridgeState.input-capacitive,BridgeState.input-full,b);}}
                 if BridgeState.input-full && !BridgeState.input-suppress : InlineBanner {text:I18n.input-double-risk;tone:"warn";}
                 if BridgeState.input-conflict : InlineBanner {text:I18n.input-conflict;tone:"warn";}
                 if BridgeState.settings-status != "ready" : InlineBanner {text:I18n.input-offline;tone:"info";}
                 if BridgeState.input-error != "" : InlineBanner {text:BridgeState.input-error;tone:"err";}
-                ToggleRow {label:I18n.mirror-label;checked <=> BridgeState.gesture-mirror;toggled(b)=>{BridgeState.mirror-gestures(b);}}
-                HorizontalLayout {spacing:8px;
+                HorizontalLayout {spacing:12px;
+                ToggleRow {horizontal-stretch:1;label:I18n.mirror-label;checked <=> BridgeState.gesture-mirror;toggled(b)=>{BridgeState.mirror-gestures(b);}}
                     ActionButton {text:I18n.input-undo;enabled:BridgeState.input-can-undo;clicked=>{BridgeState.input-undo();}}
                     ActionButton {text:I18n.reset-gestures-btn;clicked=>{BridgeState.reset-gestures();}}
                     ActionButton {text:I18n.apply-controls-btn;primary:true;clicked=>{BridgeState.apply-controls();}}

@@ -526,7 +526,7 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     {
         let core = std::sync::Arc::clone(core);
         ui.global::<BridgeState>()
-            .on_row_bound(move |hand, target| core.gesture_bound(hand, target));
+            .on_row_bound(move |hand, target, _generation| core.gesture_bound(hand, target));
     }
     ui.global::<BridgeState>()
         .on_target_part(move |target| gestures::GestureStore::target_part(target));

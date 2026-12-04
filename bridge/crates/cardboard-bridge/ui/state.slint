@@ -211,7 +211,7 @@ export global BridgeState {
     callback mirror-gestures(bool);
     callback reset-gestures();
     pure callback row-summary(int, int, int) -> string;
-    pure callback row-bound(int, int) -> bool;
+    pure callback row-bound(int, int, int) -> bool;
     pure callback target-part(int) -> int;
     pure callback target-name(int) -> string;
 
