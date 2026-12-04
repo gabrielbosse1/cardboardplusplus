@@ -91,6 +91,11 @@ public class CameraStreamer implements CameraController.FrameCallback {
     private int[] xTableY;
     private int[] xTableU;
     private int[] xTableV;
+    private YuvImage reusableYuvImage;
+    private byte[] yuvImageBacking;
+    private int yuvImageWidth = 0;
+    private int yuvImageHeight = 0;
+    private final Rect jpegRect = new Rect(0, 0, 1, 1);
     private final FramedJpegBuffer framedBuffer = new FramedJpegBuffer(16384);
     private final DatagramPacket reusablePacket = new DatagramPacket(new byte[4], 4);
     private int seq = 0;
@@ -354,8 +359,18 @@ public class CameraStreamer implements CameraController.FrameCallback {
         try {
             int curSeq = seq & 0xFFFF;
             framedBuffer.resetForFrame(curSeq);
-            YuvImage yuvImage = new YuvImage(nv21, ImageFormat.NV21, outW, outH, null);
-            yuvImage.compressToJpeg(new Rect(0, 0, outW, outH), JPEG_QUALITY, framedBuffer);
+            // The encoder reads the scratch array contents at compress time, so
+            // one instance is reused while the backing buffer and dimensions
+            // are stable; only a scratch reallocation (size change) rebuilds it.
+            if (reusableYuvImage == null || yuvImageBacking != nv21
+                    || yuvImageWidth != outW || yuvImageHeight != outH) {
+                reusableYuvImage = new YuvImage(nv21, ImageFormat.NV21, outW, outH, null);
+                yuvImageBacking = nv21;
+                yuvImageWidth = outW;
+                yuvImageHeight = outH;
+                jpegRect.set(0, 0, outW, outH);
+            }
+            reusableYuvImage.compressToJpeg(jpegRect, JPEG_QUALITY, framedBuffer);
 
             long tAfterJpegNs = SystemClock.elapsedRealtimeNanos();
             jpegEncodeLatencyUs.recordNs(tAfterJpegNs - tAfterYuvNs);
