@@ -94,21 +94,21 @@ jobs:
         python3 - <<'PY'
         import glob
         import xml.etree.ElementTree as ET
+        found = 0
         for path in sorted(glob.glob(
                 "cardboardplusplus-android/build/test-results/testDebugUnitTest/*.xml")):
             try:
                 root = ET.parse(path).getroot()
             except Exception:
                 continue
-            for case in root.iter("testcase"):
-                out = case.find("system-out")
-                if out is None or not (out.text or "").strip():
-                    continue
+            for out in root.iter("system-out"):
                 for line in (out.text or "").splitlines():
-                    if "bench BEST" in line or "parity cases" in line:
+                    if "bench BEST" in line:
+                        found += 1
                         msg = (line[:240].replace("%", "%25")
                                .replace("\r", "%0D").replace("\n", "%0A"))
                         print(f"::notice title=JVM microbenchmark::{msg}")
+        print(f"bench markers found in unit XML system-out: {found}")
         PY
 
     - name: Build Debug & AndroidTest APKs
