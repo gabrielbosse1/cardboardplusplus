@@ -50,13 +50,17 @@ Name: desktopicon; Description: "Create a &desktop icon"; Flags: unchecked
 
 [Run]
 Filename: "powershell"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Expand-Archive -LiteralPath '{tmp}\bridge-files.zip' -DestinationPath '{app}' -Force"""; StatusMsg: "Unpacking bridge files..."; Flags: runhidden; Check: ZipDownloaded
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Cardboard++ UDP 42070"" dir=in action=allow protocol=UDP localport=42070"; Flags: runhidden; Check: not FirewallRuleExists('Cardboard++ UDP 42070')
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Cardboard++ UDP 42071"" dir=in action=allow protocol=UDP localport=42071"; Flags: runhidden; Check: not FirewallRuleExists('Cardboard++ UDP 42071')
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Cardboard++ UDP 42072"" dir=in action=allow protocol=UDP localport=42072"; Flags: runhidden; Check: not FirewallRuleExists('Cardboard++ UDP 42072')
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Cardboard++ UDP 42077"" dir=in action=allow protocol=UDP localport=42077"; Flags: runhidden; Check: not FirewallRuleExists('Cardboard++ UDP 42077')
 Filename: "{app}\cardboard-bridge-svc.exe"; Description: "Launch Cardboard++"; Flags: nowait postinstall skipifsilent; Check: SvcInstalled
 
 [UninstallRun]
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Cardboard++ UDP 42070"""; Flags: runhidden
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Cardboard++ UDP 42071"""; Flags: runhidden
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Cardboard++ UDP 42072"""; Flags: runhidden
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Cardboard++ UDP 42077"""; Flags: runhidden
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Cardboard++ Bridge UDP 42071"""; Flags: runhidden
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Cardboard++ Bridge UDP 42072"""; Flags: runhidden
 

@@ -92,11 +92,12 @@ else
     cbpp_warn "ffmpeg not found — preview stays dark. Install it with --deps or your package manager."
 fi
 
-# The bridge listens on 0.0.0.0 for the Android phone (telemetry UDP 42071,
-# camera UDP 42072). Open those inbound ports in whatever Linux firewall is
-# active, through the unified helper (ufw/firewalld/nftables/iptables).
+# The phone reaches the PC over the LAN on UDP 42070 (discovery), 42071
+# (telemetry), 42072 (camera) and 42077 (mic). Open those inbound ports in
+# whatever Linux firewall is active, through the unified helper
+# (ufw/firewalld/nftables/iptables).
 # Best-effort: a system with no firewall (or without root) still installs.
-cbpp_fw_open_ports || cbpp_warn "firewall: inbound UDP 42071/42072 not opened — run scripts/open-firewall-ports.sh as root, or allow them manually"
+cbpp_fw_open_ports || cbpp_warn "firewall: inbound UDP 42070/42071/42072/42077 not opened — run scripts/open-firewall-ports.sh as root, or allow them manually"
 
 echo
 cbpp_log "bridge installed. Launch from the applications menu, or: ${bin_dir}/cardboard-bridge-svc"

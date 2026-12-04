@@ -238,10 +238,14 @@ $productWxs = @'
       <Component Id="FirewallRules" Guid="{B28F5D0E-4C63-4F97-A012-7E3D9C56F8B1}">
         <RegistryValue Root="HKLM" Key="SOFTWARE\CardboardPlusPlus" Name="FirewallRules"
                        Type="integer" Value="1" KeyPath="yes" />
+        <fw:FirewallException Id="FwUdp42070" Name="Cardboard++ bridge UDP 42070"
+                              Port="42070" Protocol="udp" Scope="any" IgnoreFailure="yes" />
         <fw:FirewallException Id="FwUdp42071" Name="Cardboard++ bridge UDP 42071"
                               Port="42071" Protocol="udp" Scope="any" IgnoreFailure="yes" />
         <fw:FirewallException Id="FwUdp42072" Name="Cardboard++ bridge UDP 42072"
                               Port="42072" Protocol="udp" Scope="any" IgnoreFailure="yes" />
+        <fw:FirewallException Id="FwUdp42077" Name="Cardboard++ bridge UDP 42077"
+                              Port="42077" Protocol="udp" Scope="any" IgnoreFailure="yes" />
       </Component>
     </DirectoryRef>
   </Fragment>

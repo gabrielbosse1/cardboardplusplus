@@ -3,11 +3,12 @@
 # Copies the exe + MediaPipe sidecar + hand model into
 # Program Files\CardboardPlusPlus, adds a Start Menu shortcut, warns when
 # ffmpeg/Python are missing (preview/hands stay off), and opens the inbound
-# UDP firewall for telemetry (42071) and camera (42072). End users get the
-# same layout from the Inno Setup / MSI installers.
+# UDP firewall for the phone's LAN ports: discovery (42070), telemetry
+# (42071), camera (42072) and mic (42077). End users get the same layout
+# from the Inno Setup / MSI installers.
 #
 # Inputs: -Release (install the release build; default debug).
-# Side effects: Program Files files, Start Menu shortcut, two firewall rules.
+# Side effects: Program Files files, Start Menu shortcut, four firewall rules.
 # Dependencies: elevated PowerShell, a built bridge (compile-bridge.ps1).
 # OS: Windows (PowerShell 5.1+ or 7). Working directory: any; paths resolve from $PSScriptRoot.
 # Idempotent: yes (overwrites files; firewall rules are created when absent).
@@ -45,7 +46,7 @@ foreach ($c in @(@{p="py";a=@("-3")}, @{p="python";a=@()})) {
 }
 if (-not $py) { Write-Warning "no Python found -- hand tracking disabled. Then: py -3 -m pip install -r $crate\requirements.txt" }
 else { Write-Host ("python: " + ((& $py.p @($py.a) --version 2>&1) | Select-Object -First 1)) }
-foreach ($port in @(42071, 42072)) {
+foreach ($port in @(42070, 42071, 42072, 42077)) {
   $name = "Cardboard++ UDP $port"
   if (-not (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
     New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol UDP -LocalPort $port -Action Allow | Out-Null

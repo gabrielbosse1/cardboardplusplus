@@ -57,9 +57,9 @@ rm -f "$(cbpp_applications_dir)/cardboardplusplus.desktop"
 find "$(cbpp_icons_dir)" -path '*/apps/cardboardplusplus.png' -delete 2>/dev/null || true
 cbpp_log "removed bridge binary, desktop entry and icons"
 
-# Mirror the installer: drop the inbound UDP rules the bridge needed
+# Mirror the installer: drop the inbound UDP rules the phone needed
 # (best-effort -- a system whose firewall was never touched reports it).
-cbpp_fw_close_ports || cbpp_warn "firewall: could not remove inbound UDP 42071/42072 rules (run scripts/open-firewall-ports.sh --remove as root)"
+cbpp_fw_close_ports || cbpp_warn "firewall: could not remove inbound UDP 42070/42071/42072/42077 rules (run scripts/open-firewall-ports.sh --remove as root)"
 
 if cbpp_has_cmd update-desktop-database; then
     update-desktop-database "$(cbpp_applications_dir)" 2>/dev/null || true

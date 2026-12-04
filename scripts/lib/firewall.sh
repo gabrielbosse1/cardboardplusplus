@@ -8,12 +8,14 @@
 # (netsh advfirewall in the Inno/dev installers, WiX FirewallException in
 # the MSI) -- this lib is the Linux counterpart, not a replacement.
 #
-# Ports: the bridge binds exactly two sockets on 0.0.0.0 for the Android
-# phone (LAN): UDP 42071 (telemetry) and UDP 42072 (camera). Every other
-# port is loopback-only -- 42069 video (bridge -> driver), 42070 driver
-# discovery, 42073 MediaPipe sidecar, 42074 sensor forward, 8567 control
-# plane -- so no firewall rule is needed for them. The port list can be
-# overridden with CBPP_FW_PORTS ("42071 42072" by default).
+# Ports: the LAN-facing inbound ports the Android phone connects to, all
+# UDP: 42070 discovery (phone -> driver), 42071 telemetry (phone -> bridge),
+# 42072 camera (phone -> bridge), 42077 phone microphone (phone -> bridge).
+# The PC -> phone ports (42069 video, 42076 PC audio) are outbound and need
+# no rule, and the loopback-only ports (42073 MediaPipe sidecar, 42074
+# sensor bridge -> driver, TCP 42075 settings bridge -> driver, 8567 control
+# plane) are never reached over the LAN. The port list can be overridden
+# with CBPP_FW_PORTS ("42070 42071 42072 42077" by default).
 #
 # Backend detection: an active manager wins over raw kernel tools.
 # ufw active -> ufw; firewalld running -> firewalld; then nft (the modern
@@ -34,9 +36,9 @@
 # Used by: scripts/install-bridge-linux.sh, scripts/uninstall-linux.sh,
 #   scripts/open-firewall-ports.sh.
 
-# Prints the port list to open (space-separated, e.g. "42071 42072").
+# Prints the port list to open (space-separated, e.g. "42070 42071 42072 42077").
 cbpp_fw_ports() {
-    printf '%s' "${CBPP_FW_PORTS:-42071 42072}"
+    printf '%s' "${CBPP_FW_PORTS:-42070 42071 42072 42077}"
 }
 
 # Prints the firewall backend to use: ufw | firewalld | nft | iptables | none.
