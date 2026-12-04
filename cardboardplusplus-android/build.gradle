@@ -64,7 +64,11 @@ android {
         versionName "$commitCount"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk {
-            abiFilters 'armeabi-v7a', 'arm64-v8a'
+            if (System.getenv('CBPP_EMULATOR_TEST') == '1') {
+                abiFilters 'x86_64'
+            } else {
+                abiFilters 'armeabi-v7a', 'arm64-v8a'
+            }
         }
         externalNativeBuild.cmake {
             arguments "-DANDROID_STL=c++_shared"
@@ -158,6 +162,8 @@ dependencies {
     // Keep this list minimal: every dep costs APK size on a sideloaded app.
     implementation project(":sdk")
     testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.5.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
 }
 
 // Release signing guard: fail loudly only when a release variant is

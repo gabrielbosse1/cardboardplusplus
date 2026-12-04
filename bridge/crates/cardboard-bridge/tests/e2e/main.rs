@@ -9,7 +9,7 @@ mod harness;
 mod support;
 use fakes::{sidecar, FakeDriver, FakeShm, Phone};
 use harness::{
-    artifacts, decode_frame_ppm, ffmpeg_available, live_mode, make_test_stream, serial,
+    artifacts, decode_frame_ppm, ffmpeg_available, fresh_data_dir, live_mode, make_test_stream, serial,
     split_access_units, wait_until, working_set_mb, Bridge, LiveBridge,
 };
 use std::net::TcpStream;
@@ -221,6 +221,100 @@ fn phone_rotation_and_gyro_relay_verbatim_to_driver() {
     assert_eq!(&rot[1..9], &4242u64.to_le_bytes(), "rotation timestamp mangled in relay");
     assert_eq!(&rot[9..13], &quat[0].to_le_bytes(), "rotation quat mangled in relay");
     driver.wait_sensor(Duration::from_secs(5), |p| p.first() == Some(&0x10) && p.len() == 45);
+}
+#[test]
+fn phone_control_channel_carries_mic_state_and_rtt_probes() {
+    // The bridge answers a phone hello with its microphone preference
+    // ("CBMC" + 0/1) and paces 9-byte RTT echo probes (0x21 + nonce LE) to
+    // the phone's telemetry socket; the phone's verbatim 0x22 reply becomes
+    // an RTT sample in /network_metrics.
+    let _gate = serial();
+    if live_mode() {
+        return;
+    }
+    let bridge = start_bridge();
+    let phone = Phone::new();
+    phone.hello("1.0");
+    bridge.wait_status("phone_connected", serde_json::json!(true), Duration::from_secs(5));
+    let mic_enabled = bridge.http.get_json("/audio")["settings"]["phone_mic_enabled"]
+        .as_bool()
+        .expect("GET /audio reports phone_mic_enabled");
+    let mut buf = [0u8; 64];
+    let mut mic_control = None;
+    let mut probe = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while (mic_control.is_none() || probe.is_none()) && std::time::Instant::now() < deadline {
+        // Keep the phone fresh so the bridge keeps probing it.
+        phone.gyro(1);
+        let Some(n) = phone.recv_control(&mut buf, Duration::from_millis(500)) else { continue };
+        if n == 5 && &buf[..4] == b"CBMC" {
+            mic_control = Some(buf[4]);
+        } else if n == 9 && buf[0] == 0x21 {
+            probe = Some(buf[1..9].to_vec());
+        }
+    }
+    assert_eq!(mic_control, Some(u8::from(mic_enabled)), "mic control must mirror the saved preference");
+    let nonce = probe.expect("bridge never sent an RTT echo probe");
+    let mut reply = vec![0x22u8];
+    reply.extend_from_slice(&nonce);
+    phone.send_telemetry_raw(&reply);
+    if bridge.http.get_json("/audio")["settings"]["network_monitor"].as_bool() == Some(true) {
+        wait_until("RTT sample from the echo reply", Duration::from_secs(6), || {
+            phone.gyro(2);
+            bridge.http.get_json("/network_metrics")["rtt_ms"].is_number()
+        });
+    }
+}
+#[test]
+fn audio_settings_validate_persist_and_report_capabilities() {
+    // Every audio change goes through the backend: unsupported values are
+    // refused with 400 (nothing saved), accepted values survive a restart
+    // of the bridge, and the capability report comes from live enumeration.
+    let _gate = serial();
+    if live_mode() {
+        return;
+    }
+    let _sidecar = sidecar();
+    let data = fresh_data_dir();
+    {
+        let bridge = Bridge::start_in(&data);
+        let caps = bridge.http.get_json("/audio/capabilities");
+        let ids: Vec<&str> = caps["downlink"]["qualities"]
+            .as_array()
+            .expect("qualities listed")
+            .iter()
+            .filter_map(|q| q["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["low", "auto", "medium", "high"], "{caps}");
+        assert_eq!(caps["downlink"]["sample_rate_hz"], 48_000);
+        assert_eq!(caps["downlink"]["channels"], 2);
+        assert_eq!(caps["uplink"]["channels"], 1);
+        assert_eq!(caps["uplink"]["bitrate_bps"], 24_000);
+        assert!(caps["downlink"]["outputs"].is_array(), "{caps}");
+        assert_eq!(caps["downlink"]["selected_present"], true, "default selection is always present");
+
+        let (code, body) = bridge.http.post_json("/audio", r#"{"quality":"ultra"}"#);
+        assert_eq!(code, 400, "unknown quality must be refused: {body}");
+        let (code, body) = bridge.http.post_json("/audio", r#"{"capture_endpoint":"no-such-device-e2e"}"#);
+        assert_eq!(code, 400, "an unlisted capture device must be refused: {body}");
+        let (code, _) = bridge.http.post("/audio", "not json");
+        assert_eq!(code, 400);
+        assert_eq!(bridge.http.get_json("/audio")["settings"]["quality"], "auto", "refusals change nothing");
+
+        let (code, body) = bridge.http.post_json("/audio", r#"{"quality":"high","network_monitor":false}"#);
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["settings"]["quality"], "high");
+
+        let setup = bridge.http.get_json("/audio/vbcable");
+        assert!(setup["state"].is_string() && setup["step"].is_number(), "{setup}");
+        let (code, body) = bridge.http.post_json("/audio/vbcable", r#"{"action":"format_c"}"#);
+        assert_eq!(code, 400, "unknown setup action must be refused: {body}");
+    }
+    let bridge = Bridge::start_in(&data);
+    let settings = &bridge.http.get_json("/audio")["settings"];
+    assert_eq!(settings["quality"], "high", "quality must survive a restart: {settings}");
+    assert_eq!(settings["network_monitor"], false, "{settings}");
+    assert!(data.join("CardboardPlusPlus").join("audio_settings.json").exists(), "settings saved in the private data dir");
 }
 #[test]
 fn stream_frames_captured_every_half_second() {

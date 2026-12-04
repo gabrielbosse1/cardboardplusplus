@@ -60,6 +60,17 @@ public class TelemetrySender implements SensorEventListener {
     private long lastRotCheckMs = 0;
     private static final long ROTATION_CACHE_MS = 1000;
     private volatile boolean running;
+    // Bridge -> phone control datagrams arrive on this same socket (the
+    // bridge learns its address from our hello): RTT echo probes (0x21) and
+    // microphone control ("CBMC").
+    public interface ControlListener {
+        void onMicControl(boolean enabled);
+    }
+    private volatile ControlListener controlListener;
+    private Thread controlThread;
+    public void setControlListener(ControlListener listener) {
+        this.controlListener = listener;
+    }
     public TelemetrySender(Context context, AppSettings appSettings) {
         this.context = context;
         this.sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
@@ -131,12 +142,16 @@ public class TelemetrySender implements SensorEventListener {
     private void connectLoop() {
         while (running) {
             try {
+                // Close the previous generation so its control receiver exits.
+                DatagramSocket old = socket;
+                if (old != null && !old.isClosed()) old.close();
                 DatagramSocket s = new DatagramSocket();
                 InetAddress addr = NetworkUtils.getPcOrBroadcastAddress(appSettings.getPcIp());
                 socket = s;
                 bridgeAddress = addr;
                 connected = true;
                 Log.i(TAG, "Telemetry connected to " + addr.getHostAddress() + ":" + AppConstants.TELEMETRY_PORT);
+                startControlReceiver(s);
                 try {
                     byte[] hello = phoneHelloBytes();
                     s.send(new DatagramPacket(hello, hello.length, addr, AppConstants.TELEMETRY_PORT));
@@ -185,6 +200,61 @@ public class TelemetrySender implements SensorEventListener {
             if (!running) break;
             try { Thread.sleep(2000); } catch (InterruptedException ie) { break; }
         }
+    }
+    // One receiver per socket generation; it exits when the socket closes.
+    private void startControlReceiver(DatagramSocket s) {
+        Thread t = new Thread(() -> controlLoop(s), "telemetry-control");
+        t.setDaemon(true);
+        controlThread = t;
+        t.start();
+    }
+    // Answers bridge echo probes immediately (RTT measurement) and forwards
+    // mic control to the listener. Datagrams from any host other than the
+    // bridge we target are ignored (a broadcast target accepts the sender).
+    private void controlLoop(DatagramSocket s) {
+        byte[] buf = new byte[64];
+        DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+        while (running && !s.isClosed()) {
+            try {
+                pkt.setLength(buf.length);
+                s.receive(pkt);
+                if (!fromBridge(pkt.getAddress())) continue;
+                int n = pkt.getLength();
+                if (isEchoRequest(buf, n)) {
+                    byte[] resp = echoResponse(buf);
+                    s.send(new DatagramPacket(resp, resp.length, pkt.getSocketAddress()));
+                } else if (isMicControl(buf, n)) {
+                    ControlListener l = controlListener;
+                    if (l != null) l.onMicControl(buf[4] != 0);
+                }
+            } catch (Exception e) {
+                if (!running || s.isClosed()) break;
+            }
+        }
+    }
+    private boolean fromBridge(InetAddress src) {
+        InetAddress target = bridgeAddress;
+        if (target == null || src == null) return false;
+        if (target.equals(src)) return true;
+        byte[] t = target.getAddress();
+        // Broadcast target (no PC IP configured yet): trust the responder.
+        return t.length == 4 && (t[3] & 0xFF) == 255;
+    }
+    static boolean isEchoRequest(byte[] buf, int n) {
+        return n >= 9 && buf[0] == AppConstants.TELEMETRY_TAG_ECHO_REQ;
+    }
+    static byte[] echoResponse(byte[] req) {
+        byte[] resp = new byte[9];
+        resp[0] = AppConstants.TELEMETRY_TAG_ECHO_RESP;
+        System.arraycopy(req, 1, resp, 1, 8);
+        return resp;
+    }
+    static boolean isMicControl(byte[] buf, int n) {
+        if (n < 5) return false;
+        for (int i = 0; i < 4; i++) {
+            if (buf[i] != AppConstants.MIC_CONTROL_MAGIC[i]) return false;
+        }
+        return true;
     }
     // Builds the "CARDBOARD_PHONE_HELLO vN" connect announcement with the
     // app version suffix the bridge logs. Static for the contract test.

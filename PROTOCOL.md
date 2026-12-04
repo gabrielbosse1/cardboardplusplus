@@ -19,11 +19,15 @@ sent). There are no audio messages: the project does not stream audio.
 | 9 | `BRIDGE_CFG fps kbps codec` | bridge → driver | 42070 UDP | text | e.g. `60 8000 h264_nvenc` | encoder re-init; **no ack, no geometry** | IMPLEMENTED (v1) |
 | 10 | `BRIDGE_PREVIEW 1|0` | bridge → driver | 42070 UDP | text | — | localhost copy toggle | PARTIAL (driver parses it in `Discovery.cpp`; the current bridge never sends it) |
 | 11 | `KEYFRAME_REQ` | phone → driver | 42070 UDP | text | — | arms IDR | IMPLEMENTED |
-| 12 | telemetry 0x10 gyro / 0x11 hand / 0x12 rotation / 0x13 netstats / 0x20 ping | phone → bridge | 42071 UDP | binary LE | 45/15/25/21/1 bytes | bridge ingest; 0x10 (45 B) and 0x12 (25 B) datagrams from any sender are forwarded unparsed to the driver (row 13) | IMPLEMENTED |
+| 12 | telemetry 0x10 gyro / 0x11 hand / 0x12 rotation / 0x13 netstats / 0x14 mic status / 0x15 audio stats / 0x20 ping / 0x22 echo reply | phone → bridge | 42071 UDP | binary LE | 45/15/25/21/13/21/1/9 bytes | bridge ingest; 0x10 (45 B) and 0x12 (25 B) datagrams from any sender are forwarded unparsed to the driver (row 13) | IMPLEMENTED |
 | 13 | sensor forward 0x10/0x12 | bridge → driver | 42074 UDP (127.0.0.1) | binary LE | raw phone datagram, same layouts (`phone.rs` `relay_raw_to_driver`) | head tracking | IMPLEMENTED |
 | 14 | skeleton 0x13 (31 bones × 7 f32) | bridge → driver | 42074 UDP | binary LE | 871 bytes | hand skeleton | IMPLEMENTED |
 | 15 | camera JPEG `[u16 seq BE][jpeg]` | phone → bridge | 42072 UDP | binary | ≤60 KB | hand pipeline | IMPLEMENTED |
 | 16 | MediaPipe `[u32 len][jpeg]` / reply landmarks / `[u32 0xFFFFFFFF][u8 kind][3×f32]` | bridge ↔ python | 42073 TCP | binary LE | — | live retune acks 0x00 | IMPLEMENTED |
+| 17 | echo probe `0x21` + nonce u64 LE | bridge → phone telemetry socket | from 42071 UDP | binary | 9 bytes, every 2 s | phone replies `0x22` + the same 8 bytes; RTT for the network monitor | IMPLEMENTED |
+| 18 | mic control `CBMC` + u8 (0/1) | bridge → phone telemetry socket | from ephemeral UDP | binary | 5 bytes | user's microphone choice; re-sent on every phone hello | IMPLEMENTED |
+| 19 | PC audio `CBA1` + stream id u64 + seq u32 + ts u64 + Opus | bridge → phone | 42076 UDP | binary BE | 24 B header + ≤1275 B, 20 ms stereo 48 kHz | `AudioReceiver` → `AudioTrack` | IMPLEMENTED |
+| 20 | phone mic `CBUP` + stream id u64 + seq u32 + ts u64 + Opus | phone → bridge | 42077 UDP | binary BE | 24 B header + ≤1275 B, 20 ms mono 48 kHz | virtual microphone; opt-in | IMPLEMENTED |
 
 ## SHM ring (`BridgeProtocol.h` ↔ protocol.rs, v1)
 

@@ -4,6 +4,7 @@ use std::ops::Deref;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 use crate::app::{AppState, SharedState};
 use crate::net::mediapipe::{MediapipeClient, Reclaim};
 use crate::net::{self, EncoderChoice, DRIVER_DISCOVERY_PORT, MEDIAPIPE_PORT, VIDEO_PORT};
@@ -94,10 +95,21 @@ pub struct StatusSnapshot {
     pub net_frames_decoded: u32,
     pub net_stalls: u32,
     pub net_decoded_fps: f32,
+    // ---- Audio subsystem ----
+    pub audio_playback_enabled: bool,
+    pub audio_bitrate_bps: u32,
+    pub phone_mic_enabled: bool,
+    pub bandwidth_management: bool,
+    pub network_monitor: bool,
+    pub audio_stream_active: bool,
+    pub mic_stream_active: bool,
+    pub phone_mic_state: u8,
+    pub phone_mic_detail: String,
+    pub virtual_mic_name: String,
+    pub virtual_mic_setup_url: String,
+    pub alerts_pending: usize,
+    pub net_metrics: crate::net_monitor::NetMetricsSnapshot,
     pub applied_bitrate_mbps: i32,
-    pub link_test_active: bool,
-    pub link_test_result_mbps: i32,
-    pub link_test_note: String,
     pub hand_enabled: bool,
     pub hand_overlay: bool,
     pub hand_min_detection: i32,
@@ -246,10 +258,20 @@ impl From<&AppState> for StatusSnapshot {
             net_frames_decoded: s.net_frames_decoded,
             net_stalls: s.net_stalls,
             net_decoded_fps: s.net_decoded_fps,
+            audio_playback_enabled: s.audio_playback_enabled,
+            audio_bitrate_bps: s.audio_bitrate_bps,
+            phone_mic_enabled: s.phone_mic_enabled,
+            bandwidth_management: s.bandwidth_management,
+            network_monitor: s.network_monitor,
+            audio_stream_active: s.audio_stream_active,
+            mic_stream_active: s.mic_stream_active,
+            phone_mic_state: s.phone_mic_state,
+            phone_mic_detail: s.phone_mic_detail.clone(),
+            virtual_mic_name: s.virtual_mic_name.clone(),
+            virtual_mic_setup_url: s.virtual_mic_setup_url.clone(),
+            alerts_pending: s.alerts.pending_count(),
+            net_metrics: s.net_metrics.clone(),
             applied_bitrate_mbps: s.applied_bitrate_mbps,
-            link_test_active: s.link_test_active,
-            link_test_result_mbps: s.link_test_result_mbps,
-            link_test_note: s.link_test_note.clone(),
             hand_enabled: s.hand_enabled,
             hand_overlay: s.hand_overlay,
             hand_min_detection: s.hand_min_detection,
@@ -545,6 +567,17 @@ pub struct AppCore {
     mediapipe_proc: Arc<Mutex<Option<Child>>>,
     mediapipe_client: Arc<Mutex<Option<MediapipeClient>>>,
     settings_tx: std::sync::mpsc::Sender<crate::net::settings_service::SettingsCommand>,
+    /// PC -> phone audio downlink; runs for the whole bridge lifetime and
+    /// self-gates on phone connection + the user setting.
+    audio_downlink: Arc<Mutex<Option<crate::audio::downlink::AudioDownlink>>>,
+    /// Phone -> PC microphone receiver; same lifetime/self-gating contract.
+    mic_uplink: Arc<Mutex<Option<crate::audio::uplink::MicUplink>>>,
+    /// Shared bandwidth allocator authority (tick driven by net_monitor).
+    allocator: Arc<Mutex<crate::bandwidth::BandwidthAllocator>>,
+    /// VB-CABLE setup progress (Windows; inert elsewhere).
+    vbcable: Arc<crate::audio::vbcable_setup::SetupService>,
+    /// Stops the device monitor thread.
+    device_monitor_stop: Arc<std::sync::atomic::AtomicBool>,
 }
 /// Normal shutdown reaps the sidecar child: a bridge that exits without
 /// killing python leaves it holding the wire port for its whole linger.
@@ -562,6 +595,204 @@ impl Drop for AppCore {
 struct PreviewDecodeHandle {
     child: Child,
 }
+
+/// Bridge-owned audio settings live next to the driver settings in the user
+/// data dir; a separate document so driver upgrades never touch them.
+pub fn audio_settings_dir() -> std::path::PathBuf {
+    bridge_core::paths::user_data_dir()
+}
+
+/// Snapshot of the audio device state for the UI (see `AppCore::audio_ui`).
+#[derive(Debug, Clone, Default)]
+pub struct AudioUiState {
+    pub capture_endpoint: String,
+    pub outputs: Vec<crate::audio::devices::OutputDevice>,
+    pub outputs_error: String,
+    pub capture: crate::audio::devices::CaptureStatus,
+    pub mic_backend: crate::app::MicBackendStatus,
+}
+
+const DOWNLINK_LIMITATIONS: &str = "Captures one output device's full mix (no per-application capture); the phone receives 48 kHz stereo Opus.";
+const UPLINK_LIMITATIONS: &str = "The phone microphone is mono speech audio (24 kbps Opus); applications record it from the virtual microphone.";
+
+/// Opens the system's sound settings so the user can verify the devices
+/// (Windows: the classic Sound control panel's Recording tab).
+fn open_sound_settings() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("control").args(["mmsys.cpl,,1"]).spawn();
+    #[cfg(not(target_os = "windows"))]
+    let r: std::io::Result<std::process::Child> = Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "open your desktop's sound settings"));
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Refresh period of the device monitor (output devices + virtual-mic
+/// backend). Enumeration is cheap (one pactl call / one MMDevice pass).
+const DEVICE_MONITOR_PERIOD: Duration = Duration::from_secs(2);
+
+/// One background thread keeps the output-device list and the virtual-mic
+/// backend status current, so the UI reflects plug/unplug, installs and
+/// removals without the user re-opening anything, and feeds VB-CABLE
+/// endpoint detection to the setup state machine.
+fn spawn_device_monitor(
+    state: SharedState,
+    vbcable: Arc<crate::audio::vbcable_setup::SetupService>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) {
+    std::thread::Builder::new()
+        .name("audio-devices".into())
+        .spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                let outputs = crate::audio::devices::list_outputs();
+                let mic = mic_backend_status(&vbcable);
+                if let Ok(mut s) = state.lock() {
+                    let (list, err) = match outputs {
+                        Ok(l) => (l, String::new()),
+                        Err(e) => (Vec::new(), e),
+                    };
+                    if s.audio_outputs != list {
+                        let names: Vec<&str> = list.iter().map(|d| d.name.as_str()).collect();
+                        let line = format!("audio: output devices: {}", if names.is_empty() { "none".to_string() } else { names.join(", ") });
+                        s.audio_outputs = list;
+                        s.push_log(line);
+                    }
+                    if s.audio_outputs_error != err {
+                        if !err.is_empty() {
+                            let line = format!("audio: output device list unavailable: {err}");
+                            s.push_log(line);
+                        }
+                        s.audio_outputs_error = err;
+                    }
+                    if s.mic_backend != mic {
+                        s.mic_backend = mic;
+                    }
+                }
+                std::thread::sleep(DEVICE_MONITOR_PERIOD);
+            }
+        })
+        .expect("spawn device monitor");
+}
+
+fn mic_backend_status(vbcable: &crate::audio::vbcable_setup::SetupService) -> crate::app::MicBackendStatus {
+    #[cfg(target_os = "windows")]
+    {
+        use crate::audio::vbcable_setup::Detection;
+        let det = crate::audio::setup_platform::detect();
+        let status = match &det {
+            Detection::Ready { capture_name, .. } => crate::app::MicBackendStatus { backend: "vb-cable", available: true, detail: capture_name.clone() },
+            Detection::NotInstalled => crate::app::MicBackendStatus { backend: "vb-cable", available: false, detail: "VB-CABLE is not installed".into() },
+            Detection::Unavailable(e) | Detection::Failed(e) => crate::app::MicBackendStatus { backend: "vb-cable", available: false, detail: e.clone() },
+            Detection::Unknown => crate::app::MicBackendStatus::default(),
+        };
+        vbcable.on_detection(det);
+        status
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = vbcable;
+        match crate::audio::linux_virtual_mic::detect() {
+            crate::audio::virtual_mic::Availability::Ready(server) => crate::app::MicBackendStatus { backend: "pulse", available: true, detail: server },
+            crate::audio::virtual_mic::Availability::NotInstalled(e) | crate::audio::virtual_mic::Availability::Unavailable(e) => {
+                crate::app::MicBackendStatus { backend: "pulse", available: false, detail: e }
+            }
+            _ => crate::app::MicBackendStatus { backend: "pulse", available: false, detail: String::new() },
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = vbcable;
+        crate::app::MicBackendStatus::default()
+    }
+}
+
+fn on_off(v: bool) -> &'static str {
+    if v { "on" } else { "off" }
+}
+
+/// The continuous network monitor + shared bandwidth allocator loop: one
+/// 1 Hz tick derives per-direction rates from counter deltas, refreshes the
+/// metrics snapshot the UI/REST read, and (when bandwidth management is on)
+/// steps the video bitrate through the driver settings channel. The thread
+/// lives for the process; the monitor/allocator self-gate on connections.
+fn spawn_network_thread(
+    state: SharedState,
+    allocator: Arc<Mutex<crate::bandwidth::BandwidthAllocator>>,
+) {
+    thread::spawn(move || {
+        let mut tick_at = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            if tick_at.elapsed() < Duration::from_secs(1) {
+                continue;
+            }
+            tick_at = Instant::now();
+            let now = Instant::now();
+            let mut decision = None;
+            {
+                let mut s = match state.lock() {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+                if !s.network_monitor {
+                    continue;
+                }
+                let input = crate::net_monitor::TickInputs {
+                    phone_connected: s.phone_connected,
+                    video_kbps: s.driver_connected.then_some(s.preview_bitrate_kbps),
+                    video_budget_kbps: (s.bandwidth_management && s.driver_connected && s.phone_connected)
+                        .then_some(s.applied_bitrate_mbps.saturating_mul(1000)),
+                    phone_fps: s.phone_connected.then_some(s.net_decoded_fps),
+                    phone_stalls_total: s.net_stalls_seen.then_some(u64::from(s.net_stalls)),
+                    phone_fresh: s.net_decoded_fps > 0.0,
+                    phone_audio: s.phone_audio,
+                    camera_bytes: crate::net::camera::RX_BYTES.load(std::sync::atomic::Ordering::Relaxed),
+                    audio_counters: crate::audio::stats::snapshot(),
+                    bandwidth_management: s.bandwidth_management,
+                };
+                s.net_monitor.tick(input, now);
+                let metrics = s.net_monitor.snapshot(now);
+                if s.bandwidth_management && s.driver_connected && s.phone_connected {
+                    let mut alloc = match allocator.lock() {
+                        Ok(a) => a,
+                        Err(p) => p.into_inner(),
+                    };
+                    alloc.set_ceiling(s.user_bitrate_mbps);
+                    match alloc.tick(&metrics, s.applied_bitrate_mbps, now) {
+                        crate::bandwidth::Decision::Hold => {}
+                        crate::bandwidth::Decision::SetVideo(mbps, reason) => {
+                            decision = Some((mbps, reason.to_string()));
+                        }
+                    }
+                }
+                s.net_metrics = metrics;
+            }
+            if let Some((mbps, reason)) = decision {
+                set_video_bitrate(&state, mbps, &reason);
+            }
+        }
+    });
+}
+
+/// Applies one allocator decision through the driver's BRIDGE_CFG config
+/// path (the same push the Stream tab's Apply uses) and records the intent
+/// so the next tick's decisions build on the new baseline. Logged as an
+/// inline notification, never a popup.
+fn set_video_bitrate(state: &SharedState, mbps: i32, reason: &str) {
+    let (width, height, fps, encoder) = {
+        let mut s = match state.lock() {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        if s.applied_bitrate_mbps == mbps {
+            return;
+        }
+        s.applied_bitrate_mbps = mbps;
+        s.push_log(format!("bandwidth: video bitrate -> {mbps} Mbps ({reason})"));
+        (s.applied_width, s.applied_height, s.applied_fps, s.encoder_name.clone())
+    };
+    let choice = EncoderChoice::from_name(&encoder);
+    net::driver::send_config(width, height, fps, mbps, choice);
+}
+
 impl AppCore {
     /// Builds the core and starts every background loop: driver heartbeat,
     /// phone telemetry, SHM drain (attaches when the driver mapping appears),
@@ -630,6 +861,50 @@ impl AppCore {
         // Settings v2 supervisor: owns the TCP control connection and folds
         // schema/state/broadcasts into the shared state.
         let settings_tx = net::settings_service::spawn(state.clone());
+        // Audio: persistent settings load first, then both transport loops
+        // start unconditionally — they self-gate on phone connection and the
+        // user's switches, so a disabled feature costs one idle thread.
+        let (audio_settings, audio_note) = crate::audio_settings::AudioSettings::load(&audio_settings_dir());
+        {
+            let mut s = state.lock().expect("state lock");
+            s.audio_playback_enabled = audio_settings.playback_enabled;
+            s.phone_mic_enabled = audio_settings.phone_mic_enabled;
+            s.bandwidth_management = audio_settings.bandwidth_management;
+            s.network_monitor = audio_settings.network_monitor;
+            s.audio_bitrate_bps = audio_settings.quality().downlink_bitrate();
+            s.audio_capture_endpoint = audio_settings.capture_endpoint.clone();
+            let line = format!(
+                "audio settings: playback {} / mic {} / quality {} / bandwidth {} / monitor {} / capture {}",
+                on_off(s.audio_playback_enabled),
+                on_off(s.phone_mic_enabled),
+                audio_settings.quality().as_str(),
+                on_off(s.bandwidth_management),
+                on_off(s.network_monitor),
+                if s.audio_capture_endpoint.is_empty() { "system default" } else { s.audio_capture_endpoint.as_str() },
+            );
+            s.push_log(line);
+            if let Some(note) = audio_note {
+                s.push_log(note);
+            }
+        }
+        let audio_downlink = Arc::new(Mutex::new(Some(crate::audio::downlink::AudioDownlink::start(state.clone()))));
+        let mic_uplink = Arc::new(Mutex::new(Some(crate::audio::uplink::MicUplink::start(state.clone()))));
+        let allocator = Arc::new(Mutex::new(crate::bandwidth::BandwidthAllocator::new()));
+        spawn_network_thread(state.clone(), allocator.clone());
+        let setup_log_state = state.clone();
+        let vbcable = Arc::new(crate::audio::vbcable_setup::SetupService::new(
+            crate::audio::setup_platform::NEEDS_CABLE,
+            &audio_settings_dir(),
+            crate::audio::setup_platform::downloads_dir(),
+            crate::audio::setup_platform::boot_time,
+            Arc::new(move |line| {
+                if let Ok(mut s) = setup_log_state.lock() {
+                    s.push_log(line);
+                }
+            }),
+        ));
+        let device_monitor_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        spawn_device_monitor(state.clone(), vbcable.clone(), device_monitor_stop.clone());
         let core = Arc::new(Self {
             state,
             preview_frame: Arc::new(Mutex::new(None)),
@@ -637,6 +912,11 @@ impl AppCore {
             mediapipe_proc,
             mediapipe_client: Arc::new(Mutex::new(mediapipe_client)),
             settings_tx,
+            audio_downlink,
+            mic_uplink,
+            allocator,
+            vbcable,
+            device_monitor_stop,
         });
         core.start_preview_decode();
         core
@@ -646,6 +926,171 @@ impl AppCore {
         if let Ok(mut s) = self.state.lock() {
             s.push_log(line);
         }
+    }
+    /// The persisted audio settings (from live state), for REST and UI seeding.
+    pub fn audio_settings(&self) -> crate::audio_settings::AudioSettings {
+        self.state.lock().map(|s| crate::audio_settings::AudioSettings {
+            version: crate::audio_settings::SCHEMA_VERSION,
+            playback_enabled: s.audio_playback_enabled,
+            phone_mic_enabled: s.phone_mic_enabled,
+            quality: crate::audio::Quality::from_bitrate(s.audio_bitrate_bps).unwrap_or_default().as_str().to_string(),
+            bandwidth_management: s.bandwidth_management,
+            network_monitor: s.network_monitor,
+            capture_endpoint: s.audio_capture_endpoint.clone(),
+        }).unwrap_or_default()
+    }
+    /// Applies a partial audio settings change from the UI or REST: merges
+    /// against the current values, persists first (a failed save must not
+    /// half-apply), then updates live state and coordinates the phone.
+    /// Returns the resulting settings or a user-readable error.
+    pub fn update_audio_settings(&self, patch: crate::audio_settings::AudioPatch) -> Result<crate::audio_settings::AudioSettings, crate::audio_settings::UpdateError> {
+        use crate::audio_settings::UpdateError;
+        let mut settings = self.audio_settings();
+        let mut send_mic = None;
+        if let Some(v) = patch.playback_enabled { settings.playback_enabled = v; }
+        if let Some(v) = patch.phone_mic_enabled {
+            if v != settings.phone_mic_enabled { send_mic = Some(v); }
+            settings.phone_mic_enabled = v;
+        }
+        if let Some(q) = patch.quality.as_deref() {
+            let quality = crate::audio::Quality::parse(q)
+                .ok_or_else(|| UpdateError::Invalid(format!("unknown audio quality \"{q}\" (expected auto, low, medium or high)")))?;
+            settings.quality = quality.as_str().to_string();
+        }
+        if let Some(v) = patch.bandwidth_management { settings.bandwidth_management = v; }
+        if let Some(v) = patch.network_monitor { settings.network_monitor = v; }
+        if let Some(id) = patch.capture_endpoint {
+            // Only a device the backend currently lists (or "" = system
+            // default) can be chosen; keeping the current, now-missing
+            // selection is allowed so unrelated changes still save.
+            if !id.is_empty() && id != settings.capture_endpoint {
+                let known = self.state.lock().map(|s| s.audio_outputs.iter().any(|d| d.id == id)).unwrap_or(false);
+                if !known {
+                    return Err(UpdateError::Invalid(format!("output device \"{id}\" is not available")));
+                }
+            }
+            settings.capture_endpoint = id;
+        }
+        settings.version = crate::audio_settings::SCHEMA_VERSION;
+        let dir = audio_settings_dir();
+        settings.save(&dir).map_err(|e| UpdateError::Save(format!("saving audio settings failed: {e}")))?;
+        if let Ok(mut s) = self.state.lock() {
+            s.audio_playback_enabled = settings.playback_enabled;
+            s.phone_mic_enabled = settings.phone_mic_enabled;
+            s.bandwidth_management = settings.bandwidth_management;
+            s.network_monitor = settings.network_monitor;
+            s.audio_bitrate_bps = settings.quality().downlink_bitrate();
+            s.audio_capture_endpoint = settings.capture_endpoint.clone();
+            let line = format!(
+                "audio settings: playback {} / mic {} / quality {} / bandwidth {} / monitor {} / capture {}",
+                on_off(s.audio_playback_enabled),
+                on_off(s.phone_mic_enabled),
+                settings.quality.as_str(),
+                on_off(s.bandwidth_management),
+                on_off(s.network_monitor),
+                if s.audio_capture_endpoint.is_empty() { "system default" } else { s.audio_capture_endpoint.as_str() },
+            );
+            s.push_log(line);
+        }
+        if let Some(enabled) = send_mic {
+            crate::net::phone::send_mic_control(&self.state, enabled);
+        }
+        Ok(settings)
+    }
+    /// What the audio subsystem supports on this machine right now, from
+    /// live enumeration: codecs, rates, channel layouts, quality presets,
+    /// output devices (with the current selection and whether it is still
+    /// present), the capture status and the microphone backend.
+    pub fn audio_capabilities(&self) -> serde_json::Value {
+        let s = match self.state.lock() {
+            Ok(s) => s,
+            Err(_) => return serde_json::json!({"error": "state unavailable"}),
+        };
+        let selected = s.audio_capture_endpoint.clone();
+        let selected_present = selected.is_empty() || s.audio_outputs.iter().any(|d| d.id == selected);
+        let qualities: Vec<serde_json::Value> = crate::audio::Quality::ALL
+            .iter()
+            .map(|q| serde_json::json!({"id": q.as_str(), "bitrate_bps": q.downlink_bitrate(), "wire_bps": q.downlink_wire_bps()}))
+            .collect();
+        serde_json::json!({
+            "downlink": {
+                "codecs": ["opus"],
+                "sample_rate_hz": crate::audio::opus::SAMPLE_RATE,
+                "channels": 2,
+                "frame_ms": 20,
+                "qualities": qualities,
+                "outputs": s.audio_outputs,
+                "outputs_error": s.audio_outputs_error,
+                "selected_endpoint": selected,
+                "selected_present": selected_present,
+                "capture": s.audio_capture,
+                "limitations": DOWNLINK_LIMITATIONS,
+            },
+            "uplink": {
+                "codecs": ["opus"],
+                "sample_rate_hz": crate::audio::opus::SAMPLE_RATE,
+                "channels": 1,
+                "frame_ms": 20,
+                "bitrate_bps": 24_000,
+                "backend": s.mic_backend,
+                "virtual_mic_name": s.virtual_mic_name,
+                "limitations": UPLINK_LIMITATIONS,
+            },
+        })
+    }
+    /// VB-CABLE setup progress for the UI and REST.
+    pub fn vbcable_view(&self) -> crate::audio::vbcable_setup::SetupView {
+        self.vbcable.view()
+    }
+    /// Device/capture/backend state for the hub's audio section, read in one
+    /// lock so the pieces are consistent with each other.
+    pub fn audio_ui(&self) -> AudioUiState {
+        self.state.lock().map(|s| AudioUiState {
+            capture_endpoint: s.audio_capture_endpoint.clone(),
+            outputs: s.audio_outputs.clone(),
+            outputs_error: s.audio_outputs_error.clone(),
+            capture: s.audio_capture.clone(),
+            mic_backend: s.mic_backend.clone(),
+        }).unwrap_or_default()
+    }
+    /// Runs one explicit user action of the VB-CABLE tutorial. Every action
+    /// is user-initiated; nothing here runs automatically.
+    pub fn vbcable_action(&self, action: &str) -> Result<(), String> {
+        use crate::audio::setup_platform as platform;
+        let result = match action {
+            #[cfg(target_os = "windows")]
+            "download" => self.vbcable.start_download(Arc::new(platform::WinHttp), Arc::new(platform::Authenticode)),
+            #[cfg(not(target_os = "windows"))]
+            "download" => Err("VB-CABLE is only used on Windows".into()),
+            "cancel" => {
+                if self.vbcable.cancel_download() { Ok(()) } else { Err("no download is running".into()) }
+            }
+            "open_installer" => self.vbcable.open_installer(&platform::ExplorerShell),
+            "open_folder" => self.vbcable.reveal_download(&platform::ExplorerShell),
+            "open_website" => platform::open_url(crate::audio::vbcable_download::OFFICIAL_PAGE),
+            "open_sound_settings" => open_sound_settings(),
+            "install_finished" => {
+                self.vbcable.install_finished();
+                Ok(())
+            }
+            "restart_later" => {
+                self.vbcable.restart_later();
+                Ok(())
+            }
+            "start_over" => {
+                self.vbcable.start_over();
+                Ok(())
+            }
+            other => Err(format!("unknown action \"{other}\"")),
+        };
+        if let Err(e) = &result {
+            self.push_log(format!("vb-cable setup: {action}: {e}"));
+        }
+        result
+    }
+    /// Pops the next pending popup alert for the UI.
+    pub fn pop_alert(&self) -> Option<crate::alerts::AlertEvent> {
+        self.state.lock().ok().and_then(|mut s| s.alerts.pop())
     }
     /// Submits a settings change from UI text. The text is parsed against the
     /// driver's schema for that setting (never against bridge-side defaults);
@@ -842,51 +1287,6 @@ impl AppCore {
             bitrate_mbps,
             encoder: choice.as_str().to_string(),
         }
-    }
-    /// Link-test observation window in seconds.
-    pub const LINK_TEST_SECS: u64 = 10;
-    /// Starts a 10s link test at the current bitrate: snapshots stall/fps
-    /// counters, and a background thread later writes the verdict from
-    /// link_test_verdict. No-op while a test runs or when driver/phone are
-    /// down. The hub polls link_test_* fields for progress.
-    pub fn start_link_test(&self) {
-        let baseline = if let Ok(mut s) = self.state.lock() {
-            if s.link_test_active {
-                return;
-            }
-            if !s.driver_connected || !s.phone_connected {
-                s.push_log("link test needs driver + phone connected".into());
-                return;
-            }
-            s.link_test_active = true;
-            s.link_test_result_mbps = 0;
-            s.link_test_note = "testing…".into();
-            let at = s.applied_bitrate_mbps;
-            s.push_log(format!(
-                "link test started ({} s at {} Mbps)…",
-                Self::LINK_TEST_SECS, at
-            ));
-            (s.net_stalls, s.applied_fps, s.applied_bitrate_mbps)
-        } else {
-            return;
-        };
-        let state = self.state.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(Self::LINK_TEST_SECS));
-            if let Ok(mut s) = state.lock() {
-                let (rec, note) = AppState::link_test_verdict(
-                    baseline.0,
-                    s.net_stalls,
-                    s.net_decoded_fps,
-                    baseline.1,
-                    baseline.2,
-                );
-                s.link_test_active = false;
-                s.link_test_result_mbps = rec;
-                s.link_test_note = note.to_string();
-                s.push_log(format!("link test done: {note} → {rec} Mbps (slider updated, Apply to save)"));
-            }
-        });
     }
     /// Toggles the MediaPipe detect path in the camera thread. The phone's
     /// hand-presence hints keep flowing regardless.
@@ -1150,6 +1550,22 @@ impl AppCore {
     /// ffmpeg child at event-loop exit. Net threads are daemon-style and end
     /// with the process.
     pub fn shutdown(&self) {
+        // Audio loops own OS resources (capture devices, the virtual
+        // microphone source) that must be released before exit; Drop would
+        // also handle them, but explicit shutdown keeps the order
+        // deterministic relative to the sidecar reaping below.
+        self.device_monitor_stop.store(true, std::sync::atomic::Ordering::Release);
+        self.vbcable.shutdown();
+        if let Ok(mut slot) = self.audio_downlink.lock() {
+            if let Some(mut down) = slot.take() {
+                down.stop();
+            }
+        }
+        if let Ok(mut slot) = self.mic_uplink.lock() {
+            if let Some(mut up) = slot.take() {
+                up.stop();
+            }
+        }
         if let Ok(mut proc) = self.mediapipe_proc.lock() {
             if let Some(mut child) = proc.take() {
                 let _ = child.kill();
@@ -2016,7 +2432,7 @@ mod tests {
         assert!(phone_pos < preview_pos);
         assert!(preview_pos < camera_pos);
         let net_pos = json.find("net_frames_decoded").unwrap();
-        let test_pos = json.find("link_test_active").unwrap();
+        let test_pos = json.find("audio_playback_enabled").unwrap();
         assert!(camera_pos < net_pos);
         assert!(net_pos < test_pos);
         let hand_pos = json.find("hand_min_tracking").unwrap();
@@ -2093,6 +2509,17 @@ mod tests {
             mediapipe_proc: Arc::new(Mutex::new(None)),
             mediapipe_client: Arc::new(Mutex::new(None)),
             settings_tx: std::sync::mpsc::channel().0,
+            audio_downlink: Arc::new(Mutex::new(None)),
+            mic_uplink: Arc::new(Mutex::new(None)),
+            allocator: Arc::new(Mutex::new(crate::bandwidth::BandwidthAllocator::new())),
+            vbcable: Arc::new(crate::audio::vbcable_setup::SetupService::new(
+                false,
+                &std::env::temp_dir(),
+                std::env::temp_dir(),
+                || None,
+                Arc::new(|_| {}),
+            )),
+            device_monitor_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let logs = core.logs(10);
         assert_eq!(logs[0], "third");

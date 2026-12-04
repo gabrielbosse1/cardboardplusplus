@@ -45,4 +45,22 @@ public class PermissionManager {
     return ActivityCompat.shouldShowRequestPermissionRationale(
         activity, Manifest.permission.CAMERA);
   }
+  // Reports microphone grant state; consulted only after the user enabled the
+  // phone microphone on the Bridge (never at app start).
+  public boolean isMicGranted() {
+    return ActivityCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO)
+        == PackageManager.PERMISSION_GRANTED;
+  }
+  // Asks the system for microphone access; called by MicCoordinator on the UI thread.
+  public void requestMic() {
+    ActivityCompat.requestPermissions(
+        activity,
+        new String[] {Manifest.permission.RECORD_AUDIO},
+        AppConstants.MIC_PERMISSIONS_REQUEST_CODE);
+  }
+  // True when a rationale is showable (denied once, not permanently blocked).
+  public boolean shouldShowMicRationale() {
+    return ActivityCompat.shouldShowRequestPermissionRationale(
+        activity, Manifest.permission.RECORD_AUDIO);
+  }
 }

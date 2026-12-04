@@ -14,6 +14,7 @@ import {
     SchemaSettingRow,
     OfflineSettingRow,
 } from "widgets.slint";
+import { AudioSection } from "audio_section.slint";
 
 // General Settings tab:
 //   1. Appearance & Language (Theme: Black / White, Language: English / Português (Brasil))
@@ -334,6 +335,11 @@ export component GeneralPage inherits ScrollView {
                                 clicked => { BridgeState.settings-reset(); }
                             }
                         }
+
+                        Divider {}
+
+                        // Audio subsystem + live network monitor (audio_section.slint).
+                        AudioSection {}
 
                         Divider {}
 

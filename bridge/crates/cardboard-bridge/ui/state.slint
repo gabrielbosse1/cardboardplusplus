@@ -9,6 +9,37 @@ export struct SettingsOptionModel {
     current: bool,
 }
 
+// One entry of a backend-enumerated finite choice (device, quality preset).
+// `enabled: false` entries are shown but cannot be picked (e.g. a selected
+// device that is no longer present).
+export struct ChoiceItem {
+    id: string,
+    label: string,
+    detail: string,
+    enabled: bool,
+}
+
+// One line of a time chart. `commands` is an SVG path in a 120 x 100
+// viewbox built in Rust (gaps = new "M" segments, never zeros); `key` names
+// the legend entry (translated in Slint); `values` = one read-out per bin.
+export struct ChartSeries {
+    key: string,
+    tone: int,
+    commands: string,
+    latest: string,
+    values: [string],
+}
+
+// One time chart: 120 one-second bins ending now on a 0..max axis with
+// "nice" tick labels already formatted with their unit.
+export struct ChartData {
+    key: string,
+    y-max-label: string,
+    y-mid-label: string,
+    series: [ChartSeries],
+    empty: bool,
+}
+
 export struct SettingsRowModel {
     id: string,
     label: string,
@@ -99,7 +130,7 @@ export global BridgeState {
     in-out property <int> sel-alt-thresh: 70;
     in-out property <int> gesture-generation: 0;
 
-    // Stream staged settings & link test.
+    // Stream staged settings.
     in-out property <int> video-width: 2880;
     in-out property <int> video-height: 1620;
     in-out property <int> fps: 60;
@@ -114,8 +145,6 @@ export global BridgeState {
     in-out property <int> encoder-index: 0;
     in-out property <float> net-decoded-fps: 0.0;
     in-out property <int> net-stalls: 0;
-    in-out property <bool> link-test-active: false;
-    in-out property <string> link-test-note: "";
     in-out property <string> phone-ip: "0.0.0.0";
     in-out property <string> log-text: "";
     // Bridge commit number (BRIDGE_BUILD_COUNT) or "dev"; set by main.rs.
@@ -151,7 +180,6 @@ export global BridgeState {
     callback open-steamvr();
     callback dismiss-steamvr-running();
     callback reopen-wizard(int);
-    callback test-link();
     callback hand-toggled(bool);
     callback overlay-toggled(bool);
     callback apply-hand-model(int, int, int);
@@ -200,4 +228,88 @@ export global BridgeState {
         restart-modal-open = false;
         dismiss-restart-modal();
     }
+
+    // ---- Audio subsystem (audio_settings.rs is the persisted truth) ----
+    in-out property <bool> audio-playback-enabled: true;
+    in-out property <string> audio-quality: "auto";
+    // Quality presets from the backend (id = persisted key).
+    in-out property <[ChoiceItem]> audio-quality-options: [];
+    in-out property <int> audio-quality-index: -1;
+    // Output devices the PC audio can be captured from (live enumeration;
+    // first entry = follow the system default). A selection that vanished
+    // stays listed, disabled, so it is explained rather than hidden.
+    in-out property <[ChoiceItem]> audio-outputs: [];
+    in-out property <int> audio-output-index: -1;
+    in-out property <bool> audio-output-missing: false;
+    in-out property <string> audio-outputs-error: "";
+    // What the downlink is doing right now.
+    in-out property <string> audio-capture-name: "";
+    in-out property <string> audio-capture-error: "";
+    in-out property <string> audio-capture-backend: "";
+    in-out property <int> audio-bitrate-applied-kbps: 0;
+    // Result of the last settings change, after the backend answered.
+    in-out property <string> audio-feedback: "";
+    in-out property <bool> audio-feedback-error: false;
+    in-out property <bool> phone-mic-enabled: false;
+    in-out property <bool> audio-stream-active: false;
+    in-out property <bool> mic-stream-active: false;
+    in-out property <int> phone-mic-state: 0;
+    in-out property <string> phone-mic-note: "";
+    in-out property <string> virtual-mic-name: "";
+    // Official download page of a missing mic component (VB-CABLE on
+    // Windows); empty when nothing is missing.
+    in-out property <string> virtual-mic-setup-url: "";
+    callback open-virtual-mic-setup();
+    // Virtual-microphone backend: "pulse" | "vb-cable" | "" (unsupported).
+    in-out property <string> mic-backend: "";
+    in-out property <bool> mic-backend-available: false;
+    in-out property <string> mic-backend-detail: "";
+    in-out property <bool> bandwidth-management: true;
+    in-out property <bool> network-monitor: true;
+    callback audio-playback-toggled(bool);
+    callback phone-mic-toggled(bool);
+    callback audio-quality-set(string);
+    callback audio-output-set(string);
+    callback bandwidth-toggled(bool);
+    callback monitor-toggled(bool);
+    // Diagnostics (pre-formatted in Rust; "—" = no data).
+    in-out property <string> diag-uplink-loss: "—";
+    in-out property <string> diag-downlink-loss: "—";
+    in-out property <string> diag-restarts: "—";
+    in-out property <string> diag-mic-dropped: "—";
+    in-out property <string> diag-codec: "";
+
+    // ---- VB-CABLE setup tutorial (Windows; vbcable_setup.rs) ----
+    in-out property <string> vbc-state: "not_required";
+    in-out property <int> vbc-step: 1;
+    in-out property <string> vbc-detail: "";
+    // 0..1 while the size is known, -1 otherwise.
+    in-out property <float> vbc-progress: -1;
+    in-out property <string> vbc-progress-text: "";
+    in-out property <string> vbc-download-path: "";
+    in-out property <string> vbc-verification: "";
+    in-out property <string> vbc-signer: "";
+    in-out property <string> vbc-capture-name: "";
+    in-out property <bool> vbc-open: false;
+    callback vbc-action(string);
+
+    // Continuous network monitor (1 Hz poller; bounded histories).
+    in-out property <bool> net-metrics-fresh: false;
+    in-out property <[ChartData]> net-charts: [];
+    in-out property <string> net-tx-now: "—";
+    in-out property <string> net-rx-now: "—";
+    in-out property <string> net-rtt-now: "—";
+    in-out property <string> net-jitter-now: "—";
+    in-out property <string> net-loss-now: "—";
+    in-out property <string> net-underruns-now: "—";
+    in-out property <string> net-headroom: "—";
+    in-out property <string> net-headroom-note: "";
+    in-out property <bool> net-congested: false;
+
+    // Important-event popup (a separate Slint window, driven from Rust).
+    in-out property <bool> alert-open: false;
+    in-out property <string> alert-kind: "";
+    in-out property <string> alert-severity: "warning";
+    in-out property <string> alert-detail: "";
+    callback dismiss-alert();
 }

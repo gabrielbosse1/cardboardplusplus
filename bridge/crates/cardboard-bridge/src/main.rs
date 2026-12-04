@@ -1,11 +1,11 @@
 slint::include_modules!();
 mod server;
-use cardboard_bridge::{app, core, gestures, net};
+use cardboard_bridge::{app, audio_settings, core, gestures, net};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use core::AppCore;
 use net::EncoderChoice;
-use slint::{Timer, TimerMode};
+use slint::{ModelRc, Timer, TimerMode, VecModel};
 /// Bridge entry: parses --headless/--debug (or CARDBOARD_DEBUG=1), builds the
 /// UI-independent AppCore, starts the REST plane, then runs headless or opens
 /// the wizard window. Debug builds always enable verbose logging.
@@ -199,6 +199,7 @@ fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
         .set_language(prefs.language.as_str().into());
     wire_callbacks(core, &ui, reopen);
     start_state_poller(core.clone(), ui.as_weak());
+    start_alert_popup(core.clone(), ui.as_weak());
     ui.window().on_close_requested(|| {
         let _ = slint::quit_event_loop();
         slint::CloseRequestResponse::HideWindow
@@ -207,7 +208,7 @@ fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
     Box::leak(Box::new(ui));
 }
 /// Connects every hub callback to the core: wizard reopen, driver install,
-/// stream settings apply, link test, hand-tracking toggles, model retune, and
+/// stream settings apply, audio switches, hand-tracking toggles, model retune, and
 /// persisted theme/language preferences. One closure per callback.
 fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &WizardHandle) {
     // Restart-required modal: record the dismissal (Slint already hid it) so
@@ -321,10 +322,93 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
                 }
             });
     }
+    // ---- Audio subsystem callbacks (persisted via audio_settings.rs) -----
     {
         let core = std::sync::Arc::clone(core);
-        ui.global::<BridgeState>().on_test_link(move || {
-            core.start_link_test();
+        ui.global::<BridgeState>().on_audio_playback_toggled(move |enabled| {
+            if let Err(e) = core.update_audio_settings(audio_settings::AudioPatch {
+                playback_enabled: Some(enabled),
+                ..Default::default()
+            }) {
+                core.push_log(format!("audio: {e}"));
+            }
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        let setup_core = core.clone();
+        let weak = ui.as_weak();
+        ui.global::<BridgeState>().on_open_virtual_mic_setup(move || open_virtual_mic_setup(&setup_core, &weak));
+        ui.global::<BridgeState>().on_phone_mic_toggled(move |enabled| {
+            // Opt-in only: this is the sole path that ever asks the phone to
+            // request the RECORD_AUDIO permission (a bridge control datagram;
+            // the dialog itself is Android's, shown in the app, not here).
+            if let Err(e) = core.update_audio_settings(audio_settings::AudioPatch {
+                phone_mic_enabled: Some(enabled),
+                ..Default::default()
+            }) {
+                core.push_log(format!("audio: {e}"));
+            }
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        let weak = ui.as_weak();
+        ui.global::<BridgeState>().on_audio_quality_set(move |quality| {
+            let result = core.update_audio_settings(audio_settings::AudioPatch {
+                quality: Some(quality.to_string()),
+                ..Default::default()
+            });
+            report_audio_change(&core, &weak, result);
+        });
+    }
+    {
+        // Capture device: the id comes from the backend's own enumeration;
+        // the backend re-validates it against the live list before saving.
+        let core = std::sync::Arc::clone(core);
+        let weak = ui.as_weak();
+        ui.global::<BridgeState>().on_audio_output_set(move |id| {
+            let result = core.update_audio_settings(audio_settings::AudioPatch {
+                capture_endpoint: Some(id.to_string()),
+                ..Default::default()
+            });
+            report_audio_change(&core, &weak, result);
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        let weak = ui.as_weak();
+        ui.global::<BridgeState>().on_vbc_action(move |action| {
+            let result = core.vbcable_action(action.as_str());
+            if let Some(ui) = weak.upgrade() {
+                let state = ui.global::<BridgeState>();
+                push_vbcable_state(&core, &state);
+                if let Err(e) = result {
+                    state.set_vbc_detail(e.into());
+                }
+            }
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>().on_bandwidth_toggled(move |enabled| {
+            if let Err(e) = core.update_audio_settings(audio_settings::AudioPatch {
+                bandwidth_management: Some(enabled),
+                ..Default::default()
+            }) {
+                core.push_log(format!("audio: {e}"));
+            }
+        });
+    }
+    {
+        let core = std::sync::Arc::clone(core);
+        ui.global::<BridgeState>().on_monitor_toggled(move |enabled| {
+            if let Err(e) = core.update_audio_settings(audio_settings::AudioPatch {
+                network_monitor: Some(enabled),
+                ..Default::default()
+            }) {
+                core.push_log(format!("audio: {e}"));
+            }
         });
     }
     {
@@ -546,6 +630,15 @@ fn seed_staged_ui(ui: &MainWindow, core: &AppCore) {
     state.set_hand_det(snap.hand_min_detection);
     state.set_hand_pres(snap.hand_min_presence);
     state.set_hand_track(snap.hand_min_tracking);
+    // Audio switches are instant-apply (no staged edit): seed from the
+    // persisted settings so a restart restores exactly what was saved.
+    let audio = core.audio_settings();
+    state.set_audio_playback_enabled(audio.playback_enabled);
+    state.set_audio_quality(audio.quality.as_str().into());
+    state.set_phone_mic_enabled(audio.phone_mic_enabled);
+    state.set_bandwidth_management(audio.bandwidth_management);
+    state.set_network_monitor(audio.network_monitor);
+    push_audio_state(core, &state);
     // Controls tab: persisted gesture store → UI (loaded state = applied).
     let (input_mode, mirror) = core.gesture_seed();
     state.set_input_mode(input_mode);
@@ -556,12 +649,11 @@ fn seed_staged_ui(ui: &MainWindow, core: &AppCore) {
 /// a 1s slow loop for the log view plus driver presence. Both leaked timers.
 fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
     let fast = Timer::default();
-    let mut last_test_result = 0i32;
     {
         let weak = weak.clone();
         let fast_core = core.clone();
         fast.start(TimerMode::Repeated, Duration::from_millis(50), move || {
-            poll_stats(&fast_core, &weak, &mut last_test_result);
+            poll_stats(&fast_core, &weak);
         });
     }
     Box::leak(Box::new(fast));
@@ -575,14 +667,173 @@ fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
             ui.global::<BridgeState>()
                 .set_log_text(slow_core.logs(200).join("\n").into());
             push_settings_snapshot(&slow_core, &ui.global::<BridgeState>());
+            push_audio_state(&slow_core, &ui.global::<BridgeState>());
         });
     }
     Box::leak(Box::new(slow));
 }
+
+/// Copies audio subsystem state into the hub at 1 Hz: switch positions (the
+/// single source of truth is the persisted settings), device choices,
+/// capture/backend status, the VB-CABLE tutorial state and the network
+/// charts. Models are rebuilt each tick; all are small and bounded.
+fn push_audio_state(core: &AppCore, state: &BridgeState) {
+    use cardboard_bridge::ui_model;
+    let audio = core.audio_settings();
+    state.set_audio_playback_enabled(audio.playback_enabled);
+    state.set_audio_quality(audio.quality.as_str().into());
+    state.set_phone_mic_enabled(audio.phone_mic_enabled);
+    state.set_bandwidth_management(audio.bandwidth_management);
+    state.set_network_monitor(audio.network_monitor);
+    let (qualities, q_idx) = ui_model::quality_choices(audio.quality.as_str());
+    state.set_audio_quality_options(choice_model(qualities));
+    state.set_audio_quality_index(q_idx);
+
+    let dev = core.audio_ui();
+    let (outputs, o_idx, missing) = ui_model::output_choices(&dev.outputs, &dev.capture_endpoint);
+    state.set_audio_outputs(choice_model(outputs));
+    state.set_audio_output_index(o_idx);
+    state.set_audio_output_missing(missing);
+    state.set_audio_outputs_error(dev.outputs_error.clone().into());
+    state.set_audio_capture_name(ui_model::capture_line(&dev.capture).into());
+    state.set_audio_capture_error(dev.capture.error.clone().into());
+    state.set_audio_capture_backend(dev.capture.backend.into());
+    state.set_audio_bitrate_applied_kbps((dev.capture.bitrate_applied_bps / 1000) as i32);
+    state.set_mic_backend(dev.mic_backend.backend.into());
+    state.set_mic_backend_available(dev.mic_backend.available);
+    state.set_mic_backend_detail(dev.mic_backend.detail.clone().into());
+
+    let snap = core.status();
+    state.set_audio_stream_active(snap.audio_stream_active);
+    state.set_mic_stream_active(snap.mic_stream_active);
+    state.set_phone_mic_state(i32::from(snap.phone_mic_state));
+    state.set_phone_mic_note(snap.phone_mic_detail.clone().into());
+    state.set_virtual_mic_name(snap.virtual_mic_name.clone().into());
+    state.set_virtual_mic_setup_url(snap.virtual_mic_setup_url.clone().into());
+    push_vbcable_state(core, state);
+
+    let m = &snap.net_metrics;
+    state.set_net_metrics_fresh(m.fresh);
+    state.set_net_congested(m.congested);
+    state.set_net_tx_now(ui_model::fmt_rate(m.total_tx_kbps).into());
+    state.set_net_rx_now(ui_model::fmt_rate(m.total_rx_kbps).into());
+    state.set_net_rtt_now(ui_model::fmt_ms(m.rtt_ms).into());
+    state.set_net_jitter_now(ui_model::fmt_ms(m.rtt_jitter_ms).into());
+    state.set_net_loss_now(ui_model::fmt_pct(m.uplink_loss_pct.into_iter().chain(m.downlink_loss_pct).reduce(f32::max)).into());
+    state.set_net_underruns_now(m.underruns_per_min_known.map_or_else(|| "—".to_string(), |v| format!("{v:.1}")).into());
+    state.set_net_headroom(match m.headroom_estimate_mbps {
+        Some(v) if v <= 0.0 => "0 Mbps".into(),
+        Some(v) => format!("≥ {v:.1} Mbps").into(),
+        None => "—".into(),
+    });
+    state.set_net_headroom_note(format!("{} ({})", m.headroom_basis, m.headroom_confidence).into());
+    state.set_diag_uplink_loss(ui_model::fmt_pct(m.uplink_loss_pct).into());
+    state.set_diag_downlink_loss(ui_model::fmt_pct(m.downlink_loss_pct).into());
+    state.set_diag_restarts(m.audio_restarts_window.to_string().into());
+    state.set_diag_mic_dropped(m.mic_frames_dropped_window.to_string().into());
+    state.set_diag_codec(
+        format!(
+            "PC→phone: Opus 48 kHz stereo {} kbps · phone→PC: Opus 24 kbps mono · {} s window",
+            audio.quality().downlink_bitrate() / 1000,
+            m.window_secs
+        )
+        .into(),
+    );
+    let charts: Vec<ChartData> = ui_model::network_charts(m)
+        .into_iter()
+        .map(|c| ChartData {
+            key: c.key.into(),
+            y_max_label: c.y_max_label.into(),
+            y_mid_label: c.y_mid_label.into(),
+            empty: c.empty,
+            series: ModelRc::new(VecModel::from(
+                c.series
+                    .into_iter()
+                    .map(|s| ChartSeries {
+                        key: s.key.into(),
+                        tone: s.tone,
+                        commands: s.commands.into(),
+                        latest: s.latest.into(),
+                        values: ModelRc::new(VecModel::from(
+                            s.values.into_iter().map(slint::SharedString::from).collect::<Vec<_>>(),
+                        )),
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+        })
+        .collect();
+    state.set_net_charts(ModelRc::new(VecModel::from(charts)));
+}
+
+fn choice_model(list: Vec<cardboard_bridge::ui_model::Choice>) -> ModelRc<ChoiceItem> {
+    ModelRc::new(VecModel::from(
+        list.into_iter()
+            .map(|c| ChoiceItem { id: c.id.into(), label: c.label.into(), detail: c.detail.into(), enabled: c.enabled })
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// Copies the VB-CABLE tutorial state (vbcable_setup.rs is the truth).
+fn push_vbcable_state(core: &AppCore, state: &BridgeState) {
+    let v = core.vbcable_view();
+    state.set_vbc_state(v.state.into());
+    state.set_vbc_step(i32::from(v.step));
+    state.set_vbc_detail(v.detail.into());
+    let mb = |b: u64| b as f64 / 1_048_576.0;
+    match v.progress_total {
+        Some(total) if total > 0 => {
+            state.set_vbc_progress((v.progress_bytes as f64 / total as f64).clamp(0.0, 1.0) as f32);
+            state.set_vbc_progress_text(format!("{:.2} / {:.2} MB", mb(v.progress_bytes), mb(total)).into());
+        }
+        _ => {
+            state.set_vbc_progress(-1.0);
+            state.set_vbc_progress_text(if v.progress_bytes > 0 { format!("{:.2} MB", mb(v.progress_bytes)).into() } else { "".into() });
+        }
+    }
+    state.set_vbc_download_path(v.download_path.into());
+    state.set_vbc_verification(v.verification.into());
+    state.set_vbc_signer(v.signer.into());
+    state.set_vbc_capture_name(v.capture_name.into());
+}
+
+/// Shows the result of an audio settings change once the backend answered:
+/// a refusal is shown next to the control (and the controls are re-synced
+/// to the persisted truth); success is confirmed briefly.
+fn report_audio_change(
+    core: &AppCore,
+    weak: &slint::Weak<MainWindow>,
+    result: Result<audio_settings::AudioSettings, audio_settings::UpdateError>,
+) {
+    let Some(ui) = weak.upgrade() else { return };
+    let state = ui.global::<BridgeState>();
+    match result {
+        Ok(_) => {
+            state.set_audio_feedback("saved".into());
+            state.set_audio_feedback_error(false);
+            // The confirmation fades after a few seconds; an error stays
+            // until the next change.
+            let weak = weak.clone();
+            Timer::single_shot(Duration::from_secs(4), move || {
+                if let Some(ui) = weak.upgrade() {
+                    let state = ui.global::<BridgeState>();
+                    if !state.get_audio_feedback_error() {
+                        state.set_audio_feedback("".into());
+                    }
+                }
+            });
+        }
+        Err(e) => {
+            core.push_log(format!("audio: {e}"));
+            state.set_audio_feedback(e.to_string().into());
+            state.set_audio_feedback_error(true);
+        }
+    }
+    push_audio_state(core, &state);
+}
+
 /// One fast-poll tick: copies the whole status snapshot into the hub UI and
-/// swaps in fresh preview/camera frames when the core has them. A finished
-/// link test also pushes its Mbps into the bitrate field once.
-fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>, last_test_result: &mut i32) {
+/// swaps in fresh preview/camera frames when the core has them.
+fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>) {
     let Some(ui) = weak.upgrade() else { return };
     let global = ui.global::<BridgeState>();
     let snap = push_status_snapshot(core, &global);
@@ -631,15 +882,6 @@ fn poll_stats(core: &Arc<AppCore>, weak: &slint::Weak<MainWindow>, last_test_res
     global.set_mag_x(format!("{:.2}", snap.latest_mag_x).into());
     global.set_mag_y(format!("{:.2}", snap.latest_mag_y).into());
     global.set_mag_z(format!("{:.2}", snap.latest_mag_z).into());
-    global.set_link_test_active(snap.link_test_active);
-    global.set_link_test_note(snap.link_test_note.clone().into());
-    if snap.link_test_result_mbps != 0 && snap.link_test_result_mbps != *last_test_result {
-        *last_test_result = snap.link_test_result_mbps;
-        global.set_bitrate(snap.link_test_result_mbps);
-    }
-    if snap.link_test_result_mbps == 0 {
-        *last_test_result = 0;
-    }
     if !snap.driver_connected && !snap.encoder_active {
         global.set_preview_has_frame(false);
     }
@@ -749,4 +991,117 @@ thread_local! {
     /// One restart-required modal per pending episode (see core::RestartModal).
     static RESTART_MODAL: std::cell::RefCell<core::RestartModal> =
         std::cell::RefCell::new(core::RestartModal::default());
+    /// When the current popup appeared and whether it auto-hides (warnings
+    /// do, errors wait for the user).
+    static ALERT_SHOWN: std::cell::RefCell<Option<(Instant, bool)>> =
+        std::cell::RefCell::new(None);
+}
+
+/// Opens the in-app microphone setup guide (VB-CABLE tutorial on Windows,
+/// PulseAudio/PipeWire guidance on Linux) in the main window. Nothing is
+/// downloaded or installed until the user acts inside the guide.
+fn open_virtual_mic_setup(core: &AppCore, weak: &slint::Weak<MainWindow>) {
+    let Some(ui) = weak.upgrade() else { return };
+    let state = ui.global::<BridgeState>();
+    push_audio_state(core, &state);
+    state.set_vbc_open(true);
+    let _ = ui.show();
+}
+
+/// Warnings auto-hide after this long; errors stay until dismissed.
+const ALERT_AUTO_HIDE: Duration = Duration::from_secs(30);
+
+/// Wires the important-event popup window: a genuine separate Slint window
+/// fed from the deduplicated alert queue. Only alert-class events reach it;
+/// routine progress stays in the log and inline notifications. The window is
+/// created once and shown/hidden (no orphaned windows); while SteamVR is
+/// running it appears minimized so it never grabs focus mid-session.
+fn start_alert_popup(core: Arc<AppCore>, main_weak: slint::Weak<MainWindow>) {
+    let popup = AlertPopup::new().expect("failed to build the alert popup");
+    {
+        let core = core.clone();
+        let main_weak = main_weak.clone();
+        let weak = popup.as_weak();
+        popup.global::<BridgeState>().on_open_virtual_mic_setup(move || {
+            // Same path as the dismiss button, so the alert bookkeeping
+            // stays consistent, then the guide opens in the main window.
+            if let Some(p) = weak.upgrade() {
+                p.global::<BridgeState>().invoke_dismiss_alert();
+            }
+            open_virtual_mic_setup(&core, &main_weak);
+        });
+    }
+    {
+        let main_weak = main_weak.clone();
+        let weak = popup.as_weak();
+        popup.global::<BridgeState>().on_dismiss_alert(move || {
+            ALERT_SHOWN.with(|a| *a.borrow_mut() = None);
+            if let Some(p) = weak.upgrade() {
+                let _ = p.hide();
+            }
+            if let Some(ui) = main_weak.upgrade() {
+                ui.global::<BridgeState>().set_alert_open(false);
+            }
+        });
+    }
+    {
+        // The title-bar close button is a dismissal, never a teardown: the
+        // window object stays alive for the next alert.
+        let weak = popup.as_weak();
+        popup.window().on_close_requested(move || {
+            if let Some(p) = weak.upgrade() {
+                p.global::<BridgeState>().invoke_dismiss_alert();
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+    let popup_weak = popup.as_weak();
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+        let Some(ui) = main_weak.upgrade() else { return };
+        let main_state = ui.global::<BridgeState>();
+        // Auto-hide warnings; errors persist until the user dismisses.
+        let expired = ALERT_SHOWN.with(|a| {
+            a.borrow().map_or(false, |(at, auto)| auto && at.elapsed() >= ALERT_AUTO_HIDE)
+        });
+        if expired {
+            ALERT_SHOWN.with(|a| *a.borrow_mut() = None);
+            if let Some(p) = popup_weak.upgrade() {
+                let _ = p.hide();
+            }
+            main_state.set_alert_open(false);
+        }
+        // One popup at a time; the queue keeps the rest (deduplicated, bounded).
+        if main_state.get_alert_open() {
+            return;
+        }
+        let Some(ev) = core.pop_alert() else { return };
+        main_state.set_alert_kind(ev.key.into());
+        main_state.set_alert_severity(ev.severity.into());
+        main_state.set_alert_detail(ev.detail.as_str().into());
+        main_state.set_alert_open(true);
+        if let Some(p) = popup_weak.upgrade() {
+            // Each Slint window owns its own globals: mirror theme and
+            // language so the popup matches the main window.
+            let p_state = p.global::<BridgeState>();
+            p_state.set_theme_name(main_state.get_theme_name());
+            p_state.set_language(main_state.get_language());
+            p_state.set_alert_kind(ev.key.into());
+            p_state.set_alert_severity(ev.severity.into());
+            p_state.set_alert_detail(ev.detail.as_str().into());
+            ALERT_SHOWN.with(|a| {
+                *a.borrow_mut() = Some((Instant::now(), ev.severity != "error"))
+            });
+            p.window().set_position(slint::LogicalPosition::new(60.0, 60.0));
+            let _ = p.show();
+            // While SteamVR runs the user is in the headset: surface the
+            // window minimized (taskbar attention, no keyboard focus grab)
+            // instead of popping it over the desktop mirror.
+            if core.status().steamvr_running {
+                p.window().set_minimized(true);
+            }
+        }
+    });
+    Box::leak(Box::new(timer));
+    Box::leak(Box::new(popup));
 }

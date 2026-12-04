@@ -529,8 +529,13 @@ Binary packets:
 | `0x10` | Gyro | 45B | u64 timestamp LE + 9×f32 LE (ang_vel[3] + accel[3] + mag[3]); mag used for bridge diagnostics only (driver tracks via 0x12) |
 | `0x11` | Hand | 15B | u64 timestamp LE + u8 hands + u8 landmarks + f32 confidence LE |
 | `0x12` | Rotation | 25B | u64 timestamp LE + 4×f32 LE quat [w,x,y,z]; the real head-tracking path (phone fuses game rotation vector; bridge forwards Bridge→driver on UDP 42074 as `0x12`) |
-| `0x13` | NetStats | 21B | u64 timestamp LE + u32 frames_decoded LE + u32 stalls LE + f32 decoded_fps LE (sent ~every 2s; feeds the status readout and the manual link test's bitrate recommendation; there is no automatic adaptive bitrate) |
+| `0x13` | NetStats | 21B | u64 timestamp LE + u32 frames_decoded LE + u32 stalls LE + f32 decoded_fps LE (sent ~every 2s; feeds the status readout, the network monitor and the bandwidth manager) |
 | `0x20` | Ping | 1B | bare tag byte |
+| `0x14` | MicStatus | 13B | u64 timestamp LE + u8 microphone state (off/requesting/denied/blocked/ready/streaming/error) + u8 AEC + u8 NS + u8 AGC |
+| `0x15` | AudioStats | 21B | u64 timestamp LE + u32 lost + u32 concealed + u32 late resets (cumulative phone playback totals, LE) |
+| `0x22` | EchoResp | 9B | reply to the bridge's `0x21` echo probe: the 8 nonce bytes verbatim (RTT) |
+
+Audio uses its own ports, UDP 42076 (PC → phone) and 42077 (phone microphone → PC); see docs/AUDIO.md.
 | text | Hello | variable | `"CARDBOARD_PHONE_HELLO vN"` |
 
 ### Port 42072 — Camera (UDP, Phone → Bridge)
@@ -580,6 +585,21 @@ wire constant, update ALL of:
 ---
 
 ## Common Pitfalls
+
+0. **Virtual microphone: one backend per platform, behind
+   `audio::virtual_mic::VirtualMicBackend`** — Windows: WASAPI shared-mode
+   playback into VB-Audio's VB-CABLE (`audio/windows_vbcable.rs`; endpoint
+   identification in `audio/vbcable.rs`, PCM conversion in
+   `audio/render_pcm.rs`); Linux: `module-pipe-source`
+   (`audio/linux_virtual_mic.rs`). Cardboard++ does **not** maintain a
+   Windows audio kernel driver: don't add one back, and don't add IOCTL,
+   shared-memory or pipe paths for the mic. Find the cable by metadata on
+   every open (never store or hardcode endpoint IDs), render only into
+   "CABLE Input" (never the default device), and never change default
+   playback/recording devices. Don't modify or rebrand VB-CABLE; keep the
+   attribution and donationware wording (docs/VIRTUAL_MIC.md). Windows mic
+   changes must pass the `windows-vbcable` job; Linux changes both
+   `test-linux` (PulseAudio) and `test-linux-pipewire`.
 
 1. **Don't add new shared-memory channels** — SHM (`bridge-shm` /
    `BridgeProtocol.h`) carries only driver→Bridge status/telemetry

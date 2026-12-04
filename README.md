@@ -15,6 +15,12 @@ Until the rewrite lands, the current documentation is:
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, testing and contributing
 - [docs/LINUX_SETUP_GUIDE.md](docs/LINUX_SETUP_GUIDE.md) and
   [docs/LINUX_PORT.md](docs/LINUX_PORT.md): Linux install and port status
+- [docs/AUDIO.md](docs/AUDIO.md): PC → phone audio, phone microphone,
+  network monitor and bandwidth management
+- [docs/VIRTUAL_MIC.md](docs/VIRTUAL_MIC.md): the phone microphone as a PC
+  recording device. Windows needs VB-Audio's VB-CABLE
+  ([vb-cable.com](https://www.vb-cable.com/), donationware), Linux uses the
+  running PipeWire/PulseAudio server
 - [SECURITY.md](SECURITY.md): exposed ports and reporting vulnerabilities
 - [AGENTS.md](AGENTS.md): full engineering reference
 

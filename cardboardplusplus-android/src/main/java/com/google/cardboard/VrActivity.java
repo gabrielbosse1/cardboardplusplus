@@ -35,6 +35,9 @@ import android.view.WindowManager;
 import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import com.google.cardboard.audio.AudioReceiver;
+import com.google.cardboard.audio.MicCoordinator;
+import com.google.cardboard.audio.MicStreamer;
 import com.google.cardboard.camera.CameraController;
 import com.google.cardboard.core.AppConstants;
 import com.google.cardboard.core.DebugLog;
@@ -64,6 +67,9 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
   private PermissionManager permissionManager;
   private CameraController cameraController;
   private VideoManager videoManager;
+  // PC system audio playback (independent of video) and the opt-in phone mic.
+  private AudioReceiver audioReceiver;
+  private MicCoordinator micCoordinator;
   private DiscoveryManager discoveryManager;
   private AppSettings appSettings;
   private CameraStreamer cameraStreamer;
@@ -106,6 +112,14 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
     videoManager = new VideoManager(this, appSettings);
     videoManager.setTelemetrySender(telemetrySender);
     discoveryManager = new DiscoveryManager(appSettings);
+    audioReceiver =
+        new AudioReceiver(this, discoveryManager::getLastDriverAddress, telemetrySender);
+    micCoordinator =
+        new MicCoordinator(
+            new MicPermissionHost(),
+            telemetrySender,
+            listener -> new MicStreamer(discoveryManager::getLastDriverAddress, listener));
+    telemetrySender.setControlListener(micCoordinator::onBridgeDesired);
     new Thread(
         () -> {
           int[] decoderCap = videoManager.queryDecoderCap();
@@ -156,6 +170,8 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
     super.onPause();
     DBG.i("onPause");
     onNativePause();
+    micCoordinator.onPause();
+    audioReceiver.stop();
     discoveryManager.stopDiscovery();
     cameraStreamer.stop();
     telemetrySender.stop();
@@ -209,7 +225,11 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
           proximityListener, proximitySensor, SensorManager.SENSOR_DELAY_NORMAL);
     }
     discoveryManager.startDiscovery();
+    audioReceiver.start();
     telemetrySender.start();
+    // After the camera/storage gate: the mic dialog can only appear when the
+    // Bridge asked for the microphone (never at app start).
+    micCoordinator.onResume();
     glView.queueEvent(
         () -> {
           if (!videoManager.isStarted()) {
@@ -288,6 +308,8 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
   @Override
   protected void onDestroy() {
     super.onDestroy();
+    micCoordinator.shutdown();
+    audioReceiver.stop();
     cameraController.release();
     nativeOnDestroy(nativeApp);
     nativeApp = 0;
@@ -319,6 +341,39 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
     if (requestCode == AppConstants.PERMISSIONS_REQUEST_CODE
         || requestCode == AppConstants.CAMERA_PERMISSIONS_REQUEST_CODE) {
       handlePermissionRequestResult(requestCode);
+    } else if (requestCode == AppConstants.MIC_PERMISSIONS_REQUEST_CODE) {
+      micCoordinator.onPermissionResult(permissionManager.isMicGranted());
+    }
+  }
+  // Activity-side permission access for the mic coordinator. Notices are
+  // short toasts: the Bridge shows the full explanation as a PC popup.
+  private final class MicPermissionHost implements MicCoordinator.PermissionHost {
+    @Override
+    public boolean isMicGranted() {
+      return permissionManager.isMicGranted();
+    }
+
+    @Override
+    public void requestMic() {
+      permissionManager.requestMic();
+    }
+
+    @Override
+    public boolean shouldShowMicRationale() {
+      return permissionManager.shouldShowMicRationale();
+    }
+
+    @Override
+    public void showMicNotice(int state) {
+      int msg;
+      if (state == MicCoordinator.STATE_BLOCKED) {
+        msg = R.string.mic_permission_blocked;
+      } else if (state == MicCoordinator.STATE_DENIED) {
+        msg = R.string.mic_permission_denied;
+      } else {
+        msg = R.string.mic_capture_failed;
+      }
+      Toast.makeText(VrActivity.this, msg, Toast.LENGTH_LONG).show();
     }
   }
   // Applies a grant/deny: storage denial exits (with a settings shortcut

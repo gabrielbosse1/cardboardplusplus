@@ -13,7 +13,7 @@
 # limitations under the License.
 
 cmake_minimum_required(VERSION 3.22.1)
-project(hellocardboard_android VERSION 1.0.0 LANGUAGES CXX)
+project(hellocardboard_android VERSION 1.0.0 LANGUAGES C CXX)
 
 # C++ flags.
 set(CMAKE_CXX_STANDARD 17)
@@ -30,6 +30,12 @@ set(libs_dir ${CMAKE_CURRENT_SOURCE_DIR}/libraries)
 
 set(CARDBOARD_LIB ${libs_dir}/jni/${ANDROID_ABI}/libGfxPluginCardboard.so)
 set(CARDBOARD_INCLUDE_DIR ${libs_dir})
+
+# Reuse the same Opus release as the Bridge, statically linked into JNI.
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/opus ${CMAKE_CURRENT_BINARY_DIR}/opus EXCLUDE_FROM_ALL)
 
 # === Cardboard Sample ===
 # Sources
@@ -51,4 +57,5 @@ target_link_libraries(cardboard_jni
     ${GLESv3_LIB}
     ${LOG_LIB}
     ${CARDBOARD_LIB}
+    opus
 )

@@ -20,7 +20,11 @@ android {
         ndkVersion = "29.0.14206865"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk {
-            abiFilters 'armeabi-v7a', 'arm64-v8a'
+            if (System.getenv('CBPP_EMULATOR_TEST') == '1') {
+                abiFilters 'x86_64'
+            } else {
+                abiFilters 'armeabi-v7a', 'arm64-v8a'
+            }
         }
         externalNativeBuild.cmake {
             arguments "-DANDROID_STL=c++_static"

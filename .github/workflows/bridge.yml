@@ -18,26 +18,34 @@ jobs:
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
 
+    - name: Dependency state (cargo metadata --locked)
+      # The committed Cargo.lock must already describe the dependency graph
+      # (the Linux job reports any delta); every build below runs --locked.
+      shell: pwsh
+      run: cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 --locked > $null
+
     - name: Sidecar rebind guard
       # Own step, before the suite: cargo stops the whole invocation at the
       # first failing test binary, so a failing e2e would otherwise prevent
       # this guard from ever running.
       shell: pwsh
-      run: cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
+      run: |
+        cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
+        exit $LASTEXITCODE
 
     - name: Run bridge tests
       shell: pwsh
       run: |
         # --test-threads=1: the e2e fixtures bind fixed machine-wide wire ports
         # (the suites serialize through harness::serial regardless).
-        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
+        cargo test --locked --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
         exit $LASTEXITCODE
     - name: Bridge tests (second back-to-back run)
       # The fixed wire ports must rebind immediately after a full suite exit;
       # this step is the standing proof (no manual pkill between runs).
       shell: pwsh
       run: |
-        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
+        cargo test --locked --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath cargo-test.log
         exit $LASTEXITCODE
     - name: Bridge failure annotations
       # Fatal lines live at the END of the log (warnings precede them and
@@ -78,40 +86,339 @@ jobs:
 
     - name: Install Slint system deps
       # Slint's fontconfig backend needs pkg-config + fontconfig headers.
-      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev
+      # PulseAudio + its utilities back the real audio integration tests
+      # (default-sink monitor capture, virtual microphone, parec recorder).
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev pulseaudio pulseaudio-utils
 
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@stable
+
+    - name: Dependency state (cargo metadata --locked)
+      # Fails when the committed Cargo.lock does not match the manifests and
+      # reports the exact lockfile delta (gzip+base64 in warning
+      # annotations) so it can be committed from a host without a resolver.
+      run: |
+        if cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 --locked > /dev/null 2> meta.err; then
+          echo "Cargo.lock matches the dependency graph"
+        else
+          head -5 meta.err | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+          cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 > /dev/null
+          git diff -- bridge/Cargo.lock | gzip -9c | base64 -w0 > lock.b64
+          # Annotation messages are capped at 4 KiB and 10 per level per
+          # step, so the delta is spread over warning/notice/error chunks.
+          echo "lock delta: $(wc -c < lock.b64) base64 bytes"
+          split -b 3900 -d -a 2 lock.b64 lockpart.
+          i=0
+          for f in lockpart.*; do
+            level=$([ $i -lt 10 ] && echo warning || ([ $i -lt 20 ] && echo notice || echo error))
+            echo "::$level title=Cargo.lock delta ${f#lockpart.}::$(cat "$f")"
+            i=$((i+1))
+          done
+          exit 1
+        fi
 
     - name: Sidecar rebind guard
       # Own step, before the suite: cargo stops the whole invocation at the
       # first failing test binary, so a failing e2e would otherwise prevent
       # this guard from ever running.
-      run: cargo test --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
+      run: cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
 
     - name: cargo check (short-format diagnostics)
       run: |
-        cargo check --manifest-path bridge/Cargo.toml --all-targets --message-format=short 2> check.log || true
+        cargo check --locked --manifest-path bridge/Cargo.toml --all-targets --message-format=short 2> check.log || true
         sed 's/\x1b\[[0-9;]*m//g' check.log | grep -E "^[^ ].*error" | head -30 | while IFS= read -r line; do echo "::error::$line"; done
         if grep -qE "error(\[|:)" check.log; then exit 1; fi
+
+    - name: Real PulseAudio audio integration (capture, virtual mic, recorder)
+      # A private PulseAudio daemon with a null sink (the "speakers") and an
+      # unrelated default source (the user's existing mic). Proves: product
+      # downlink captures the default sink monitor and sends decodable Opus;
+      # the product mic receiver feeds a real OS source that parec records;
+      # the user's default input is never changed; nothing leaks.
+      run: |
+        set -euo pipefail
+        export XDG_RUNTIME_DIR="$(mktemp -d)"
+        chmod 700 "$XDG_RUNTIME_DIR"
+        trap 'pulseaudio --kill || true; rm -rf "$XDG_RUNTIME_DIR"' EXIT
+        pulseaudio --daemonize=yes -n --exit-idle-time=-1 \
+          --load=module-native-protocol-unix --load=module-null-sink
+        pactl load-module module-null-source source_name=cbpp_existing_microphone
+        pactl set-default-source cbpp_existing_microphone
+        CBPP_TEST_PULSE=1 cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge \
+          --test pulse_virtual_mic --test pulse_downlink --test pulse_mic_uplink -- --test-threads=1 2>&1 | tee pulse-test.log
+        status=${PIPESTATUS[0]}
+        # Evidence the real-device tests ran (they return early without
+        # CBPP_TEST_PULSE): one notice per test binary result line.
+        # Annotations are capped at 10 per step: pack per-test lines into a few.
+        sed 's/\x1b\[[0-9;]*m//g' pulse-test.log | grep -a -E '^test [a-z_]+ \.\.\. |^test result:' \
+          | sed -E 's/^test ([a-z_]+) \.\.\. (ok|FAILED)$/\1: \2/' | paste -sd ';' | fold -w 900 \
+          | while IFS= read -r chunk; do echo "::notice title=PulseAudio integration::$chunk"; done
+        if [ "$status" -ne 0 ]; then
+          grep -a -m 12 -E 'panicked at|assertion|error\[E|error:|FAILED' pulse-test.log | while IFS= read -r line; do echo "::error::${line:0:220}"; done
+        fi
+        exit $status
 
     - name: Run bridge tests
       run: |
         # --test-threads=1: the e2e fixtures bind fixed wire-contract ports,
         # so the suite is serialized by design (see harness::serial).
-        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
+        cargo test --locked --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
         exit ${PIPESTATUS[0]}
     - name: Bridge tests (second back-to-back run)
       # The fixed wire ports must rebind immediately after a full suite exit;
       # this step is the standing proof (no manual pkill between runs).
       run: |
-        cargo test --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
+        cargo test --locked --manifest-path bridge/Cargo.toml -- --test-threads=1 2>&1 | tee cargo-test.log
         exit ${PIPESTATUS[0]}
     - name: Bridge failure annotations
       if: failure()
       run: |
         grep -a -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true
         while IFS= read -r line; do echo "::error::${line:0:220}"; done < <(grep -a -m 20 -E 'panicked at|assertion|error\[E|error:| --> |test result: FAILED|failures:' cargo-test.log 2>/dev/null || true)
+
+  test-linux-pipewire:
+    # The same real-server tests on PipeWire (pipewire + WirePlumber +
+    # pipewire-pulse) instead of PulseAudio: a separate implementation of
+    # module-pipe-source, default-device policy and teardown, so a PulseAudio
+    # pass does not prove it. scripts/ci-pipewire.sh asserts the server really
+    # is PipeWire, that the stand-in default microphone never changes and
+    # that no cbpp source survives the suite.
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0 # BRIDGE_BUILD_COUNT comes from rev-list --count
+
+    - name: Install PipeWire stack and Slint system deps
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev \
+          pipewire pipewire-bin pipewire-pulse wireplumber pulseaudio-utils dbus dbus-bin
+
+    - name: Set up Rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Build the audio integration tests
+      run: cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test pulse_virtual_mic --test pulse_downlink --test pulse_mic_uplink --no-run
+
+    - name: Real PipeWire audio integration (capture, virtual mic, recorder, lifecycle)
+      run: dbus-run-session -- bash scripts/ci-pipewire.sh
+
+  ui-runtime:
+    # Loads the real .slint UI through Slint's Python API (the same 1.17.1
+    # release as the Rust crate) under a virtual X server and runs
+    # tests/ui_slint_runtime_test.py: compile + instantiate every window,
+    # BridgeState FFI parity with main.rs, WCAG contrast in both themes,
+    # EN/PT-BR switching, callback round-trips, 1000-line module cap.
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install Xvfb and Slint for Python
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends xvfb xauth libfontconfig1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libegl1 libgl1
+        python -m pip install --pre "slint==1.17.1b2"
+
+    - name: Slint runtime and regression checks
+      env:
+        SLINT_BACKEND: winit-software
+      run: xvfb-run -a python bridge/crates/cardboard-bridge/tests/ui_slint_runtime_test.py
+
+  windows-vbcable:
+    # The Windows phone microphone on a real VB-CABLE installation (VB-Audio
+    # Software, donationware, https://vb-cable.com/; VB-Audio's unmodified
+    # package, pinned by SHA-256, installed on the CI runner only). The
+    # bridge's real receiver, decoder and backend play into "CABLE Input";
+    # ffmpeg, an independent recorder, records "CABLE Output"; the recording
+    # is correlated with the expected signal. Two runners, so each set of
+    # scenarios has its own annotation budget:
+    #   core:    cable missing, discovery, end to end, continuous injection /
+    #            underrun / overflow, Windows Audio restart, bridge restart,
+    #            uninstall -> missing, reinstall -> rediscovered and working
+    #   devices: "CABLE Output" / "CABLE Input" disabled, CABLE Input at
+    #            44.1 kHz mono and 96 kHz stereo, uninstall while the bridge
+    #            streams, install while the bridge runs
+    # Each scenario step (scripts/ci-vbcable.ps1 -Action Test) must run
+    # exactly one test and pass.
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [core, devices]
+    name: windows-vbcable (${{ matrix.set }})
+    runs-on: windows-2022
+    env:
+      VBCABLE_URL: https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip
+      VBCABLE_SHA256: bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0 # BRIDGE_BUILD_COUNT comes from rev-list --count
+
+    - name: Set up Rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Build the VB-CABLE integration tests
+      shell: pwsh
+      run: cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test windows_vbcable --test windows_vbcable_setup --no-run
+
+    - name: Start the Windows audio services
+      # Hosted runners ship with the audio stack stopped and no endpoints.
+      shell: pwsh
+      run: |
+        foreach ($svc in 'AudioEndpointBuilder', 'Audiosrv') { Set-Service -Name $svc -StartupType Automatic; Start-Service -Name $svc }
+        Get-Service AudioEndpointBuilder, Audiosrv | ForEach-Object { "$($_.Name) $($_.Status)" }
+
+    - name: Microphone privacy consent (CI runner)
+      # ffmpeg records CABLE Output, a recording device: allow desktop apps
+      # to use recording devices the way a user does in Privacy settings.
+      shell: pwsh
+      run: |
+        $base = 'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
+        foreach ($p in "HKLM:\$base", "HKCU:\$base", "HKCU:\$base\NonPackaged") {
+          New-Item -Path $p -Force | Out-Null
+          Set-ItemProperty -Path $p -Name Value -Value Allow
+        }
+
+    - name: Install ffmpeg (independent recorder)
+      shell: pwsh
+      run: |
+        choco install ffmpeg -y --no-progress | Out-Null
+        ffmpeg -hide_banner -version | Select-Object -First 1
+
+    - name: "Scenario: VB-CABLE missing"
+      if: matrix.set == 'core'
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name vbcable_absent_reports_install_hint -Expect absent
+
+    # The in-app guide against the real network (tests/windows_vbcable_setup.rs):
+    # the bridge's own WinHTTP download from the official page into
+    # Downloads\Cardboard++, pinned SHA-256 + Authenticode "BUREL VINCENT",
+    # installer opened only on the click. Fetch below then installs exactly
+    # the file the guide downloaded.
+    - name: "Scenario: guide downloads + verifies the official package (real network)"
+      id: guide
+      if: matrix.set == 'core'
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Suite windows_vbcable_setup -Name guide_downloads_verifies_and_opens_only_on_click -Expect absent
+
+    - name: "Scenario: Authenticode accepts only VB-Audio's signer; tampering refused"
+      if: ${{ !cancelled() && matrix.set == 'core' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Suite windows_vbcable_setup -Name signatures_accept_only_vb_audio_and_tampering_is_refused -Expect absent
+
+    - name: Fetch VB-CABLE (pinned VB-Audio package)
+      id: fetch
+      if: ${{ !cancelled() }}
+      shell: pwsh
+      env:
+        # core: install the package the guide downloaded (re-checked against the pin)
+        VBCABLE_FROM_GUIDE: ${{ matrix.set == 'core' && '1' || '' }}
+      run: ./scripts/ci-vbcable.ps1 -Action Fetch
+
+    - name: VB-CABLE signature status (Windows 10/11 x64 driver)
+      if: ${{ !cancelled() && steps.fetch.outcome == 'success' && matrix.set == 'core' }}
+      shell: pwsh
+      run: ./scripts/ci-driver-signatures.ps1 -Label 'VB-CABLE signature' -Path "$env:RUNNER_TEMP\vbcable\pkg" -Include 'vbaudio_cable64_win10.*'
+
+    - name: Install VB-CABLE (silent, CI only)
+      id: install
+      if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Install
+
+    - name: "Scenario: discovery by metadata"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name vbcable_pair_is_discovered_by_metadata
+
+    - name: "Scenario: guide reports the installed cable (detection only)"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Suite windows_vbcable_setup -Name guide_reports_the_installed_cable
+
+    - name: "Scenario: phone mic -> bridge -> CABLE Input -> CABLE Output -> ffmpeg (definitive)"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder
+
+    - name: "Scenario: continuous injection, underrun, overflow"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name continuous_injection_underrun_and_overflow
+
+    - name: "Scenario: Windows Audio service restart"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name audio_service_restart_is_recovered
+
+    - name: "Scenario: bridge restart"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name bridge_restart_releases_and_reacquires_the_cable
+
+    - name: "Scenario: uninstall -> missing again"
+      id: uninstall
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
+      shell: pwsh
+      run: |
+        ./scripts/ci-vbcable.ps1 -Action Uninstall
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ./scripts/ci-vbcable.ps1 -Action Test -Name vbcable_absent_reports_install_hint -Expect absent
+
+    - name: "Scenario: reinstall -> rediscovered by metadata and working"
+      if: ${{ !cancelled() && steps.uninstall.outcome == 'success' && matrix.set == 'core' }}
+      shell: pwsh
+      run: |
+        ./scripts/ci-vbcable.ps1 -Action Install
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ./scripts/ci-vbcable.ps1 -Action Test -Name vbcable_pair_is_discovered_by_metadata
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $ids = Get-Content "$env:RUNNER_TEMP\vbcable-ids.txt"
+        echo "::notice title=VB-CABLE reinstall::endpoint IDs (render capture) per discovery: $($ids -join ' | ')"
+
+    - name: "Scenario: CABLE Output / CABLE Input disabled and re-enabled"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name endpoint_disable_is_detected_and_recovered
+
+    - name: "Scenario: CABLE Input at 44.1 kHz mono (resampling, mono mix)"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: |
+        ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 44100 -Channels 1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder -Mix 44100x1
+
+    - name: "Scenario: CABLE Input at 96 kHz stereo (upsampling)"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: |
+        ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 96000 -Channels 2
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ./scripts/ci-vbcable.ps1 -Action Test -Name phone_mic_reaches_an_independent_recorder -Mix 96000x2
+        ./scripts/ci-vbcable.ps1 -Action SetFormat -Rate 48000 -Channels 2
+
+    - name: "Scenario: VB-CABLE installed while the bridge runs (no restart)"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: |
+        ./scripts/ci-vbcable.ps1 -Action Uninstall
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ./scripts/ci-vbcable.ps1 -Action Test -Name install_is_picked_up_without_restarting_the_bridge -Expect absent
+
+    # Last: VB-Audio's uninstaller refuses while the cable is in use and
+    # the cable may then need a reboot before it can be removed.
+    - name: "Scenario: VB-CABLE uninstalled while the bridge streams into it"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'devices' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Name uninstall_while_in_use_leaves_the_bridge_working
 
   installer:
     # Web Setup.exe compiles offline (payload downloads at install time),

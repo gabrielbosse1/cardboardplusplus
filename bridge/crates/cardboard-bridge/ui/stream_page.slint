@@ -503,7 +503,7 @@ component StreamSettingsColumn inherits VerticalLayout {
         // (schema mode: staged controls never had one here).
         if root.schema-loaded : Divider {}
 
-        // Link Test & Apply actions
+        // Apply action
         HorizontalLayout {
             spacing: 8px;
             padding-top: 4px;
@@ -521,16 +521,11 @@ component StreamSettingsColumn inherits VerticalLayout {
                     );
                 }
             }
-            ActionButton {
-                text: BridgeState.link-test-active ? I18n.testing-link-btn : I18n.test-link-btn;
-                enabled: !BridgeState.link-test-active && BridgeState.driver-connected && BridgeState.phone-connected;
-                horizontal-stretch: 1;
-                clicked => { BridgeState.test-link(); }
-            }
         }
 
-        if BridgeState.link-test-note != "" : Text {
-            text: BridgeState.link-test-note;
+        // With bandwidth management on, the allocator owns the live bitrate.
+        Text {
+            text: BridgeState.bandwidth-management ? I18n.bitrate-managed-note : I18n.bitrate-manual-note;
             color: Theme.text-secondary;
             font-size: 12px;
             wrap: word-wrap;

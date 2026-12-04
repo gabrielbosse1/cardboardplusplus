@@ -35,6 +35,43 @@ pub struct NetStats {
     pub stalls: u32,
     pub decoded_fps: f32,
 }
+/// Phone microphone state (tag 0x14, on change). `state` uses the MIC_STATE_*
+/// codes; the processing flags report what the device actually applies so
+/// the bridge never claims AEC/NS/AGC that the phone cannot provide.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(dead_code)]
+pub struct MicStatus {
+    pub timestamp_ms: u64,
+    pub state: u8,
+    pub aec: bool,
+    pub ns: bool,
+    pub agc: bool,
+}
+/// MIC_STATE_* codes for tag 0x14 (mirrored on Android in MicStreamer).
+pub const MIC_STATE_OFF: u8 = 0;
+pub const MIC_STATE_REQUESTING: u8 = 1;
+pub const MIC_STATE_GRANTED: u8 = 2;
+pub const MIC_STATE_CAPTURING: u8 = 3;
+pub const MIC_STATE_DENIED: u8 = 4;
+pub const MIC_STATE_BLOCKED: u8 = 5;
+pub const MIC_STATE_ERROR: u8 = 6;
+/// Phone PC-audio playback health (tag 0x15, ~every 2s): cumulative
+/// counters the network monitor turns into underrun/loss rates.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(dead_code)]
+pub struct AudioStats {
+    pub timestamp_ms: u64,
+    pub lost: u32,
+    pub concealed: u32,
+    pub late_resets: u32,
+}
+/// RTT echo response (tag 0x22): the phone replays the 64-bit nonce from the
+/// bridge's tag 0x21 probe; the bridge measures round-trip time from it.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(dead_code)]
+pub struct EchoResp {
+    pub nonce: u64,
+}
 /// One decoded datagram from the telemetry socket.
 #[derive(Debug, Clone)]
 pub enum TelemetryPacket {
@@ -42,6 +79,9 @@ pub enum TelemetryPacket {
     Hand(HandFrame),
     Rotation(RotationSample),
     NetStats(NetStats),
+    MicStatus(MicStatus),
+    AudioStats(AudioStats),
+    EchoResp(EchoResp),
     Hello(String),
     Ping,
     Unknown,
@@ -50,6 +90,9 @@ const GYRO_PACKET_LEN: usize = 45;
 const HAND_PACKET_LEN: usize = 15;
 const ROTATION_PACKET_LEN: usize = 25;
 const NET_STATS_PACKET_LEN: usize = 21;
+const MIC_STATUS_PACKET_LEN: usize = 13;
+const AUDIO_STATS_PACKET_LEN: usize = 21;
+const ECHO_PACKET_LEN: usize = 9;
 /// Decodes one telemetry datagram by its leading tag byte. Short buffers fall
 /// through to Unknown (callers drop them); the text hello is tried last.
 pub fn parse_packet(buf: &[u8]) -> TelemetryPacket {
@@ -61,6 +104,9 @@ pub fn parse_packet(buf: &[u8]) -> TelemetryPacket {
         0x11 if buf.len() >= HAND_PACKET_LEN => TelemetryPacket::Hand(parse_hand(buf)),
         0x12 if buf.len() >= ROTATION_PACKET_LEN => TelemetryPacket::Rotation(parse_rotation(buf)),
         0x13 if buf.len() >= NET_STATS_PACKET_LEN => TelemetryPacket::NetStats(parse_net_stats(buf)),
+        0x14 if buf.len() >= MIC_STATUS_PACKET_LEN => TelemetryPacket::MicStatus(parse_mic_status(buf)),
+        0x15 if buf.len() >= AUDIO_STATS_PACKET_LEN => TelemetryPacket::AudioStats(parse_audio_stats(buf)),
+        0x22 if buf.len() >= ECHO_PACKET_LEN => TelemetryPacket::EchoResp(EchoResp { nonce: read_u64(&buf[1..9]) }),
         0x20 => TelemetryPacket::Ping,
         _ => {
             if let Some(version) = phone_hello_version(buf) {
@@ -103,6 +149,25 @@ fn parse_net_stats(buf: &[u8]) -> NetStats {
         frames_decoded: read_u32(buf, 9),
         stalls: read_u32(buf, 13),
         decoded_fps: read_f32(buf, 17),
+    }
+}
+/// Tag 0x14 layout: u64 timestamp, u8 state, u8 aec, u8 ns, u8 agc.
+fn parse_mic_status(buf: &[u8]) -> MicStatus {
+    MicStatus {
+        timestamp_ms: read_u64(&buf[1..9]),
+        state: buf[9],
+        aec: buf[10] != 0,
+        ns: buf[11] != 0,
+        agc: buf[12] != 0,
+    }
+}
+/// Tag 0x15 layout: u64 timestamp, u32 lost, u32 concealed, u32 late resets.
+fn parse_audio_stats(buf: &[u8]) -> AudioStats {
+    AudioStats {
+        timestamp_ms: read_u64(&buf[1..9]),
+        lost: read_u32(buf, 9),
+        concealed: read_u32(buf, 13),
+        late_resets: read_u32(buf, 17),
     }
 }
 /// Extracts the build-commit suffix from "CARDBOARD_PHONE_HELLO vN [commit]".

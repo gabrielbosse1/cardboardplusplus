@@ -1,0 +1,146 @@
+import { BridgeState } from "state.slint";
+
+// English / Brazilian Portuguese strings for the audio section, the network
+// charts and the microphone setup guide (kept apart from i18n.slint so both
+// files stay small). Product and device names stay untranslated.
+export global AudioText {
+    out property <bool> pt: BridgeState.language == "pt-BR";
+
+    // ---- Audio section ----
+    out property <string> output-label: root.pt ? "Origem do áudio do PC" : "PC audio source";
+    out property <string> output-desc: root.pt
+        ? "Qual saída de som do PC é enviada ao celular. Toda a mixagem da saída escolhida é capturada."
+        : "Which PC sound output is sent to the phone. The full mix of the chosen output is captured.";
+    out property <string> output-default: root.pt ? "Padrão do sistema" : "System default";
+    out property <string> output-missing: root.pt ? "Dispositivo indisponível" : "Unavailable device";
+    out property <string> output-missing-note: root.pt
+        ? "O dispositivo escolhido não está conectado. O áudio do PC fica pausado até ele voltar ou você escolher outro; nenhum outro dispositivo é usado no lugar."
+        : "The chosen device is not connected. PC audio is paused until it returns or you pick another; no other device is used instead.";
+    out property <string> outputs-error-prefix: root.pt ? "Não foi possível listar os dispositivos: " : "Could not list devices: ";
+    out property <string> capturing-prefix: root.pt ? "Capturando: " : "Capturing: ";
+    out property <string> capture-error-prefix: root.pt ? "Áudio do PC parado: " : "PC audio stopped: ";
+    out property <string> quality-label: root.pt ? "Qualidade do áudio do PC" : "PC audio quality";
+    out property <string> quality-desc: root.pt
+        ? "Bitrate Opus estéreo (48 kHz) do áudio enviado ao celular. Muda na hora, sem reiniciar. O microfone do celular usa sempre 24 kbps mono."
+        : "Opus stereo bitrate (48 kHz) of the audio sent to the phone. Applies live, without a restart. The phone microphone always uses 24 kbps mono.";
+    out property <string> saved: root.pt ? "Salvo" : "Saved";
+    out property <string> applied-prefix: root.pt ? "Em uso: " : "In use: ";
+    out property <string> mic-backend-label: root.pt ? "Microfone virtual" : "Virtual microphone";
+    out property <string> mic-ready-pulse: root.pt ? "Pronto (PulseAudio/PipeWire)" : "Ready (PulseAudio/PipeWire)";
+    out property <string> mic-ready-vbc: root.pt ? "Pronto (VB-CABLE)" : "Ready (VB-CABLE)";
+    out property <string> mic-missing: root.pt ? "Configuração necessária" : "Setup needed";
+    out property <string> mic-unsupported: root.pt ? "Não suportado nesta plataforma" : "Not supported on this platform";
+    out property <string> mic-setup-btn: root.pt ? "Configurar microfone…" : "Set up microphone…";
+    out property <string> mic-guide-btn: root.pt ? "Guia do microfone" : "Microphone guide";
+
+    // ---- Diagnostics ----
+    out property <string> diag-title: root.pt ? "Diagnóstico de áudio" : "Audio diagnostics";
+    out property <string> diag-uplink-loss: root.pt ? "Perda microfone" : "Mic loss";
+    out property <string> diag-downlink-loss: root.pt ? "Perda áudio PC" : "PC audio loss";
+    out property <string> diag-restarts: root.pt ? "Reinícios" : "Restarts";
+    out property <string> diag-mic-dropped: root.pt ? "Quadros descartados" : "Frames dropped";
+
+    // ---- Charts ----
+    out property <string> chart-window: root.pt ? "últimos 120 s" : "last 120 s";
+    out property <string> chart-now: root.pt ? "agora" : "now";
+    out property <string> chart-no-data: root.pt ? "Sem dados nesta janela" : "No data in this window";
+    out property <string> chart-gap-note: root.pt ? "Lacunas = sem medição (não zero)." : "Gaps = no measurement (not zero).";
+    public pure function chart-title(key: string) -> string {
+        if (key == "sent") { return root.pt ? "Enviado ao celular" : "Sent to phone"; }
+        if (key == "received") { return root.pt ? "Recebido do celular" : "Received from phone"; }
+        if (key == "latency") { return root.pt ? "Latência (eco)" : "Latency (echo)"; }
+        if (key == "health") { return root.pt ? "Eventos de reprodução / s" : "Playback events / s"; }
+        return key;
+    }
+    public pure function series-label(key: string) -> string {
+        if (key == "video") { return root.pt ? "Vídeo" : "Video"; }
+        if (key == "budget") { return root.pt ? "Limite de vídeo" : "Video budget"; }
+        if (key == "audio") { return root.pt ? "Áudio do PC" : "PC audio"; }
+        if (key == "mic") { return root.pt ? "Microfone" : "Microphone"; }
+        if (key == "camera") { return root.pt ? "Câmera" : "Camera"; }
+        if (key == "rtt") { return "RTT"; }
+        if (key == "jitter") { return "Jitter"; }
+        if (key == "loss") { return root.pt ? "Pacotes perdidos" : "Lost packets"; }
+        if (key == "underruns") { return root.pt ? "Falhas de buffer" : "Underruns"; }
+        if (key == "stalls") { return root.pt ? "Travadas de vídeo" : "Video stalls"; }
+        return key;
+    }
+
+    // ---- Microphone setup guide (modal) ----
+    out property <string> guide-title: root.pt ? "Configurar o microfone do celular" : "Set up the phone microphone";
+    out property <string> close: root.pt ? "Fechar" : "Close";
+    out property <string> back: root.pt ? "Voltar" : "Back";
+    out property <string> next: root.pt ? "Avançar" : "Next";
+    out property <string> step-prefix: root.pt ? "Etapa " : "Step ";
+    out property <string> of: root.pt ? " de " : " of ";
+    public pure function step-name(step: int) -> string {
+        if (step == 1) { return root.pt ? "O que é o VB-CABLE" : "What VB-CABLE is"; }
+        if (step == 2) { return root.pt ? "Baixar" : "Download"; }
+        if (step == 3) { return root.pt ? "Instalar" : "Install"; }
+        if (step == 4) { return root.pt ? "Reiniciar" : "Restart"; }
+        if (step == 5) { return root.pt ? "Verificar o dispositivo" : "Check the device"; }
+        return root.pt ? "Usar nos aplicativos" : "Use it in your apps";
+    }
+
+    out property <string> s1-body: root.pt
+        ? "O Windows não permite que um aplicativo crie um microfone sozinho. O Cardboard++ envia a voz do celular para o VB-CABLE, um cabo de áudio virtual gratuito (donationware) da VB-Audio Software. Depois de instalado, ele aparece como o microfone \"CABLE Output\"."
+        : "Windows does not let an app create a microphone on its own. Cardboard++ sends the phone's voice into VB-CABLE, a free (donationware) virtual audio cable by VB-Audio Software. Once installed it shows up as the \"CABLE Output\" microphone.";
+    out property <string> s1-terms: root.pt
+        ? "O que vai acontecer: o Cardboard++ baixa o pacote oficial de vb-audio.com, confere a assinatura digital do fabricante e salva o ZIP em Downloads. Você abre e instala (requer administrador) e reinicia o PC. O Cardboard++ nunca instala, nunca pede administrador e nunca reinicia sozinho."
+        : "What happens: Cardboard++ downloads the official package from vb-audio.com, checks the vendor's digital signature and saves the ZIP to Downloads. You open and install it (needs administrator) and restart the PC. Cardboard++ never installs, never asks for administrator rights and never restarts on its own.";
+    out property <string> s1-donate: root.pt
+        ? "O VB-CABLE é donationware: se ele for útil, considere apoiar a VB-Audio no site oficial."
+        : "VB-CABLE is donationware: if it is useful to you, consider supporting VB-Audio on the official site.";
+    out property <string> download-btn: root.pt ? "Baixar VB-CABLE" : "Download VB-CABLE";
+    out property <string> website-btn: root.pt ? "Abrir vb-audio.com" : "Open vb-audio.com";
+
+    out property <string> s2-downloading: root.pt ? "Baixando de vb-audio.com…" : "Downloading from vb-audio.com…";
+    out property <string> s2-verifying: root.pt ? "Conferindo tamanho, hash e assinatura digital…" : "Checking size, hash and digital signature…";
+    out property <string> s2-failed: root.pt ? "O download não foi concluído. Nada foi instalado." : "The download did not complete. Nothing was installed.";
+    out property <string> cancel-btn: root.pt ? "Cancelar" : "Cancel";
+    out property <string> retry-btn: root.pt ? "Tentar de novo" : "Try again";
+
+    out property <string> s3-body: root.pt
+        ? "1. Abra o ZIP baixado e extraia todos os arquivos.\n2. Clique com o botão direito em VBCABLE_Setup_x64.exe (ou o instalador 32 bits / Arm64, conforme o seu Windows) e escolha \"Executar como administrador\".\n3. Clique em \"Install Driver\" e aguarde a mensagem de conclusão."
+        : "1. Open the downloaded ZIP and extract all files.\n2. Right-click VBCABLE_Setup_x64.exe (or the 32-bit / Arm64 setup, matching your Windows) and choose \"Run as administrator\".\n3. Click \"Install Driver\" and wait for the completion message.";
+    out property <string> s3-started: root.pt
+        ? "Quando o instalador da VB-Audio disser que a instalação terminou, clique abaixo."
+        : "When the VB-Audio installer says the installation is complete, click below.";
+    out property <string> open-installer-btn: root.pt ? "Abrir o arquivo baixado" : "Open the downloaded file";
+    out property <string> open-folder-btn: root.pt ? "Mostrar na pasta" : "Show in folder";
+    out property <string> install-done-btn: root.pt ? "A instalação terminou" : "Installation finished";
+    out property <string> verified-prefix: root.pt ? "Verificado: " : "Verified: ";
+    out property <string> signer-prefix: root.pt ? "Assinado por: " : "Signed by: ";
+    out property <string> file-prefix: root.pt ? "Arquivo: " : "File: ";
+
+    out property <string> s4-body: root.pt
+        ? "Reinicie o Windows para concluir a instalação. Depois de reiniciar, abra o Cardboard++: ele verifica o dispositivo automaticamente."
+        : "Restart Windows to finish the installation. After restarting, open Cardboard++: it checks for the device automatically.";
+    out property <string> s4-waiting: root.pt
+        ? "Tudo bem — o microfone fica disponível depois da próxima reinicialização."
+        : "No problem — the microphone becomes available after the next restart.";
+    out property <string> restart-later-btn: root.pt ? "Reiniciar depois" : "I'll restart later";
+    out property <string> start-over-btn: root.pt ? "Recomeçar" : "Start over";
+    out property <string> sound-settings-btn: root.pt ? "Abrir configurações de som" : "Open Sound settings";
+
+    out property <string> s5-detected: root.pt ? "VB-CABLE detectado: " : "VB-CABLE detected: ";
+    out property <string> s5-unavailable: root.pt
+        ? "O VB-CABLE está instalado mas não pode ser usado. Em Configurações de som, confirme que \"CABLE Input\" e \"CABLE Output\" estão ativados."
+        : "VB-CABLE is installed but cannot be used. In the Sound settings, make sure \"CABLE Input\" and \"CABLE Output\" are enabled.";
+
+    out property <string> s6-body: root.pt
+        ? "Pronto. No Discord, OBS, Zoom, VRChat ou outro aplicativo, escolha \"CABLE Output (VB-Audio Virtual Cable)\" como microfone. Não use \"CABLE Input\" como alto-falante: ele é a entrada do cabo, usada pelo Cardboard++."
+        : "Done. In Discord, OBS, Zoom, VRChat or any other app, pick \"CABLE Output (VB-Audio Virtual Cable)\" as the microphone. Do not use \"CABLE Input\" as your speakers: it is the cable's input, used by Cardboard++.";
+
+    // Linux (PulseAudio / PipeWire-Pulse) guidance.
+    out property <string> linux-title: root.pt ? "Microfone no Linux" : "Microphone on Linux";
+    out property <string> linux-ready: root.pt
+        ? "Nada para instalar: o Cardboard++ cria uma fonte de áudio virtual no PulseAudio/PipeWire enquanto o microfone estiver ativado. Nos aplicativos, escolha-a como microfone:"
+        : "Nothing to install: Cardboard++ creates a virtual audio source in PulseAudio/PipeWire while the microphone is enabled. In your apps, pick it as the microphone:";
+    out property <string> linux-missing: root.pt
+        ? "O microfone virtual precisa de um servidor PulseAudio ou PipeWire com pipewire-pulse e do comando pactl (pacote pulseaudio-utils ou equivalente). Instale-os pelo gerenciador de pacotes da sua distribuição e reabra o Cardboard++."
+        : "The virtual microphone needs a PulseAudio server, or PipeWire with pipewire-pulse, and the pactl command (package pulseaudio-utils or equivalent). Install them with your distribution's package manager and reopen Cardboard++.";
+    out property <string> unsupported-body: root.pt
+        ? "O microfone do celular ainda não é suportado nesta plataforma."
+        : "The phone microphone is not supported on this platform yet.";
+}

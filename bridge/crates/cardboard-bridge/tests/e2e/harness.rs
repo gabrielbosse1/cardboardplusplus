@@ -133,9 +133,15 @@ pub struct Bridge {
     pub http: Http,
 }
 impl Bridge {
-    /// Starts a fresh bridge; panics (with the port holder named) when a real
-    /// bridge or driver still squats one of the fixed UDP ports.
+    /// Starts a fresh bridge with an empty, private per-user data dir (so a
+    /// test never reads or overwrites the developer's saved settings).
     pub fn start() -> Bridge {
+        Bridge::start_in(&fresh_data_dir())
+    }
+    /// Starts a bridge on an existing data dir (persistence tests restart a
+    /// bridge on the same dir). Panics (with the port holder named) when a
+    /// real bridge or driver still squats one of the fixed UDP ports.
+    pub fn start_in(data_dir: &std::path::Path) -> Bridge {
         for port in [VIDEO_PORT, TELEMETRY_PORT, CAMERA_PORT] {
             if std::net::UdpSocket::bind(("0.0.0.0", port)).is_err() {
                 panic!("udp {port} busy — a bridge (or SteamVR driver) is already running; stop it before the fake-mode e2e run");
@@ -149,6 +155,9 @@ impl Bridge {
             // The bridge must never spawn the real python sidecar during a
             // test run; the fake sidecar is the only owner of 42073.
             .env("CARDBOARD_TEST_MODE", "1")
+            // bridge_core::paths::user_data_dir() honours these first.
+            .env("LOCALAPPDATA", data_dir)
+            .env("XDG_DATA_HOME", data_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -228,6 +237,17 @@ impl LiveBridge {
         );
         LiveBridge(http)
     }
+}
+/// A new empty directory under the cargo target tmp dir for one bridge's
+/// per-user data.
+pub fn fresh_data_dir() -> std::path::PathBuf {
+    static N: AtomicU16 = AtomicU16::new(0);
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("e2e-data")
+        .join(format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create e2e data dir");
+    dir
 }
 /// Polls every 100ms until `cond` or panics naming what was awaited.
 pub fn wait_until(what: &str, timeout: Duration, mut cond: impl FnMut() -> bool) {

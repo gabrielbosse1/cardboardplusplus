@@ -1,0 +1,223 @@
+import { Theme } from "tokens.slint";
+import { ChartData, ChartSeries } from "state.slint";
+import { AudioText } from "i18n_audio.slint";
+
+// Theme colour of a series tone (ui_model.rs `tone`).
+export global ChartTone {
+    public pure function color(tone: int) -> color {
+        if (tone == 1) { return Theme.ok; }
+        if (tone == 2) { return Theme.warn; }
+        if (tone == 3) { return Theme.err; }
+        if (tone == 4) { return Theme.text-muted; }
+        return Theme.accent;
+    }
+}
+
+// One time chart: title, legend with latest values, a labelled y axis
+// (0 / mid / max with units), the 120 s time axis, gaps for missing data,
+// and a hover read-out of every series at the pointed second.
+export component TimeChart inherits VerticalLayout {
+    in property <ChartData> data;
+    property <int> bins: 120;
+    // Hovered bin (pointer over the plot), else -1. Assigned from change
+    // handlers (not a binding) so it never feeds back into the layout.
+    property <int> hover-index: -1;
+    function update-hover() {
+        root.hover-index = hover-ta.has-hover
+            ? Math.clamp(Math.round((hover-ta.mouse-x - 2px) / Math.max(1px, hover-ta.width - 4px) * (root.bins - 1)), 0, root.bins - 1)
+            : -1;
+    }
+    spacing: 4px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: AudioText.chart-title(root.data.key);
+            color: Theme.text-secondary;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        // Fixed box: hover changes the text, never the layout.
+        Rectangle {
+            min-width: 96px;
+            preferred-width: 96px;
+            max-width: 96px;
+            min-height: 16px;
+            preferred-height: 16px;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.hover-index >= 0 ? ("−" + (root.bins - 1 - root.hover-index) + " s") : AudioText.chart-window;
+                color: Theme.text-muted;
+                font-size: 11px;
+                font-family: Theme.font-mono;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Legend: colour key, translated label, latest (or hovered) value.
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+        for s in root.data.series : HorizontalLayout {
+            spacing: 4px;
+            accessible-role: text;
+            accessible-label: AudioText.series-label(s.key) + ": " + (root.hover-index >= 0 && root.hover-index < s.values.length ? s.values[root.hover-index] : s.latest);
+            Rectangle {
+                width: 10px;
+                height: 3px;
+                y: (parent.height - self.height) / 2;
+                background: ChartTone.color(s.tone);
+                border-radius: 1px;
+            }
+            Text {
+                text: AudioText.series-label(s.key);
+                color: Theme.text-muted;
+                font-size: 11px;
+            }
+            Rectangle {
+                min-width: 68px;
+                preferred-width: 68px;
+                max-width: 68px;
+                min-height: 16px;
+                preferred-height: 16px;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.hover-index >= 0 && root.hover-index < s.values.length ? s.values[root.hover-index] : s.latest;
+                    color: Theme.text-primary;
+                    font-size: 11px;
+                    font-family: Theme.font-mono;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        // Y axis labels.
+        axis := Rectangle {
+            width: 58px;
+            height: 72px;
+            Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                text: root.data.y-max-label;
+                color: Theme.text-muted;
+                font-size: 10px;
+                font-family: Theme.font-mono;
+                horizontal-alignment: right;
+            }
+            Text {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                width: parent.width;
+                text: root.data.y-mid-label;
+                color: Theme.text-muted;
+                font-size: 10px;
+                font-family: Theme.font-mono;
+                horizontal-alignment: right;
+            }
+            Text {
+                x: 0px;
+                y: parent.height - self.height;
+                width: parent.width;
+                text: "0";
+                color: Theme.text-muted;
+                font-size: 10px;
+                font-family: Theme.font-mono;
+                horizontal-alignment: right;
+            }
+        }
+        plot := Rectangle {
+            horizontal-stretch: 1;
+            height: 72px;
+            background: Theme.surface-subtle;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border;
+            clip: true;
+            accessible-role: image;
+            accessible-label: AudioText.chart-title(root.data.key) + ", 0–" + root.data.y-max-label + ", " + AudioText.chart-window;
+
+            // Grid lines at max / mid.
+            Rectangle { x: 0px; y: 4px; width: parent.width; height: 1px; background: Theme.border; }
+            Rectangle { x: 0px; y: parent.height / 2; width: parent.width; height: 1px; background: Theme.border; }
+
+            for s in root.data.series : Path {
+                x: 2px;
+                y: 4px;
+                width: parent.width - 4px;
+                height: parent.height - 8px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 120;
+                viewbox-height: 100;
+                commands: s.commands;
+                stroke: ChartTone.color(s.tone);
+                stroke-width: 1.5px;
+                fill: transparent;
+            }
+
+            if root.hover-index >= 0 : Rectangle {
+                x: 2px + (parent.width - 4px) * root.hover-index / (root.bins - 1);
+                y: 0px;
+                width: 1px;
+                height: parent.height;
+                background: Theme.text-muted;
+            }
+
+            if root.data.empty : Text {
+                width: 100%;
+                height: 100%;
+                text: AudioText.chart-no-data;
+                color: Theme.text-muted;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            hover-ta := TouchArea {
+                width: 100%;
+                height: 100%;
+                changed mouse-x => { root.update-hover(); }
+                changed has-hover => { root.update-hover(); }
+            }
+        }
+    }
+
+    // Time axis.
+    HorizontalLayout {
+        padding-left: 64px;
+        Text {
+            text: "−120 s";
+            color: Theme.text-muted;
+            font-size: 10px;
+            font-family: Theme.font-mono;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: "−60 s";
+            color: Theme.text-muted;
+            font-size: 10px;
+            font-family: Theme.font-mono;
+            horizontal-stretch: 1;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: AudioText.chart-now;
+            color: Theme.text-muted;
+            font-size: 10px;
+            font-family: Theme.font-mono;
+            horizontal-stretch: 1;
+            horizontal-alignment: right;
+        }
+    }
+}

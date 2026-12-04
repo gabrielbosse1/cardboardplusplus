@@ -34,12 +34,16 @@ pub fn spawn(state: SharedState) {
 /// driver (latest-wins, no decode needed), and folds the parsed packet into
 /// shared state. Read timeouts just re-arm the loop; after 10s of total
 /// silence it logs a one-time firewall hint, and every tick refreshes the
-/// phone-timeout check so a vanished phone clears the connected pill.
+/// phone-timeout check so a vanished phone clears the connected pill. The
+/// same loop paces the small RTT echo probes (tag 0x21) the phone answers.
 fn telemetry_loop(sock: UdpSocket, state: SharedState) {
     let mut buf = [0u8; 65535];
     let mut last_seen = None::<Instant>;
     let started = Instant::now();
     let mut silence_hinted = false;
+    let mut next_echo = Instant::now() + ECHO_INTERVAL;
+    let mut outstanding: Option<(u64, Instant)> = None;
+    let mut next_nonce: u64 = 0;
     loop {
         match sock.recv_from(&mut buf) {
             Ok((n, src)) => {
@@ -59,13 +63,55 @@ fn telemetry_loop(sock: UdpSocket, state: SharedState) {
                 {
                     relay_raw_to_driver(raw);
                 }
-                apply_packet(&state, packet, src);
+                if let TelemetryPacket::EchoResp(resp) = packet {
+                    let now = Instant::now();
+                    if let Some((nonce, sent)) = outstanding {
+                        if nonce == resp.nonce {
+                            crate::net_monitor::ECHO_RECEIVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let rtt = now.duration_since(sent).as_secs_f32() * 1000.0;
+                            if let Ok(mut s) = state.lock() {
+                                s.note_rtt(now, rtt);
+                            }
+                            outstanding = None;
+                        }
+                    }
+                } else {
+                    let hello = matches!(packet, TelemetryPacket::Hello(_));
+                    apply_packet(&state, packet, src);
+                    // A fresh hello means a (re)started phone app: re-assert
+                    // the desired microphone state so the phone and the
+                    // bridge never disagree across a reconnect.
+                    if hello {
+                        send_mic_control_current(&state);
+                    }
+                }
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
                 || e.kind() == std::io::ErrorKind::TimedOut =>
             {
             }
             Err(_) => {
+            }
+        }
+        // Echo probes: 9 bytes every 2 s while the phone is known. An
+        // unanswered probe is simply lost evidence (the monitor reports the
+        // echo gap); probes never retransmit and never block the loop.
+        if next_echo.elapsed() >= ECHO_INTERVAL {
+            next_echo = Instant::now();
+            let addr = state.lock().ok().and_then(|s| {
+                if s.phone_connected { s.phone_addr } else { None }
+            });
+            if let Some(addr) = addr {
+                if outstanding.map_or(true, |(_, sent)| sent.elapsed() > ECHO_INTERVAL) {
+                    next_nonce = next_nonce.wrapping_add(1);
+                    let mut datagram = [0u8; 9];
+                    datagram[0] = ECHO_REQ_TAG;
+                    datagram[1..9].copy_from_slice(&next_nonce.to_le_bytes());
+                    if sock.send_to(&datagram, addr).is_ok() {
+                        crate::net_monitor::ECHO_SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        outstanding = Some((next_nonce, Instant::now()));
+                    }
+                }
             }
         }
         if !silence_hinted && last_seen.is_none() && started.elapsed() > Duration::from_secs(10) {
@@ -80,6 +126,9 @@ fn telemetry_loop(sock: UdpSocket, state: SharedState) {
         mark_phone_gone_if_stale(&state, last_seen);
     }
 }
+
+const ECHO_REQ_TAG: u8 = 0x21;
+const ECHO_INTERVAL: Duration = Duration::from_secs(2);
 /// Folds one parsed packet into shared state. Hello/gyro/rotation adopt the
 /// sender IP (the phone roams DHCP); hand/net-stats from a non-connected IP
 /// are ignored so a second phone on the LAN cannot inject input. Gyro samples
@@ -102,6 +151,9 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
                     s.push_log(format!("phone version {version}"));
                 }
                 s.phone_connected = true;
+                // The telemetry socket is the phone's control channel target
+                // (echo probes, mic control datagrams).
+                s.phone_addr = Some(src);
             }
             TelemetryPacket::Ping => {
                 s.packets_total += 1;
@@ -153,6 +205,30 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
                     ));
                 }
             }
+            TelemetryPacket::MicStatus(status) => {
+                if s.phone_connected && s.phone_ip == src.ip().to_string() {
+                    s.note_mic_status(status.state, status.aec, status.ns, status.agc, "");
+                } else {
+                    debug_msg = Some(format!(
+                        "[phone] ignored mic status from {src} (not the connected phone)"
+                    ));
+                }
+            }
+            TelemetryPacket::AudioStats(stats) => {
+                if s.phone_connected && s.phone_ip == src.ip().to_string() {
+                    s.note_phone_audio(crate::net_monitor::PhoneAudioTotals {
+                        lost: u64::from(stats.lost),
+                        concealed: u64::from(stats.concealed),
+                        late_resets: u64::from(stats.late_resets),
+                    });
+                } else {
+                    debug_msg = Some(format!(
+                        "[phone] ignored audio stats from {src} (not the connected phone)"
+                    ));
+                }
+            }
+            // Matched against the outstanding probe in telemetry_loop.
+            TelemetryPacket::EchoResp(_) => {}
             TelemetryPacket::Unknown => {}
         }
         s.recompute_fps();
@@ -172,6 +248,11 @@ fn mark_phone_gone_if_stale(state: &SharedState, last_seen: Option<Instant>) {
         if let Ok(mut s) = state.lock() {
             if s.phone_connected {
                 s.push_log("phone timed out".into());
+                // Only a live session losing its phone is worth a popup; an
+                // idle bridge with no stream just shows the status pill.
+                if s.driver_connected {
+                    s.alert(crate::alerts::AlertKind::ConnectionLost, String::new());
+                }
             }
             s.phone_connected = false;
         }
@@ -183,6 +264,45 @@ fn mark_phone_gone_if_stale(state: &SharedState, last_seen: Option<Instant>) {
 fn relay_raw_to_driver(raw: &[u8]) {
     if let Err(e) = sensor_sock().send_to(raw, format!("127.0.0.1:{SENSOR_PORT}")) {
         eprintln!("[sensor-fwd] send_to 42074 failed: {e}");
+    }
+}
+
+/// Bridge -> phone control datagram (magic `CBMC` + 1 byte desired state)
+/// sent to the phone's telemetry socket. This is a request, not an order:
+/// the phone decides whether its RECORD_AUDIO permission dialog may appear
+/// (foreground only) and reports its real state back on tag 0x14.
+pub const MIC_CONTROL_MAGIC: &[u8; 4] = b"CBMC";
+
+/// Sends the current bridge-side microphone preference to the phone.
+/// No-op when the phone address is unknown (never connected) — the control
+/// is re-asserted on the next hello instead.
+pub fn send_mic_control(state: &SharedState, enabled: bool) {
+    let addr = state.lock().ok().and_then(|s| s.phone_addr);
+    let Some(addr) = addr else { return };
+    send_mic_datagram(addr, enabled, state);
+}
+
+/// Re-asserts the stored preference (used on phone hello/reconnect).
+fn send_mic_control_current(state: &SharedState) {
+    let target = state.lock().ok().and_then(|s| Some((s.phone_addr?, s.phone_mic_enabled)));
+    if let Some((addr, enabled)) = target {
+        send_mic_datagram(addr, enabled, state);
+    }
+}
+
+fn send_mic_datagram(addr: SocketAddr, enabled: bool, state: &SharedState) {
+    let datagram = [MIC_CONTROL_MAGIC.as_slice(), &[u8::from(enabled)]].concat();
+    // One ephemeral socket per control send: the phone replies by telemetry,
+    // not on this socket, so there is nothing to keep bound.
+    match UdpSocket::bind("0.0.0.0:0") {
+        Ok(sock) => {
+            if sock.send_to(&datagram, addr).is_err() {
+                crate::debug_log!(state, "[phone] mic control send to {addr} failed");
+            } else {
+                crate::debug_log!(state, "[phone] mic control {} -> {addr}", if enabled { "on" } else { "off" });
+            }
+        }
+        Err(_) => {}
     }
 }
 #[cfg(test)]

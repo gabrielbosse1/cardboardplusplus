@@ -47,9 +47,11 @@ Links:
   copy on localhost; TCP 42075 settings protocol v2 (bridge connects to the
   driver); SHM driver → bridge telemetry ring (the bridge only reads it).
 - (b) driver → phone: H.264 over UDP 42069; phone ↔ driver discovery on UDP 42070.
-- (c) phone → bridge: telemetry UDP 42071, camera JPEG UDP 42072.
+- (c) phone ↔ bridge: telemetry UDP 42071, camera JPEG UDP 42072, PC audio
+  UDP 42076 (bridge → phone), phone microphone UDP 42077 (phone → bridge).
 - (d) bridge → sidecar JPEG frames, sidecar → bridge landmarks.
-- No link carries audio. The bridge never relays video to the phone.
+- Audio runs only on the bridge ↔ phone links in (c). The SteamVR driver
+  carries no audio, and the bridge never relays video to the phone.
 
 | Component | Location | Responsibility |
 |---|---|---|
@@ -95,13 +97,23 @@ an IDR; Linux blocks on the condition variable.
 | TCP 42075 | bridge ↔ driver | settings protocol v2 (`ControlServer`): hello, schema, state, set/reset/preset/profile, `changed`/`restart_required`/`stream_stats` broadcasts. Unauthenticated, binds all interfaces |
 | UDP 42070 | phone ↔ driver, bridge ↔ driver | discovery beacon/ACK, CARDBOARD_CAP clamp, BRIDGE_HELLO/ACK v1 + STATS, BRIDGE_CFG, BRIDGE_PREVIEW, KEYFRAME_REQ |
 | UDP 42074 | bridge → driver | sensor forward: gyro 0x10, rotation 0x12, skeleton 0x13 |
-| UDP 42071 | phone → bridge | telemetry tags 0x10/0x11/0x12/0x13/0x20 |
+| UDP 42071 | phone ↔ bridge | telemetry tags 0x10/0x11/0x12/0x13/0x14/0x15/0x20/0x22; bridge → phone echo probe 0x21 and `CBMC` mic control |
+| UDP 42076 | bridge → phone | PC system audio, Opus (see docs/AUDIO.md) |
+| UDP 42077 | phone → bridge | phone microphone, Opus, opt-in |
 | UDP 42072 | phone → bridge | camera JPEG |
 | UDP 42069 | driver → phone + bridge | H.264 |
 | TCP 42073 | bridge → python | MediaPipe landmarks |
 | REST 8567 (127.0.0.1) | external → bridge | health/status/logs/preview/settings (+ v2 `/settings/*`)/debug |
 
-There is no audio channel: no component captures, sends or plays audio.
+Audio lives entirely in the bridge and the Android app (docs/AUDIO.md). The
+bridge captures the default output and sends Opus to the phone's
+`AudioTrack`. Phone microphone Opus is decoded in the bridge and written as
+PCM into one virtual-microphone backend per platform, behind
+`audio::virtual_mic::VirtualMicBackend`: on Windows, WASAPI shared-mode
+playback into VB-Audio's VB-CABLE "CABLE Input" (applications record "CABLE
+Output"; VB-CABLE is installed by the user, Cardboard++ ships no audio
+driver); on Linux, a `module-pipe-source` on PulseAudio or pipewire-pulse.
+Details and the reasons are in docs/VIRTUAL_MIC.md.
 
 ## 4. Settings flow
 
@@ -126,8 +138,9 @@ There is no audio channel: no component captures, sends or plays audio.
    `cbpp::ResolveRenderGeometry` and is separate from the stream (encode)
    resolution.
 6. **Not implemented:** `stream.adaptive_bitrate` is a stored preference only;
-   no rate controller consumes it. The bridge's link test only recommends a
-   bitrate tier. Controls-tab bindings are saved to `gesture_bindings.json`
+   the driver has no rate controller. The bridge's bandwidth manager (with
+   bandwidth management on) steps the stream bitrate through `BRIDGE_CFG`,
+   never above the user's setting; see docs/AUDIO.md. Controls-tab bindings are saved to `gesture_bindings.json`
    and never reach the driver.
 
 ## 5. Platform split (driver)

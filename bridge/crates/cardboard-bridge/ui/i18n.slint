@@ -122,8 +122,12 @@ export global I18n {
         ? "Ainda não implementado: o valor é salvo, mas a taxa de bits fica fixa."
         : "Not implemented yet: the value is saved but the bitrate stays fixed.";
     out property <string> decoder-cap-label: root.pt ? "Limite do decodificador do celular" : "Phone hardware decoder limit";
-    out property <string> test-link-btn: root.pt ? "Testar conexão (10 s)" : "Test link (10 s)";
-    out property <string> testing-link-btn: root.pt ? "Testando conexão…" : "Testing link…";
+    out property <string> bitrate-managed-note: root.pt
+        ? "O gerenciamento de banda ajusta o bitrate ao vivo dentro desse limite (veja Geral › Rede)."
+        : "Bandwidth management adjusts the live bitrate up to this limit (see General › Network).";
+    out property <string> bitrate-manual-note: root.pt
+        ? "Gerenciamento de banda desligado: o bitrate escolhido é usado como está."
+        : "Bandwidth management is off: the chosen bitrate is used as-is.";
     out property <string> apply-stream-btn: root.pt ? "Aplicar transmissão" : "Apply stream";
 
     out property <string> section-optics: root.pt ? "Visor e Óptica" : "Headset & Optics";
@@ -342,4 +346,149 @@ export global I18n {
     out property <string> wiz-open-steamvr: root.pt ? "Abrir SteamVR" : "Launch SteamVR";
     out property <string> wiz-phone-connected: root.pt ? "Celular conectado (" + BridgeState.phone-ip + ")" : "Phone connected (" + BridgeState.phone-ip + ")";
     out property <string> wiz-phone-waiting: root.pt ? "Aguardando conexão do celular…" : "Waiting for phone on Wi-Fi…";
+
+    // ---- Audio subsystem -------------------------------------------------
+    out property <string> section-audio: root.pt ? "Áudio" : "Audio";
+    out property <string> audio-desc: root.pt
+        ? "O áudio do PC vai para o celular junto com o vídeo; o microfone do celular é opcional e fica desativado até você ligá-lo."
+        : "PC audio plays on the phone alongside video; the phone microphone is optional and stays off until you enable it.";
+    out property <string> audio-playback-label: root.pt ? "Áudio do PC no celular" : "PC audio on phone";
+    out property <string> audio-playback-desc: root.pt
+        ? "Transmite o som do sistema do PC (dispositivo de saída padrão) para o celular. Independente do vídeo."
+        : "Streams PC system sound (default playback device) to the phone. Independent of video.";
+    out property <string> audio-quality-label: root.pt ? "Qualidade do áudio" : "Audio quality";
+    out property <string> audio-quality-desc: root.pt
+        ? "Auto adapta ao uso; menor economiza Wi-Fi, maior melhora música."
+        : "Auto fits most uses; lower saves Wi-Fi, higher helps music.";
+    out property <string> quality-auto: root.pt ? "Auto" : "Auto";
+    out property <string> quality-low: root.pt ? "Baixa" : "Low";
+    out property <string> quality-medium: root.pt ? "Média" : "Medium";
+    out property <string> quality-high: root.pt ? "Alta" : "High";
+    out property <string> phone-mic-label: root.pt ? "Microfone do celular no PC" : "Phone microphone on PC";
+    out property <string> phone-mic-desc: root.pt
+        ? "O celular vira um microfone real no PC. O aplicativo Android pedirá permissão de microfone quando você ativar (nunca ao iniciar)."
+        : "The phone becomes a real microphone on the PC. The Android app requests mic permission only when you enable this (never at startup).";
+    out property <string> phone-mic-idle: root.pt ? "Desativado" : "Off";
+    out property <string> phone-mic-waiting: root.pt ? "Aguardando permissão…" : "Waiting for permission…";
+    out property <string> phone-mic-granted: root.pt ? "Permissão concedida" : "Permission granted";
+    out property <string> phone-mic-active: root.pt ? "Capturando" : "Capturing";
+    out property <string> phone-mic-denied: root.pt ? "Permissão negada" : "Permission denied";
+    out property <string> phone-mic-blocked: root.pt ? "Bloqueado — libere nas configurações do Android" : "Blocked — allow it in Android settings";
+    out property <string> phone-mic-error: root.pt ? "Erro de captura" : "Capture error";
+    out property <string> virtual-mic-prefix: root.pt ? "Dispositivo no PC: " : "PC device: ";
+    out property <string> virtual-mic-setup-note: root.pt
+        ? "No Windows, o microfone do celular usa o VB-CABLE, um cabo de áudio virtual da VB-Audio Software (donationware, contribuições são bem-vindas). Instale-o pelo site oficial e execute o instalador como administrador; o Cardboard++ detecta automaticamente. Nos aplicativos, escolha \"CABLE Output\" como microfone."
+        : "On Windows the phone microphone uses VB-CABLE, a virtual audio cable by VB-Audio Software (donationware, all participations are welcome). Install it from the official site and run its setup as administrator; Cardboard++ detects it automatically. In your apps, pick \"CABLE Output\" as the microphone.";
+    out property <string> virtual-mic-setup-btn: root.pt ? "Configurar o VB-CABLE…" : "Set up VB-CABLE…";
+    out property <string> bandwidth-label: root.pt ? "Gerenciamento de banda compartilhado" : "Shared bandwidth management";
+    out property <string> bandwidth-desc: root.pt
+        ? "Reserva banda para áudio/microfone e ajusta o bitrate do vídeo automaticamente conforme a rede."
+        : "Reserves bandwidth for audio/mic and adjusts the video bitrate automatically to the link.";
+    out property <string> monitor-label: root.pt ? "Monitor de rede contínuo" : "Continuous network monitor";
+    out property <string> monitor-desc: root.pt
+        ? "Mede taxa, RTT, perda e folga em tempo real, sem precisar de teste manual."
+        : "Measures bitrate, RTT, loss and headroom continuously — no manual test needed.";
+    out property <string> section-network: root.pt ? "Rede (tempo real)" : "Network (live)";
+    out property <string> net-no-data: root.pt ? "Sem dados ainda — conecte o celular." : "No data yet — connect the phone.";
+    out property <string> net-tx-label: root.pt ? "Envio PC→celular" : "PC→phone TX";
+    out property <string> net-rx-label: root.pt ? "Recebimento celular→PC" : "phone→PC RX";
+    out property <string> net-rtt-label: root.pt ? "RTT" : "RTT";
+    out property <string> net-jitter-label: root.pt ? "Jitter" : "Jitter";
+    out property <string> net-loss-label: root.pt ? "Perda (áudio)" : "Loss (audio)";
+    out property <string> net-underruns-label: root.pt ? "Underruns/min" : "Underruns/min";
+    out property <string> net-headroom-label: root.pt ? "Folga estimada" : "Estimated headroom";
+    out property <string> net-congested-tag: root.pt ? "Congestionado" : "Congested";
+    out property <string> chart-tx-title: root.pt ? "Envio total (kbps)" : "Total TX (kbps)";
+    out property <string> chart-rx-title: root.pt ? "Recebimento total (kbps)" : "Total RX (kbps)";
+    out property <string> chart-video-title: root.pt ? "Vídeo (kbps)" : "Video (kbps)";
+    out property <string> chart-audio-title: root.pt ? "Áudio envi. (kbps)" : "Audio TX (kbps)";
+    out property <string> chart-mic-title: root.pt ? "Microfone receb. (kbps)" : "Mic RX (kbps)";
+    out property <string> chart-camera-title: root.pt ? "Câmera receb. (kbps)" : "Camera RX (kbps)";
+    out property <string> chart-rtt-title: root.pt ? "RTT (ms)" : "RTT (ms)";
+
+    // ---- Important-event popup (separate OS window) -----------------------
+    public pure function alert-title(kind: string) -> string {
+        if (kind == "mic_permission_required") {
+            return root.pt ? "Permissão de microfone necessária" : "Microphone permission needed";
+        }
+        if (kind == "mic_permission_denied") {
+            return root.pt ? "Permissão de microfone negada" : "Microphone permission denied";
+        }
+        if (kind == "mic_permission_blocked") {
+            return root.pt ? "Microfone bloqueado nas configurações" : "Microphone blocked in settings";
+        }
+        if (kind == "audio_device_unavailable") {
+            return root.pt ? "Dispositivo de áudio indisponível" : "Audio device unavailable";
+        }
+        if (kind == "audio_init_failed") {
+            return root.pt ? "Falha ao iniciar o áudio" : "Audio initialization failed";
+        }
+        if (kind == "audio_stream_reset") {
+            return root.pt ? "Áudio reiniciado" : "Audio stream reset";
+        }
+        if (kind == "video_stream_reset") {
+            return root.pt ? "Vídeo reiniciado" : "Video stream reset";
+        }
+        if (kind == "virtual_mic_failure") {
+            return root.pt ? "Falha no microfone virtual" : "Virtual microphone failure";
+        }
+        if (kind == "virtual_mic_setup_required") {
+            return root.pt ? "VB-CABLE necessário para o microfone" : "VB-CABLE needed for the microphone";
+        }
+        if (kind == "connection_lost") {
+            return root.pt ? "Celular desconectado" : "Phone connection lost";
+        }
+        return root.pt ? "Aviso" : "Notice";
+    }
+    public pure function alert-body(kind: string) -> string {
+        if (kind == "mic_permission_required") {
+            return root.pt
+                ? "O microfone do celular está ativado no Bridge. No celular, aceite a permissão de microfone para continuar."
+                : "The phone microphone is enabled in the Bridge. On the phone, accept the microphone permission to continue.";
+        }
+        if (kind == "mic_permission_denied") {
+            return root.pt
+                ? "A permissão de microfone foi negada no celular. Vídeo e áudio continuam funcionando; ative novamente quando quiser."
+                : "The microphone permission was denied on the phone. Video and PC audio keep working; enable again any time.";
+        }
+        if (kind == "mic_permission_blocked") {
+            return root.pt
+                ? "A permissão foi negada permanentemente. Libere o microfone do aplicativo Cardboard++ nas configurações do Android e ative novamente."
+                : "The permission was permanently denied. Allow the microphone for the Cardboard++ app in Android settings, then enable again.";
+        }
+        if (kind == "audio_device_unavailable") {
+            return root.pt
+                ? "O dispositivo de saída de áudio do PC ficou indisponível. A captura será retomada automaticamente quando voltar."
+                : "The PC audio output device became unavailable. Capture resumes automatically when it returns.";
+        }
+        if (kind == "audio_init_failed") {
+            return root.pt
+                ? "Não foi possível iniciar o áudio (captura ou codificação). Detalhes no log; vídeo não é afetado."
+                : "Audio could not start (capture or encoding). See the log for details; video is unaffected.";
+        }
+        if (kind == "audio_stream_reset") {
+            return root.pt
+                ? "O fluxo de áudio do PC reiniciou (troca de dispositivo ou de rede). Áudio novo está chegando."
+                : "The PC audio stream reset (device or network change). Fresh audio is arriving.";
+        }
+        if (kind == "video_stream_reset") {
+            return root.pt
+                ? "O fluxo de vídeo reiniciou. O SteamVR vai enviar um quadro-chave automaticamente."
+                : "The video stream reset. SteamVR sends a keyframe automatically.";
+        }
+        if (kind == "virtual_mic_failure") {
+            return root.pt
+                ? "O microfone virtual (VB-CABLE no Windows / fonte no Linux) não pôde ser aberto. O Bridge tenta novamente sozinho; veja o detalhe abaixo."
+                : "The virtual microphone (VB-CABLE on Windows / audio source on Linux) could not be opened. The bridge keeps retrying; see the detail below.";
+        }
+        if (kind == "virtual_mic_setup_required") {
+            return root.virtual-mic-setup-note;
+        }
+        if (kind == "connection_lost") {
+            return root.pt
+                ? "A conexão com o celular caiu. Áudio e telemetria pausam até o aplicativo reconectar."
+                : "The phone dropped off the network. Audio and telemetry pause until the app reconnects.";
+        }
+        return "";
+    }
 }

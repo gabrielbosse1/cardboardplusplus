@@ -5,6 +5,9 @@
     <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="true"/>
     <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="true"/>
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Requested only after the user enables the phone microphone on the Bridge. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Wi-Fi multicast/lock and DHCP probing: getDhcpInfo() (NetworkUtils)
          throws SecurityException without ACCESS_WIFI_STATE, and the discovery
          socket needs MULTICAST for the PC's UDP announcements. -->
