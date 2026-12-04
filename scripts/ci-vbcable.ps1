@@ -13,15 +13,18 @@
 
   Actions:
     Fetch      download + verify + expand the pinned package, report contents,
-               INF identity and Authenticode status
+               INF identity and Authenticode status. With VBCABLE_FROM_GUIDE=1
+               the package is the file the bridge's in-app guide downloaded
+               (path in $env:RUNNER_TEMP\guide-package.txt), still checked
+               against the pinned SHA-256, so CI installs exactly that file
     Install    silent install (-i -h) after trusting VB-Audio's publisher
                certificate *on the CI runner only*, then wait for endpoints
     Uninstall  silent uninstall (-u -h), then wait for the endpoints to go
     SetFormat  set the "CABLE Input" shared-mode device format (Rate,
                Channels) the way the Sound control panel stores it, restarting
                the Windows Audio service
-    Test       run one #[ignore]d scenario of tests/windows_vbcable.rs and
-               fail unless exactly one test ran and passed
+    Test       run one #[ignore]d scenario of tests/<Suite>.rs (default
+               windows_vbcable) and fail unless exactly one test ran and passed
 #>
 param(
     [Parameter(Mandatory)][ValidateSet('Fetch', 'Install', 'Uninstall', 'SetFormat', 'Test')][string]$Action,
@@ -32,8 +35,10 @@ param(
     [int]$Channels = 2,
     [string]$Name,
     [string]$Expect = 'present',
-    [string]$Mix = ''
+    [string]$Mix = '',
+    [ValidateSet('windows_vbcable', 'windows_vbcable_setup')][string]$Suite = 'windows_vbcable'
 )
+$GuidePackageFile = Join-Path $env:RUNNER_TEMP 'guide-package.txt'
 $ErrorActionPreference = 'Stop'
 
 function Note([string]$title, [string]$msg) {
@@ -76,7 +81,14 @@ switch ($Action) {
         if (-not $Url -or -not $Sha256) { throw 'VBCABLE_URL and VBCABLE_SHA256 must be set' }
         New-Item -ItemType Directory -Force -Path $Dir | Out-Null
         $zip = Join-Path $Dir (Split-Path $Url -Leaf)
-        Invoke-WebRequest -Uri $Url -OutFile $zip -UseBasicParsing
+        if ($env:VBCABLE_FROM_GUIDE -eq '1') {
+            if (-not (Test-Path $GuidePackageFile)) { throw 'VBCABLE_FROM_GUIDE=1 but the guide scenario recorded no downloaded package' }
+            $guideZip = (Get-Content $GuidePackageFile -Raw).Trim()
+            Copy-Item -LiteralPath $guideZip -Destination $zip -Force
+            Note 'VB-CABLE package source' "the file the bridge's in-app guide downloaded and verified: $guideZip"
+        } else {
+            Invoke-WebRequest -Uri $Url -OutFile $zip -UseBasicParsing
+        }
         $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
         $size = (Get-Item $zip).Length
         Note 'VB-CABLE package' "$Url $size bytes sha256 $hash"
@@ -149,10 +161,12 @@ switch ($Action) {
         $env:CBPP_VBCABLE_EXPECT = $Expect
         $env:CBPP_VBCABLE_IDS_FILE = Join-Path $env:RUNNER_TEMP 'vbcable-ids.txt'
         $env:CBPP_VBCABLE_SETUP = Join-Path $Dir 'pkg\VBCABLE_Setup_x64.exe'
+        $env:CBPP_GUIDE_DATA = Join-Path $env:RUNNER_TEMP 'guide-data'
+        $env:CBPP_GUIDE_PACKAGE_FILE = $GuidePackageFile
         if ($Mix) { $env:CBPP_VBCABLE_EXPECT_MIX = $Mix } else { Remove-Item Env:CBPP_VBCABLE_EXPECT_MIX -ErrorAction SilentlyContinue }
         $log = Join-Path $env:RUNNER_TEMP "vbcable-$Name.log"
         $ErrorActionPreference = 'Continue'
-        cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test windows_vbcable -- `
+        cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test $Suite -- `
             --ignored --exact $Name --nocapture --test-threads=1 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
         $status = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'

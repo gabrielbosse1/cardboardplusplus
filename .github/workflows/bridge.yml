@@ -264,7 +264,7 @@ jobs:
 
     - name: Build the VB-CABLE integration tests
       shell: pwsh
-      run: cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test windows_vbcable --no-run
+      run: cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test windows_vbcable --test windows_vbcable_setup --no-run
 
     - name: Start the Windows audio services
       # Hosted runners ship with the audio stack stopped and no endpoints.
@@ -295,10 +295,29 @@ jobs:
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name vbcable_absent_reports_install_hint -Expect absent
 
+    # The in-app guide against the real network (tests/windows_vbcable_setup.rs):
+    # the bridge's own WinHTTP download from the official page into
+    # Downloads\Cardboard++, pinned SHA-256 + Authenticode "BUREL VINCENT",
+    # installer opened only on the click. Fetch below then installs exactly
+    # the file the guide downloaded.
+    - name: "Scenario: guide downloads + verifies the official package (real network)"
+      id: guide
+      if: matrix.set == 'core'
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Suite windows_vbcable_setup -Name guide_downloads_verifies_and_opens_only_on_click -Expect absent
+
+    - name: "Scenario: Authenticode accepts only VB-Audio's signer; tampering refused"
+      if: ${{ !cancelled() && matrix.set == 'core' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Suite windows_vbcable_setup -Name signatures_accept_only_vb_audio_and_tampering_is_refused -Expect absent
+
     - name: Fetch VB-CABLE (pinned VB-Audio package)
       id: fetch
       if: ${{ !cancelled() }}
       shell: pwsh
+      env:
+        # core: install the package the guide downloaded (re-checked against the pin)
+        VBCABLE_FROM_GUIDE: ${{ matrix.set == 'core' && '1' || '' }}
       run: ./scripts/ci-vbcable.ps1 -Action Fetch
 
     - name: VB-CABLE signature status (Windows 10/11 x64 driver)
@@ -316,6 +335,11 @@ jobs:
       if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
       shell: pwsh
       run: ./scripts/ci-vbcable.ps1 -Action Test -Name vbcable_pair_is_discovered_by_metadata
+
+    - name: "Scenario: guide reports the installed cable (detection only)"
+      if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
+      shell: pwsh
+      run: ./scripts/ci-vbcable.ps1 -Action Test -Suite windows_vbcable_setup -Name guide_reports_the_installed_cable
 
     - name: "Scenario: phone mic -> bridge -> CABLE Input -> CABLE Output -> ffmpeg (definitive)"
       if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.set == 'core' }}
