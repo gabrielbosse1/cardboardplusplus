@@ -223,42 +223,65 @@ jobs:
     - name: Emulator failure annotations
       if: failure()
       run: |
-        logcat=/tmp/cbpp-e2e-reports/emulator-logcat.txt
-        if [ -f "$logcat" ]; then
-          grep -a -m 30 -E 'F DEBUG' "$logcat" | while IFS= read -r line; do echo "::error::tombstone ${line:0:220}"; done
-          grep -a -m 6 -E 'FATAL EXCEPTION|Fatal signal|has died|Killing [0-9]+|ANR in|Start proc.*cardboard|Process crashed' "$logcat" | while IFS= read -r line; do echo "::error::logcat ${line:0:220}"; done
-          tail_line=$(tail -n 25 "$logcat" | tr '\n' '|' | head -c 1800)
-          if [ -n "$tail_line" ]; then echo "::error::logcat-tail ${tail_line}"; fi
-        fi
-        for f in /tmp/cbpp-connected.log /tmp/cbpp-host-audio.log; do
-          [ -f "$f" ] || continue
-          grep -a -m 6 -E 'FAILED|AssertionError|AssertionFailedError|INSTRUMENTATION|Process crashed|panicked' "$f" | while IFS= read -r line; do echo "::error::${line:0:220}"; done
-        done
-        find /tmp/cbpp-e2e-reports -name '*.xml' 2>/dev/null | while IFS= read -r x; do
-          python3 - "$x" <<'PY'
-        import sys, xml.etree.ElementTree as ET
-        root = ET.parse(sys.argv[1]).getroot()
-        for case in root.iter("testcase"):
-            for tag in ("failure", "error"):
-                node = case.find(tag)
-                if node is None:
+        python3 - <<'PY'
+        import glob
+        import os
+        import re
+        import xml.etree.ElementTree as ET
+
+        lines = []
+
+        def add(tag, items, limit=None):
+            picked = items if limit is None else items[:limit]
+            for item in picked:
+                text = " ".join(str(item).split())
+                if text:
+                    lines.append(f"[{tag}] {text}")
+
+        try:
+            # Native crash: signal header plus top backtrace frames.
+            for path in (
+                "/tmp/cbpp-e2e-reports/tombstone.txt",
+                "/tmp/cbpp-e2e-reports/all-logcat.txt",
+                "/tmp/cbpp-e2e-reports/emulator-logcat.txt",
+            ):
+                if not os.path.isfile(path):
                     continue
-                detail = (node.get("message") or "").strip() or (node.text or "").strip()
-                if not detail:
-                    detail = ET.tostring(case, encoding="unicode")
-                head = " | ".join(part.strip() for part in detail.splitlines()[:6])
-                print(f"::error title={case.get('classname')}.{case.get('name')} {tag}::{head[:400]}")
+                with open(path, "r", errors="ignore") as fh:
+                    content = fh.read()
+                add("sig", [l for l in content.splitlines()
+                            if "signal 11" in l or "signal 6" in l or "name: " in l], 4)
+                frames = [l for l in content.splitlines() if re.search(r"#\d{2} pc ", l)]
+                add("bt", frames, 16)
+                if frames:
+                    break
+
+            # Instrumentation XML failure text.
+            for path in sorted(glob.glob("/tmp/cbpp-e2e-reports/**/*.xml", recursive=True)):
+                try:
+                    root = ET.parse(path).getroot()
+                except Exception:
+                    continue
+                for case in root.iter("testcase"):
+                    for tag in ("failure", "error"):
+                        node = case.find(tag)
+                        if node is None:
+                            continue
+                        detail = (node.get("message") or "").strip() or (node.text or "").strip()
+                        if not detail:
+                            detail = ET.tostring(case, encoding="unicode")
+                        add("test", [f"{case.get('classname')}.{case.get('name')} {tag}: {detail[:600]}"])
+
+            # Gradle log tail for surrounding failure context.
+            for path in ("/tmp/cbpp-connected-phase2.log", "/tmp/cbpp-connected.log"):
+                if os.path.isfile(path):
+                    with open(path, "r", errors="ignore") as fh:
+                        add("gradle", fh.readlines()[-10:])
+                    break
+        except Exception as exc:
+            lines.append(f"[diag-error] {exc}")
+
+        message = "\n".join(lines)[:14000] or "no emulator diagnostics captured"
+        encoded = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error title=Emulator failure diagnostics::{encoded}")
         PY
-        done
-        crashbuf=/tmp/cbpp-e2e-reports/crash-logcat.txt
-        if [ -f "$crashbuf" ]; then
-          head -n 8 "$crashbuf" | while IFS= read -r line; do echo "::error::crashbuf ${line:0:220}"; done
-        fi
-        events=/tmp/cbpp-e2e-reports/events-logcat.txt
-        if [ -f "$events" ]; then
-          grep -a -m 4 -E 'am_proc_died|am_kill|am_crash|am_anr' "$events" | while IFS= read -r line; do echo "::error::events ${line:0:220}"; done
-        fi
-        dropbox=/tmp/cbpp-e2e-reports/dropbox.txt
-        if [ -f "$dropbox" ]; then
-          grep -a -m 2 -E 'data_app_crash|data_app_native_crash|SYSTEM TOMBSTONE|FATAL EXCEPTION' "$dropbox" | while IFS= read -r line; do echo "::error::dropbox ${line:0:220}"; done
-        fi
