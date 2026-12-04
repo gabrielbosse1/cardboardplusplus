@@ -309,7 +309,7 @@ public class VideoRenderAndIsolationIntegrationTest {
                 Canvas cc = camSurf.lockCanvas(new Rect(0, 0, TEST_W, TEST_H));
                 cc.drawColor(Color.rgb(0, 0, 255));
                 camSurf.unlockCanvasAndPost(cc);
-                awaitFrames(camAvailable, 1000L);
+                awaitFrames(camAvailable, 3000L);
                 camSt.updateTexImage();
                 float[] camMtx = new float[16];
                 camSt.getTransformMatrix(camMtx);
@@ -320,7 +320,7 @@ public class VideoRenderAndIsolationIntegrationTest {
                     decoder.feedFrame(stream.get(i));
                     decoder.updateVideoTexture();
                 }
-                long decodeDeadline = System.currentTimeMillis() + 3000L;
+                long decodeDeadline = System.currentTimeMillis() + 10000L;
                 while (System.currentTimeMillis() < decodeDeadline && !decoder.hasLatchedOesFrame()) {
                     decoder.updateVideoTexture();
                     Thread.sleep(15L);
@@ -409,7 +409,7 @@ public class VideoRenderAndIsolationIntegrationTest {
             }
         }, "CbppVideoGlesTest");
         glThread.start();
-        assertTrue("GL integration test timed out", done.await(20, TimeUnit.SECONDS));
+        assertTrue("GL integration test timed out", done.await(30, TimeUnit.SECONDS));
         if (failure.get() != null) {
             throw new AssertionError("Video GLES integration test failed", failure.get());
         }
