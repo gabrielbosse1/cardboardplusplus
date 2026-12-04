@@ -328,6 +328,12 @@ impl HandSlots {
     /// claimed by proximity, initialized by image side, corrected only by
     /// a confident cross-hand swap (latched, logged).
     pub fn update(&mut self, detections: &[DetectedHand]) -> (Vec<TrackedHand>, Vec<String>) {
+        // Reject before filtering: one NaN poisons the adaptive history forever.
+        // Missing/low-confidence observations leave the driver's last skeleton
+        // untouched until its existing tracking timeout; actions release sooner.
+        let valid:Vec<_>=detections.iter().filter(|d| d.score.is_finite() && d.score>=0.5
+            && d.landmarks.iter().chain(&d.world_landmarks).all(|p|p.x.is_finite() && p.y.is_finite() && p.z.is_finite())).cloned().collect();
+        let detections=valid.as_slice();
         self.frame += 1;
         let mut warnings = Vec::new();
 
@@ -450,7 +456,10 @@ impl HandSlots {
                             z: slot.smooth_world[i][2],
                         };
                     }
-                    if let Some(pn) = palm_plane_normal(&filtered) {
+                    if let Some(mut pn) = palm_plane_normal(&filtered) {
+                        if slot.has_palm && pn.iter().zip(slot.smooth_palm).map(|(a,b)|a*b).sum::<f32>()<0. {
+                            pn=pn.map(|v|-v);
+                        }
                         if !slot.has_palm {
                             slot.smooth_palm = pn;
                             slot.has_palm = true;
