@@ -329,8 +329,8 @@ static void test_device_identity_has_no_gamepad_fallback() {
             assert(id.controller_type && id.controller_type[0] != '\0');
             assert(strcmp(id.controller_type, "steamcontroller") != 0);
             assert(id.input_profile && strstr(id.input_profile, "input/") != nullptr);
-            int expected_role = hand == 0 ? TrackedControllerRole_LeftHand
-                                         : TrackedControllerRole_RightHand;
+            int expected_role = hand == 0 ? vr::TrackedControllerRole_LeftHand
+                                         : vr::TrackedControllerRole_RightHand;
             assert(id.role == expected_role);
         }
     }
