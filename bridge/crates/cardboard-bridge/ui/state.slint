@@ -141,6 +141,16 @@ export global BridgeState {
     callback input-preset-delete();
     callback input-preset-export();
     callback input-preset-import();
+    // Structural Full-ownership hint: the non-blocking tooltip next to every
+    // skeleton-locked binding row. Token = hand*32+target+1, -1 = section
+    // header, 0 = closed. Hover opens unpinned (closes when the pointer
+    // leaves the trigger); click/keyboard pins it until Escape, another
+    // trigger or a capabilities change.
+    in-out property <bool> input-info-open: false;
+    in-out property <bool> input-info-pinned: false;
+    in-out property <int> input-info-token: 0;
+    in-out property <length> input-info-x: 0px;
+    in-out property <length> input-info-y: 0px;
     in-out property <length> editor-anchor-x: 0px;
     in-out property <length> editor-anchor-y: 0px;
     in-out property <length> editor-anchor-w: 0px;

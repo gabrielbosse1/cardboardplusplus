@@ -210,6 +210,12 @@ export global I18n {
     out property <string> input-preset-applied: root.pt ? "Predefinição aplicada" : "Preset applied";
     out property <string> input-preset-saved: root.pt ? "Predefinição salva" : "Preset saved";
     out property <string> input-preset-deleted: root.pt ? "Predefinição excluída" : "Preset deleted";
+    // Structural Full-ownership affordance: rows disabled while Full is on.
+    out property <string> input-skeleton-inactive: root.pt ? "inativa — o esqueleto controla a entrada" : "inactive — skeleton owns input";
+    out property <string> input-full-info: root.pt
+        ? "O rastreamento completo dos dedos está ativo. Apps como o VRChat leem cliques e pegadas diretamente do esqueleto da mão. Ativar estes vínculos exporia uma segunda interface de entrada e causaria cliques/pegadas duplicados. Eles ficam desativados automaticamente; desligue o rastreamento completo dos dedos para usar vínculos estilo controle."
+        : "Full finger tracking is active. Apps like VRChat read clicks and grabs directly from the hand skeleton. Enabling these bindings would expose a second input interface and cause double clicks/grabs. They are disabled automatically; turn off Full finger tracking to use controller-style bindings.";
+    out property <string> input-info-label: root.pt ? "Por que este vínculo está desativado?" : "Why is this binding disabled?";
     out property <string> input-waiting: root.pt ? "Aguardando mãos. Ative o rastreamento e mostre uma mão à câmera para testar." : "Waiting for hands. Enable hand tracking and show a hand to the camera to test.";
     out property <string> input-offline: root.pt ? "Driver desconectado. As alterações ficam salvas e serão aplicadas ao reconectar." : "Driver offline. Changes are saved and apply on reconnect.";
     out property <string> input-undo: root.pt ? "Desfazer" : "Undo";

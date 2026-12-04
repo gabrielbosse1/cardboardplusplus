@@ -213,7 +213,10 @@ No Android sender or telemetry hot-path change is needed for a bridge-only tag.
   changing the algorithm. Compare grip-limit tables to the generated fist.
 - Keep the knuckles SVG/hover-token anchor. Add locked-on Bindings info and
   independent capability rows, every target's two-way row/part selection,
-  per-hand curl bars and firing/suppression indication. Extend i18n EN + PT.
+  per-hand curl bars and live firing indication. While Full is on, the
+  structural-ownership rows render disabled (grayed, blue info icon, tooltip,
+  "inactive — skeleton owns input" badge) instead of suppression badges.
+  Extend i18n EN + PT.
   Warn on overlapping gestures and Full + synthesized gameplay inputs.
 
 ## Delivery gates

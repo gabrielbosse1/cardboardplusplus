@@ -88,6 +88,15 @@ def main():
     check(len(set(tokens)) == 50, "hover tokens collide")
     for required in ["input-capabilities", "diagram-select", "input-options", "input-live", "FocusScope", "Theme.ok-subtle"]:
         check(required in controls, f"missing Controls interaction {required}")
+    # Structural Full-ownership UI: skeleton-locked rows stay visible but
+    # disabled, with a theme-blue drawn info icon and a localized explanation.
+    check("icons/info.svg" in combined_slint, "info.svg icon must exist and be referenced")
+    check("skeleton-locked: BridgeState.input-full && !(idx == 12 || idx == 13 || idx >= 20)"
+          in controls, "lock must exempt system rows and curl telemetry only")
+    check("InputInfoTip" in controls and "InputInfoTip" in (UI_DIR / "app.slint").read_text(encoding="utf-8"),
+          "ownership explanation tooltip must be exported and mounted")
+    check("Theme.accent" in controls.split("info.svg")[-1][:400]
+          or "colorize: Theme.accent" in controls, "info icon must use the theme accent blue")
 
     # 2. Load Slint UI and verify exported components
     mod = slint.load_file(str(UI_DIR / "app.slint"))
@@ -336,6 +345,21 @@ def main():
     bs.input_preset_apply("opengloves")
     check(applied == ["opengloves"], f"preset apply dispatch mismatch: {applied}")
     check(bs.input_preset_draft == "my preset", "preset draft roundtrip failed")
+
+    # 11c'. Structural Full-ownership surface: localized explanation +
+    # inactive badge (EN/PT), and the info tip state lives on BridgeState.
+    for prop in ("input_info_open", "input_info_pinned", "input_info_token", "input_info_x", "input_info_y"):
+        check(prop in bs_attrs, f"BridgeState missing info-tip property `{prop}`")
+    bs.language = "en"
+    en_info = win.I18n.input_full_info
+    en_inactive = win.I18n.input_skeleton_inactive
+    check("second input interface" in en_info and "turn off Full finger tracking" in en_info,
+          "EN explanation must name the problem and the recovery")
+    bs.language = "pt-BR"
+    check(win.I18n.input_full_info != en_info and "esqueleto" in win.I18n.input_full_info,
+          "ownership explanation must be localized (PT)")
+    check(win.I18n.input_skeleton_inactive != en_inactive, "inactive badge must be localized")
+    bs.language = "en"
 
     # 11d. Link/unlink icons exist (section 8) AND are wired into the UI.
     check("icons/link.svg" in combined_slint, "link.svg not referenced by any .slint file")

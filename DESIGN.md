@@ -157,3 +157,37 @@ could not fetch its engine from the sandbox's blocked release-assets host;
 context/document/extract and critique/audit/polish/harden/adapt/clarify are
 performed from the skill references against the incumbent sources and CI
 renders, not claimed as an executed detector pass.
+
+## Controls refinement — structural Full-ownership affordance (v2)
+
+Operate-mode refinement of the same incumbent world; no new tokens, colors or
+patterns were introduced. Contract additions:
+
+- Presets are target VR apps only (VRChat — shipped default, ALVR-style,
+  OpenGloves-compatible; localized menu labels, raw ids for user presets).
+  Capability states live in the toggles, never the preset menu.
+- Full single-interface ownership is structural. While Full finger tracking is
+  on, every gesture-derived binding row (all targets except System click/touch
+  and the five curl telemetry rows) renders as a real disabled state:
+  `Theme.control-disabled` surface, disabled text tokens, no live bar, chevron
+  replaced by the drawn `icons/info.svg` in `Theme.accent`. Rows stay visible
+  and remain accessible-enabled (their remaining action is the explanation).
+- The blue info icon opens `InputInfoTip`, a non-blocking popover in the
+  Gesture Editor's popover language (popover-bg/border/radius-lg, 380px,
+  word-wrapped, clamped to the window). Hover opens it unpinned (it closes
+  when the pointer leaves the trigger); click or keyboard Space/Enter pins it;
+  Escape, another trigger, or a capabilities change dismisses it. The tooltip
+  copy names the problem and the recovery, EN + PT.
+- The bindings section header carries the same icon while Full is on, so the
+  explanation is reachable without hunting a grayed row.
+- Re-enabling (Full off) restores rows immediately; stored bindings are never
+  cleared by capability changes, so no data loss is possible.
+
+Impeccable pass (manual reference flow, launcher engine blocked as above):
+critique/audit/polish/harden were applied to the changed surface only —
+P0 fixed (locked rows must not be accessibility-disabled: the explanation is
+their remaining action), P1 fixed (unpinned tips re-anchor when moving between
+row icons; the editor closes when the edited row becomes locked). Contrast
+relies on the existing AA-verified text tokens; the icon is drawn SVG in the
+alert.svg stroke language, never a Unicode glyph; evidence via the CI render
+harness at both shipped sizes, EN/PT, both themes, tooltip-open included.

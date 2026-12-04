@@ -4,7 +4,7 @@ import { I18n } from "i18n.slint";
 import { ActionButton } from "widgets.slint";
 import { StreamPage } from "stream_page.slint";
 import { HandPage } from "hand_page.slint";
-import { ControlsPage, GestureEditor } from "controls_page.slint";
+import { ControlsPage, GestureEditor, InputInfoTip } from "controls_page.slint";
 import { GeneralPage } from "general_page.slint";
 import { WizardWindow } from "wizard.slint";
 import { AlertPopup } from "popup.slint";
@@ -314,6 +314,13 @@ export component MainWindow inherits Window {
             x: Math.clamp(BridgeState.editor-anchor-x, 24px, root.width - self.width - 24px);
             y: Math.clamp(BridgeState.editor-anchor-y + 6px, 56px, root.height - self.height - 20px);
         }
+    }
+
+    // Structural Full-ownership explanation (non-blocking tooltip anchored to
+    // a skeleton-locked row or the bindings section header).
+    if BridgeState.current-tab == 2 && BridgeState.input-info-open : info-tip := InputInfoTip {
+        x: Math.clamp(BridgeState.input-info-x, 24px, root.width - self.width - 24px);
+        y: Math.clamp(BridgeState.input-info-y + 6px, 56px, root.height - self.height - 20px);
     }
 
     // SteamVR restart-required modal. Application-level and dismissible

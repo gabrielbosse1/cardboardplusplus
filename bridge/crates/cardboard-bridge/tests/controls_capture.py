@@ -23,20 +23,24 @@ from PIL import Image, ImageGrab
 UI = pathlib.Path(__file__).resolve().parents[1] / 'ui'
 OUT = pathlib.Path('controls-captures')
 OUT.mkdir(exist_ok=True)
-CASES = [(1180, 760, 'en', 'black'), (1180, 760, 'pt-BR', 'white'),
-         (900, 600, 'en', 'white'), (900, 600, 'pt-BR', 'black')]
+# (width, height, lang, theme, full_on, info_open). The structural
+# Full-ownership state renders in both themes/languages at the large size
+# (grayed rows + blue info icon, one with the explanation tooltip open); the
+# small sizes keep Full off so the enabled rows stay covered too.
+CASES = [(1180, 760, 'en', 'black', True, True), (1180, 760, 'pt-BR', 'white', True, False),
+         (900, 600, 'en', 'white', False, False), (900, 600, 'pt-BR', 'black', False, False)]
 # Only these two go through the annotation channel (annotation budget).
 NOTICE_CASES = {(1180, 760, 'en', 'black'), (900, 600, 'en', 'white')}
 source = (UI / 'app.slint').read_text()
 manifest, stats, thumbs = {}, [], {}
-for width, height, lang, theme in CASES:
+for width, height, lang, theme, full_on, info_open in CASES:
     temp = UI / '.controls-capture.slint'
     temp.write_text(source.replace('preferred-width: 1180px;', f'preferred-width: {width}px;')
                     .replace('preferred-height: 760px;', f'preferred-height: {height}px;'))
     mod = slint.load_file(str(temp))
     win = mod.MainWindow(); s = win.BridgeState
     s.current_tab = 2; s.language = lang; s.theme_name = theme; s.settings_status = 'ready'
-    s.input_full = False; s.input_capacitive = True; s.input_tracked = True
+    s.input_full = full_on; s.input_capacitive = not full_on; s.input_tracked = True
     s.input_live = slint.ListModel([0.8 if i in [0, 11, 20, 21, 22, 23, 24, 26] else 0. for i in range(50)])
     try:
         s.input_preset_options = slint.ListModel([
@@ -48,6 +52,10 @@ for width, height, lang, theme in CASES:
         s.input_preset_current_builtin = True
         s.input_preset_status_key = 1
         s.input_preset_status_detail = 'vrchat'
+        s.input_info_open = info_open
+        s.input_info_token = 1
+        s.input_info_x = 240
+        s.input_info_y = 320
     except Exception:
         pass  # struct-model API varies; empty dropdown still renders
     s.row_summary = lambda h, t, g: 'Pinch'

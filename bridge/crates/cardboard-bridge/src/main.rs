@@ -624,7 +624,20 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     }
     {
         let core=core.clone();let weak=ui.as_weak();
-        ui.global::<BridgeState>().on_input_capabilities(move|c,f| {core.input_caps(c,f);if let Some(u)=weak.upgrade(){push_input_state(&core,&u.global::<BridgeState>());}});
+        ui.global::<BridgeState>().on_input_capabilities(move|c,f| {
+            core.input_caps(c,f);
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                // Enabling Full locks the gesture-derived rows: close the
+                // editor if the row being edited just became locked (its
+                // binding is preserved and re-enables when Full turns off).
+                if f {
+                    let t=s.get_sel_target();
+                    if !(t==12||t==13||t>=20) {s.set_editor_open(false);}
+                }
+                s.set_input_info_open(false);s.set_input_info_pinned(false);
+                push_input_state(&core,&s);
+            }
+        });
     }
     {
         let core=core.clone();let weak=ui.as_weak();
@@ -725,7 +738,12 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
         let weak=ui.as_weak();
         ui.global::<BridgeState>().on_diagram_select(move|hand,part| {
             if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
-                let rows:Vec<i32>=(0..25).filter(|&t|gestures::GestureStore::target_part(t)==part).collect();
+                // Structural Full-ownership: skeleton-locked rows (everything
+                // except system 12/13 and curls 20..24) are skipped while
+                // Full is active so the editor never opens on a locked row.
+                let full=s.get_input_full();
+                let rows:Vec<i32>=(0..25).filter(|&t|gestures::GestureStore::target_part(t)==part)
+                    .filter(|&t|!full||(t==12||t==13||t>=20)).collect();
                 let next=if s.get_sel_hand()==hand && s.get_input_has_selection() {
                     rows.iter().position(|&t|t==s.get_sel_target()).map(|i|rows[(i+1)%rows.len()])
                 }else{None};
