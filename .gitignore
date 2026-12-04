@@ -56,3 +56,4 @@ venv/
 
 # Generated Vulkan SPIR-V headers (scripts/build-spirv.ps1)
 driver_cardboardplusplus/include/shaders/spirv/
+.cache/
