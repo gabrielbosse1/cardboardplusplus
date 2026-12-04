@@ -803,6 +803,7 @@ impl AppCore {
         {
             let mut s = state.lock().expect("state lock");
             s.gestures = crate::gestures::GestureStore::load();
+            s.input_presets = crate::gestures::PresetLibrary::load();
             s.push_log(format!("bridge build {}", bridge_core::driver_install::BUILD_COUNT));
             s.push_log(format!(
                 "driver discovery: sending BRIDGE_HELLO on udp {DRIVER_DISCOVERY_PORT} (waits for BRIDGE_ACK protocol support)"
@@ -1385,6 +1386,84 @@ impl AppCore {
     }
     pub fn input_caps(&self,capacitive:bool,full:bool,suppress:bool) {
         self.input_change(|s| {s.capacitive=capacitive;s.full=full;s.suppress=suppress;});
+    }
+
+    /// Applies a built-in or user-saved preset by name. Restart/live parity:
+    /// both paths produce the same store (`builtin_preset` for built-ins, the
+    /// persisted library for customs). Pushes undo and autosaves.
+    pub fn input_preset_apply(&self,name:&str)->Result<(),String> {
+        if let Ok(mut s)=self.state.lock() {
+            let store=gestures::builtin_preset(name)
+                .map(Ok)
+                .unwrap_or_else(|| s.input_presets.get(name).ok_or_else(|| "unknown preset".to_string()))?;
+            let before=s.gestures.clone();
+            s.gestures=store;
+            if s.gestures!=before {
+                s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
+                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            }
+            return Ok(());
+        }
+        Err("state lock".into())
+    }
+
+    /// Dropdown content: (name, is_builtin) plus the currently applied preset
+    /// name. Built from the in-memory library — no disk IO on the UI tick.
+    pub fn input_presets_ui(&self)->(Vec<(String,bool)>,String) {
+        let s=self.state.lock().unwrap();
+        let mut names:Vec<(String,bool)>=gestures::BUILTIN_PRESETS.iter().map(|n|((*n).to_string(),true)).collect();
+        names.extend(s.input_presets.presets.iter().map(|p|(p.name.clone(),false)));
+        (names,s.gestures.preset.clone())
+    }
+
+    /// Saves the current store as a named custom preset and makes it current.
+    pub fn input_preset_save_as(&self,name:&str)->Result<(),String> {
+        let name=gestures::valid_preset_name(name)?;
+        if let Ok(mut s)=self.state.lock() {
+            let mut store=s.gestures.clone();store.preset=name.clone();
+            s.input_presets.upsert(store)?;
+            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            s.gestures.preset=name;
+            s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            return Ok(());
+        }
+        Err("state lock".into())
+    }
+
+    /// Deletes a custom preset. If it was the current one the store is marked
+    /// `custom` (its content stays applied until something else is applied).
+    pub fn input_preset_delete(&self,name:&str)->Result<bool,String> {
+        if let Ok(mut s)=self.state.lock() {
+            let removed=s.input_presets.remove(name)?;
+            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            if removed && s.gestures.preset==name {
+                s.gestures.preset="custom".into();
+                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            }
+            return Ok(removed);
+        }
+        Err("state lock".into())
+    }
+
+    /// Export/import share one transfer file under the temp dir, mirroring the
+    /// settings profile Import/Export buttons (no file dialog in the hub UI).
+    pub fn input_preset_export(&self)->Result<(usize,String),String> {
+        let path=input_presets_transfer_path();
+        if let Ok(s)=self.state.lock() {
+            let n=s.input_presets.export_to(Some(&s.gestures),&path).map_err(|e|e.to_string())?;
+            return Ok((n,path.display().to_string()));
+        }
+        Err("state lock".into())
+    }
+
+    pub fn input_preset_import(&self)->Result<(usize,usize),String> {
+        let path=input_presets_transfer_path();
+        if let Ok(mut s)=self.state.lock() {
+            let (imported,skipped)=s.input_presets.import_from(&path)?;
+            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            return Ok((imported,skipped));
+        }
+        Err("state lock".into())
     }
     pub fn input_options(&self,hand:i32,target:i32)->crate::gestures::Binding {
         self.state.lock().map(|s|s.gestures.bindings[hand.clamp(0,1) as usize][target.clamp(0,24) as usize]).unwrap_or_default()
@@ -2051,6 +2130,11 @@ fn steamvr_drivers_dir() -> String {
 #[cfg(windows)]
 fn steamvr_root() -> String {
     paths::steamvr_root_from_drivers_dir(&steamvr_drivers_dir())
+}
+/// Shared input-preset transfer file for the Export/Import buttons (same
+/// pattern as the settings profile transport in main.rs).
+fn input_presets_transfer_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("cbpp-input-presets.json")
 }
 /// Installed driver artifact: <slot>/bin/win64/<dll> or bin/linux64/<so>.
 /// Presence of this file drives the install pill.

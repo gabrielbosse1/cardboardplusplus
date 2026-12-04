@@ -303,7 +303,35 @@ def main():
             f"main.rs missing on_{cb} handler",
         )
 
-    # 11c. Link/unlink icons exist (section 8) AND are wired into the UI.
+    # 11c. Preset FFI parity: dropdown model + staged draft + five actions
+    #      (apply/save-as/delete/export/import) with main.rs handlers.
+    for prop in ("input_preset_options", "input_preset_index", "input_preset_current_builtin",
+                 "input_preset_draft", "input_preset_status_key", "input_preset_status_detail"):
+        check(prop in bs_attrs, f"BridgeState missing preset property `{prop}`")
+    for cb in ("input_preset_apply", "input_preset_save_as", "input_preset_delete",
+               "input_preset_export", "input_preset_import"):
+        check(cb in bs_attrs, f"BridgeState missing preset callback `{cb}`")
+        check(re.search(rf"\.on_{cb}\s*\(", rs_src) is not None, f"main.rs missing on_{cb} handler")
+    try:
+        bs.input_preset_options = slint.ListModel([
+            {"id": "vrchat_safe", "label": "", "detail": "builtin", "enabled": True},
+            {"id": "my preset", "label": "", "detail": "custom", "enabled": True},
+        ])
+        check(len(list(bs.input_preset_options)) == 2, "preset option roundtrip failed")
+    except Exception:
+        # Struct-model construction differs across Slint Python builds; the
+        # binding contract is asserted by the Rust preset tests instead.
+        print("NOTE: preset option model roundtrip skipped (python struct API)")
+    bs.input_preset_index = 1
+    bs.input_preset_current_builtin = False
+    bs.input_preset_draft = "my preset"
+    applied = []
+    bs.input_preset_apply = lambda name: applied.append(name)
+    bs.input_preset_apply("alvr")
+    check(applied == ["alvr"], f"preset apply dispatch mismatch: {applied}")
+    check(bs.input_preset_draft == "my preset", "preset draft roundtrip failed")
+
+    # 11d. Link/unlink icons exist (section 8) AND are wired into the UI.
     check("icons/link.svg" in combined_slint, "link.svg not referenced by any .slint file")
     check("icons/unlink.svg" in combined_slint, "unlink.svg not referenced by any .slint file")
 

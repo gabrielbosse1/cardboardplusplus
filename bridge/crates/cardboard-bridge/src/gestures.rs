@@ -244,7 +244,7 @@ impl GestureStore {
         Ok(())
     }
     pub fn driver_profile(&self)->serde_json::Value {
-        let id=if ["default","vrchat_safe","opengloves","controller_only"].contains(&self.preset.as_str()) {self.preset.as_str()}else{"custom"};
+        let id=if ["default","alvr","vrchat_safe","opengloves","controller_only"].contains(&self.preset.as_str()) {self.preset.as_str()}else{"custom"};
         serde_json::json!({"schema_version":1,"settings":{
             "input.capacitive_sensing":self.capacitive,"input.full_tracking":self.full,
             "input.app_derives_gestures":self.suppress,"input.preset":id}})
@@ -324,9 +324,220 @@ fn kind_name(kind: i32) -> &'static str {
         2 => "Middle",
         3 => "Ring",
         4 => "Pinky",
+        5 => "Thumb",
+        6 => "Middle pinch",
+        7 => "Ring pinch",
+        8 => "Pinky pinch",
+        9 => "Thumb X",
+        10 => "Thumb Y",
+        11 => "Finger min",
         _ => "",
     }
 }
+
+/// Built-in preset ids. `alvr` and the others are also recognized by the
+/// driver's `input.preset` enum (see `driver_profile`).
+pub const BUILTIN_PRESETS: [&str; 5] = ["default", "alvr", "vrchat_safe", "opengloves", "controller_only"];
+
+/// Content of one built-in preset. Restart/live parity: applying a preset and
+/// restarting with the same preset name produce identical stores, because both
+/// paths call this function (live: `input_preset_apply`; restart: the store is
+/// persisted verbatim and loaded back).
+pub fn builtin_preset(name: &str) -> Option<GestureStore> {
+    let pinch = |t: i32| Binding { conds: [Cond::new(0, t), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
+    let one = |k: i32, t: i32| Binding { conds: [Cond::new(k, t), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
+    let analog = |src: i32| Binding { source: src, ..Binding::unbound() };
+    let mut s = GestureStore::defaults();
+    match name {
+        // SteamVR Index parity (the `defaults()` binding table): trigger =
+        // pinch, grip = 4-finger AND, A = index, B = middle, force/value
+        // mirror their clicks, curls pass through, hands drive the controller
+        // with VRChat double-grab suppression on.
+        "default" => {}
+        // ALVR hand-tracking controller bindings (ALVR wiki): trigger = index
+        // pinch, grip = min(middle,ring,pinky), stick = thumb-palm axes with
+        // thumb-curl click, B = middle pinch, A = ring pinch, left system =
+        // pinky pinch (right system stays on the physical controller side).
+        "alvr" => {
+            for hand in 0..HANDS {
+                let h = &mut s.bindings[hand];
+                h[0] = pinch(60);
+                h[11] = analog(0);
+                h[1] = one(11, 70);
+                h[10] = analog(11);
+                h[2] = one(7, 70);
+                h[3] = one(6, 70);
+                h[8] = analog(9);
+                h[9] = analog(10);
+                h[5] = one(5, 60);
+                if hand == 0 { h[12] = one(8, 70); }
+            }
+            s.capacitive = false; s.full = true; s.suppress = true; s.mirror = true;
+        }
+        // VRChat-safe: the default mapping with conservative thresholds and
+        // hysteresis so accidental micro-curls never fire actions in social
+        // worlds; system click is never rebound (dashboard must stay reachable).
+        "vrchat_safe" => {
+            for hand in s.bindings.iter_mut().flatten() {
+                for c in hand.conds.iter_mut().chain(std::iter::once(&mut hand.alt)) {
+                    if c.kind >= 1 { c.thresh = c.thresh.max(80); }
+                }
+                hand.hysteresis = hand.hysteresis.max(20);
+            }
+            s.suppress = true;
+        }
+        // OpenGloves glove-style mapping: five curl channels drive the analog
+        // rows directly (trigger = index curl, grip = finger-min force), the
+        // stick rides thumb X/Y, A = pinch, B = middle pinch, system = pinky
+        // pinch (OpenGloves knuckles-compatible profile semantics).
+        "opengloves" => {
+            for hand in 0..HANDS {
+                let h = &mut s.bindings[hand];
+                h[11] = analog(1);
+                h[0] = one(1, 60);
+                h[10] = analog(11);
+                h[1] = one(11, 70);
+                h[8] = analog(9);
+                h[9] = analog(10);
+                h[5] = one(5, 60);
+                h[2] = pinch(70);
+                h[3] = one(6, 70);
+                h[12] = one(8, 70);
+                for (t, src) in [(20, 5), (21, 1), (22, 2), (23, 3), (24, 4)] { h[t] = analog(src); }
+            }
+            s.capacitive = false; s.full = true; s.suppress = true;
+        }
+        // Controller-only: hand tracking fully off, no hand bindings at all,
+        // nothing suppressed (there is nothing to suppress) — the knuckles
+        // controllers pass through untouched.
+        "controller_only" => {
+            s.bindings = [[Binding::unbound(); TARGETS]; HANDS];
+            s.capacitive = false; s.full = false; s.suppress = false; s.mirror = false;
+        }
+        _ => return None,
+    }
+    s.preset = name.into();
+    if s.validate().is_err() { return None; }
+    Some(s)
+}
+
+/// Validates and normalizes a user-supplied custom preset name. Custom names
+/// never shadow the built-ins (those are code-defined and the driver's
+/// `input.preset` enum depends on them staying stable).
+pub fn valid_preset_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() || n.len() > 64 { return Err("invalid preset name".into()); }
+    if BUILTIN_PRESETS.contains(&n) { return Err("built-in presets cannot be replaced".into()); }
+    Ok(n.to_string())
+}
+
+/// One user-saved preset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomPreset {
+    pub name: String,
+    pub store: GestureStore,
+}
+
+/// On-disk custom preset library (`input_presets.json`): version 1, CRUD via
+/// `upsert`/`remove`, exchanged between machines via export/import. Entries
+/// that fail validation are dropped when loaded, never fatal at startup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresetLibrary {
+    pub version: u32,
+    pub presets: Vec<CustomPreset>,
+}
+
+impl PresetLibrary {
+    pub fn load() -> PresetLibrary {
+        Self::load_from(&bridge_core::paths::input_presets_path())
+    }
+
+    pub fn load_from(path: &Path) -> PresetLibrary {
+        let Ok(raw) = std::fs::read_to_string(path) else { return PresetLibrary::default() };
+        match serde_json::from_str::<PresetLibrary>(&raw) {
+            Ok(mut lib) if lib.version == 1 => { lib.retain_valid(); lib }
+            _ => PresetLibrary::default(),
+        }
+    }
+
+    fn retain_valid(&mut self) {
+        self.presets.retain(|p| valid_preset_name(&p.name).is_ok()
+            && !BUILTIN_PRESETS.contains(&p.name.as_str())
+            && p.store.validate().is_ok());
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+        let mut lib = self.clone(); lib.version = 1; lib.retain_valid();
+        let text = serde_json::to_vec_pretty(&lib)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        atomic_write(path, &text)
+    }
+
+    pub fn get(&self, name: &str) -> Option<GestureStore> {
+        self.presets.iter().find(|p| p.name == name).map(|p| p.store.clone())
+    }
+
+    /// Inserts or replaces one custom preset (name + content validated).
+    pub fn upsert(&mut self, store: GestureStore) -> Result<(), String> {
+        let name = valid_preset_name(&store.preset)?;
+        let mut preset = CustomPreset { name, store };
+        preset.store.validate()?;
+        self.presets.retain(|x| x.name != preset.name);
+        self.presets.push(preset);
+        Ok(())
+    }
+
+    /// Removes one custom preset; built-ins are rejected. Returns whether
+    /// anything was removed.
+    pub fn remove(&mut self, name: &str) -> Result<bool, String> {
+        valid_preset_name(name)?;
+        let before = self.presets.len();
+        self.presets.retain(|x| x.name != name);
+        Ok(self.presets.len() != before)
+    }
+
+    /// Writes the exchange file: custom presets plus one extra entry for the
+    /// currently applied store (so a tweaked built-in can travel to another
+    /// machine). Atomic replacement; returns the entry count.
+    pub fn export_to(&self, extra: Option<&GestureStore>, path: &Path) -> std::io::Result<usize> {
+        let mut out = PresetLibrary { version: 1, presets: self.presets.clone() };
+        if let Some(store) = extra {
+            if out.presets.iter().all(|p| p.name != store.preset) {
+                out.presets.push(CustomPreset { name: store.preset.clone(), store: store.clone() });
+            }
+        }
+        out.save_to(path)?;
+        Ok(out.presets.len())
+    }
+
+    /// Reads an exchange file and merges its entries: customs are upserted,
+    /// built-in-named entries are skipped (code wins), invalid entries are
+    /// dropped. Returns (imported, skipped). The target library is only
+    /// mutated when every surviving entry is valid.
+    pub fn import_from(&mut self, path: &Path) -> Result<(usize, usize), String> {
+        let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let lib: PresetLibrary = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if lib.version != 1 { return Err("unsupported preset schema".into()); }
+        let mut imported = 0; let mut skipped = 0;
+        for p in lib.presets {
+            match valid_preset_name(&p.name) {
+                Err(_) => skipped += 1,
+                Ok(_) if BUILTIN_PRESETS.contains(&p.name.as_str()) => skipped += 1,
+                Ok(_) => {
+                    let mut store = p.store;
+                    store.preset = p.name;
+                    match self.upsert(store) {
+                        Ok(()) => imported += 1,
+                        Err(_) => skipped += 1,
+                    }
+                }
+            }
+        }
+        Ok((imported, skipped))
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -463,6 +674,121 @@ mod tests {
         // Short rows leave the remaining targets at defaults.
         assert_eq!(s.bindings[0][1], GestureStore::defaults().bindings[0][1]);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn builtin_presets_validate_and_match_their_spec_tables() {
+        for name in BUILTIN_PRESETS {
+            let s = builtin_preset(name).expect(name);
+            s.validate().expect("built-ins are always valid");
+            assert_eq!(s.preset, name);
+        }
+        assert!(builtin_preset("nope").is_none());
+
+        // ALVR: trigger pinch, grip finger-min, A ring pinch, B middle pinch,
+        // stick = thumb axes, left system = pinky pinch, right system clean.
+        let alvr = builtin_preset("alvr").unwrap();
+        assert_eq!(alvr.bindings[0][0].conds[0], Cond::new(0, 60));
+        assert_eq!(alvr.bindings[0][1].conds[0], Cond::new(11, 70));
+        assert_eq!(alvr.bindings[0][2].conds[0], Cond::new(7, 70));
+        assert_eq!(alvr.bindings[0][3].conds[0], Cond::new(6, 70));
+        assert_eq!(alvr.bindings[0][8].source, 9);
+        assert_eq!(alvr.bindings[0][9].source, 10);
+        assert_eq!(alvr.bindings[0][12].conds[0], Cond::new(8, 70));
+        assert!(!alvr.bindings[1][12].is_bound());
+        assert!(!alvr.capacitive && alvr.full && alvr.suppress);
+
+        // VRChat-safe keeps the default mapping but hardens thresholds and
+        // hysteresis, and never rebinds the system click.
+        let vrchat = builtin_preset("vrchat_safe").unwrap();
+        let base = builtin_preset("default").unwrap();
+        for (v, d) in vrchat.bindings.iter().flatten().zip(base.bindings.iter().flatten()) {
+            for (vc, dc) in v.conds.iter().chain(std::iter::once(&v.alt))
+                .zip(d.conds.iter().chain(std::iter::once(&d.alt))) {
+                if dc.kind >= 1 { assert!(vc.thresh >= 80); } else { assert_eq!(vc.kind, dc.kind); }
+            }
+            assert!(v.hysteresis >= 20);
+        }
+        assert!(vrchat.bindings[0][12].conds.iter().all(|c| c.kind == -1) && vrchat.bindings[0][12].alt.kind == -1);
+
+        // OpenGloves: curl passthrough on all five curl rows.
+        let og = builtin_preset("opengloves").unwrap();
+        for (t, src) in [(20, 5), (21, 1), (22, 2), (23, 3), (24, 4)] {
+            assert_eq!(og.bindings[1][t].source, src);
+        }
+
+        // Controller-only: nothing bound, capabilities off.
+        let co = builtin_preset("controller_only").unwrap();
+        assert!(co.bindings.iter().flatten().all(|b| !b.is_bound()));
+        assert!(!co.capacitive && !co.full && !co.suppress && !co.mirror);
+    }
+
+    #[test]
+    fn preset_apply_save_delete_roundtrip_with_restart_parity() {
+        let path = tmp_path("library");
+        let _ = std::fs::remove_file(&path);
+        let mut lib = PresetLibrary::default();
+        let mut tweaked = builtin_preset("alvr").unwrap();
+        tweaked.preset = "my alvr".into();
+        tweaked.bindings[0][2] = Binding::unbound();
+        lib.upsert(tweaked.clone()).expect("upsert");
+        lib.save_to(&path).expect("save");
+        // Restart parity: loading the library back yields the same entry.
+        let reloaded = PresetLibrary::load_from(&path);
+        assert_eq!(reloaded, lib);
+        assert_eq!(reloaded.get("my alvr"), Some(tweaked.clone()));
+        // Applying is idempotent: apply, save, reload == apply again.
+        let applied = reloaded.get("my alvr").unwrap();
+        applied.save_to(&tmp_path("applied-store")).expect("save store");
+        assert_eq!(GestureStore::load_from(&tmp_path("applied-store")), applied);
+        // Built-in names are protected; delete is custom-only.
+        assert!(lib.upsert(builtin_preset("default").unwrap()).is_err());
+        assert!(lib.remove("default").is_err());
+        assert!(lib.remove("my alvr").expect("remove"));
+        assert!(lib.get("my alvr").is_none());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&tmp_path("applied-store"));
+    }
+
+    #[test]
+    fn preset_library_drops_invalid_entries_and_corrupt_files() {
+        let path = tmp_path("library-bad");
+        std::fs::write(&path, "{not json").expect("write");
+        assert_eq!(PresetLibrary::load_from(&path), PresetLibrary::default());
+        let mut lib = PresetLibrary::default();
+        let mut bad = builtin_preset("alvr").unwrap();
+        bad.preset = "bad thresholds".into();
+        bad.bindings[0][0].conds[0].thresh = 500; // validate() must reject
+        lib.presets.push(CustomPreset { name: bad.preset.clone(), store: bad });
+        lib.save_to(&path).expect("save drops invalid entries");
+        assert!(PresetLibrary::load_from(&path).presets.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn preset_export_import_moves_customs_and_skips_builtins_atomically() {
+        let export_path = tmp_path("export");
+        let _ = std::fs::remove_file(&export_path);
+        let mut lib = PresetLibrary::default();
+        let mut mine = builtin_preset("opengloves").unwrap();
+        mine.preset = "gloves tweaked".into();
+        lib.upsert(mine).expect("upsert");
+        // Export customs plus the (built-in-named) applied store.
+        let applied = builtin_preset("alvr").unwrap();
+        let n = lib.export_to(Some(&applied), &export_path).expect("export");
+        assert_eq!(n, 2);
+        // Import into a fresh library: customs upserted, builtin names skipped.
+        let mut target = PresetLibrary::default();
+        let (imported, skipped) = target.import_from(&export_path).expect("import");
+        assert_eq!((imported, skipped), (1, 1));
+        assert!(target.get("gloves tweaked").is_some());
+        assert!(target.get("alvr").is_none());
+        // Corrupt exchange file: error, and the library stays untouched.
+        std::fs::write(&export_path, "{oops").expect("write");
+        let before = target.clone();
+        assert!(target.import_from(&export_path).is_err());
+        assert_eq!(target, before);
+        let _ = std::fs::remove_file(&export_path);
     }
 }
 

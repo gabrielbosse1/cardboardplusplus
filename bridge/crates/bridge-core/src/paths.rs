@@ -354,6 +354,12 @@ pub fn gesture_bindings_path() -> PathBuf {
     user_data_dir().join("gesture_bindings.json")
 }
 
+/// User-saved input preset library: `<user_data_dir>/input_presets.json`
+/// (Controls tab: custom presets CRUD + import/export).
+pub fn input_presets_path() -> PathBuf {
+    user_data_dir().join("input_presets.json")
+}
+
 /// Loads UI preferences from an explicit path, falling back to safe defaults
 /// (`black` + `en`) when missing, unreadable, or malformed.
 pub fn load_ui_preferences_from(path: &std::path::Path) -> UiPreferences {

@@ -251,7 +251,7 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
     Enum("input.preset", "Input preset", "Predefinição de entrada",
          "Input preset identity; binding definitions are edited in the bridge.",
          "Identidade da predefinição; os vínculos são editados na ponte.", ApplyMode::Hot,
-         {{"default", true, ""}, {"vrchat_safe", true, ""}, {"opengloves", true, ""},
+         {{"default", true, ""}, {"alvr", true, ""}, {"vrchat_safe", true, ""}, {"opengloves", true, ""},
           {"controller_only", true, ""}, {"custom", true, ""}}, "vrchat_safe");
     Enum("debug.log_level", "Driver log level", "Nível de log do driver",
          "Verbose logging writes debug detail to the SteamVR driver log.",

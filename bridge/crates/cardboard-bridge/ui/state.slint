@@ -127,6 +127,21 @@ export global BridgeState {
     in-out property <bool> controls-applied: false;
     in-out property <bool> gesture-mirror: true;
     in-out property <bool> editor-open: false;
+    in-out property <bool> input-has-selection: false;
+    // Presets: dropdown choices (id = preset name), currently applied index,
+    // staged save-as draft, and a status banner (1 applied, 2 saved, 3
+    // deleted, 4 exported, 5 imported; detail carries the path or error).
+    in-out property <[ChoiceItem]> input-preset-options: [];
+    in-out property <int> input-preset-index: -1;
+    in-out property <bool> input-preset-current-builtin: true;
+    in-out property <string> input-preset-draft: "";
+    in-out property <int> input-preset-status-key: 0;
+    in-out property <string> input-preset-status-detail: "";
+    callback input-preset-apply(string);
+    callback input-preset-save-as(string);
+    callback input-preset-delete();
+    callback input-preset-export();
+    callback input-preset-import();
     in-out property <length> editor-anchor-x: 0px;
     in-out property <length> editor-anchor-y: 0px;
     in-out property <length> editor-anchor-w: 0px;

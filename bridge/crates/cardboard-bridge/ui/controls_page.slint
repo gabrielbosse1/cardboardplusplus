@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
 import { Dropdown } from "dropdown.slint";
 import { BridgeState } from "state.slint";
 import { Theme } from "tokens.slint";
@@ -259,7 +259,7 @@ component HandBindingsColumn inherits VerticalLayout {
         hand: root.hand;
         target-idx: idx;
         label: root.names[idx];
-        selected: BridgeState.editor-open
+        selected: BridgeState.input-has-selection
             && BridgeState.sel-hand == root.hand
             && BridgeState.sel-target == idx;
         hover-token <=> root.hover-token;
@@ -469,8 +469,8 @@ export component ControlsPage inherits ScrollView {
     property <int> hovered-target: root.hover-rel >= 0
         ? root.hover-rel - (root.hover-rel / 32) * 32
         : 0;
-    property <int> active-hand: BridgeState.editor-open ? BridgeState.sel-hand : root.hovered-hand;
-    property <int> active-part: BridgeState.editor-open
+    property <int> active-hand: BridgeState.editor-open || (root.hover-token == 0 && BridgeState.input-has-selection) ? BridgeState.sel-hand : root.hovered-hand;
+    property <int> active-part: BridgeState.editor-open || (root.hover-token == 0 && BridgeState.input-has-selection)
         ? BridgeState.target-part(BridgeState.sel-target)
         : (root.hover-rel >= 0 ? BridgeState.target-part(root.hovered-target) : 0);
 
@@ -502,6 +502,41 @@ export component ControlsPage inherits ScrollView {
                 spacing: 10px;
 
                 SectionHeader {title:I18n.input-title;subtitle:I18n.bindings-locked;}
+                HorizontalLayout {spacing:10px;
+                    Text {text:I18n.input-preset;color:Theme.text-secondary;font-size:12px;vertical-alignment:center;}
+                    Dropdown {
+                        items:BridgeState.input-preset-options;
+                        current-index:BridgeState.input-preset-index;
+                        accessible-name:I18n.input-preset;
+                        item-text(it)=>{return it.id + " — " + (it.detail=="builtin" ? I18n.input-preset-builtin : I18n.input-preset-custom);}
+                        picked(it)=>{BridgeState.input-preset-apply(it.id);}
+                    }
+                    ActionButton {text:I18n.input-preset-apply;enabled:BridgeState.input-preset-index >= 0;
+                        clicked=>{BridgeState.input-preset-apply(BridgeState.input-preset-options[BridgeState.input-preset-index].id);}}
+                    Rectangle {horizontal-stretch:1;}
+                    ActionButton {text:I18n.input-preset-export;clicked=>{BridgeState.input-preset-export();}}
+                    ActionButton {text:I18n.input-preset-import;clicked=>{BridgeState.input-preset-import();}}
+                }
+                HorizontalLayout {spacing:10px;
+                    LineEdit {
+                        horizontal-stretch:1;
+                        placeholder-text:I18n.input-preset-draft-hint;
+                        accessible-name:I18n.input-preset-draft-hint;
+                        text <=> BridgeState.input-preset-draft;
+                        accepted(t)=>{BridgeState.input-preset-save-as(t);}
+                    }
+                    ActionButton {text:I18n.input-preset-save;enabled:BridgeState.input-preset-draft != "";
+                        clicked=>{BridgeState.input-preset-save-as(BridgeState.input-preset-draft);}}
+                    ActionButton {text:I18n.input-preset-delete;enabled:!BridgeState.input-preset-current-builtin && BridgeState.input-preset-index >= 0;
+                        clicked=>{BridgeState.input-preset-delete();}}
+                }
+                if BridgeState.input-preset-status-key > 0 : InlineBanner {
+                    tone: BridgeState.input-preset-status-key == 6 ? "err" : "ok";
+                    text: BridgeState.input-preset-status-key == 1 ? I18n.input-preset-applied + " — " + BridgeState.input-preset-status-detail
+                        : BridgeState.input-preset-status-key == 2 ? I18n.input-preset-saved + " — " + BridgeState.input-preset-status-detail
+                        : BridgeState.input-preset-status-key == 3 ? I18n.input-preset-deleted + " — " + BridgeState.input-preset-status-detail
+                        : BridgeState.input-preset-status-detail;
+                }
                 HorizontalLayout {spacing:20px;
                 ToggleRow {horizontal-stretch:1;label:I18n.input-capacitive;
                     checked <=> BridgeState.input-capacitive;

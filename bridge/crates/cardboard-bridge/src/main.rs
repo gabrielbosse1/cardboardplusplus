@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use core::AppCore;
 use net::EncoderChoice;
-use slint::{ModelRc, Timer, TimerMode, VecModel};
+use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
 /// Bridge entry: parses --headless/--debug (or CARDBOARD_DEBUG=1), builds the
 /// UI-independent AppCore, starts the REST plane, then runs headless or opens
 /// the wizard window. Debug builds always enable verbose logging.
@@ -556,6 +556,7 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
                     s.set_sel_c3_thresh(threshes[3]);
                     s.set_sel_alt_kind(kinds[4]);
                     s.set_sel_alt_thresh(threshes[4]);
+                    s.set_input_has_selection(true);
                     s.set_editor_open(true);
                 }
             });
@@ -631,6 +632,73 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     }
     {
         let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_preset_apply(move|name| {
+            let (key,detail)=match core.input_preset_apply(name.as_str()) {
+                Ok(())=>(1,name.to_string()),
+                Err(e)=>(6,e),
+            };
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();s.set_input_preset_status_key(key);s.set_input_preset_status_detail(detail.into());push_input_state(&core,&s);}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_preset_save_as(move|name| {
+            let (key,detail)=match core.input_preset_save_as(name.as_str()) {
+                Ok(())=>(2,name.trim().to_string()),
+                Err(e)=>(6,e),
+            };
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();s.set_input_preset_status_key(key);s.set_input_preset_status_detail(detail.into());push_input_state(&core,&s);}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_preset_delete(move|| {
+            let Some(u)=weak.upgrade() else {return};
+            let s=u.global::<BridgeState>();
+            let idx=s.get_input_preset_index();
+            let name=if idx>=0 {s.get_input_preset_options().row_data(idx as usize).map(|c|c.id.to_string())}else{None};
+            let (key,detail)=match name {
+                Some(name)=>match core.input_preset_delete(&name) {
+                    Ok(true)=>(3,name),
+                    Ok(false)=>(6,"unknown preset".into()),
+                    Err(e)=>(6,e),
+                },
+                None=>(6,if s.get_language()=="pt-BR" {"Selecione uma predefinição primeiro.".to_string()}else{"Select a preset first.".to_string()}),
+            };
+            s.set_input_preset_status_key(key);s.set_input_preset_status_detail(detail.into());
+            push_input_state(&core,&s);
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_preset_export(move|| {
+            let Some(u)=weak.upgrade() else {return};
+            let s=u.global::<BridgeState>();
+            let pt=s.get_language()=="pt-BR";
+            let (key,detail)=match core.input_preset_export() {
+                Ok((_,path))=>(4,format!("{} {path}",if pt {"Predefinições exportadas para"}else{"Presets exported to"})),
+                Err(e)=>(6,e),
+            };
+            s.set_input_preset_status_key(key);s.set_input_preset_status_detail(detail.into());
+            push_input_state(&core,&s);
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_input_preset_import(move|| {
+            let Some(u)=weak.upgrade() else {return};
+            let s=u.global::<BridgeState>();
+            let pt=s.get_language()=="pt-BR";
+            let (key,detail)=match core.input_preset_import() {
+                Ok((imported,skipped))=>(5,if pt {format!("{imported} predefinições importadas · {skipped} ignoradas")}else{format!("{imported} presets imported · {skipped} skipped")}),
+                Err(e)=>(6,e),
+            };
+            s.set_input_preset_status_key(key);s.set_input_preset_status_detail(detail.into());
+            push_input_state(&core,&s);
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
         ui.global::<BridgeState>().on_input_options(move|source,hyst,debounce,deadzone,gain,edge| {
             if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
                 core.input_set_options(s.get_sel_hand(),s.get_sel_target(),source,hyst,debounce,deadzone,gain,edge);
@@ -642,10 +710,10 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
         ui.global::<BridgeState>().on_diagram_select(move|hand,part| {
             if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
                 let rows:Vec<i32>=(0..25).filter(|&t|gestures::GestureStore::target_part(t)==part).collect();
-                let next=if s.get_sel_hand()==hand && s.get_editor_open() {
+                let next=if s.get_sel_hand()==hand && s.get_input_has_selection() {
                     rows.iter().position(|&t|t==s.get_sel_target()).map(|i|rows[(i+1)%rows.len()])
                 }else{None};
-                if let Some(t)=next.or_else(||rows.first().copied()) {s.invoke_select_gesture_target(hand,t);}
+                if let Some(t)=next.or_else(||rows.first().copied()) {s.invoke_select_gesture_target(hand,t);s.set_editor_open(false);}
             }
         });
     }
@@ -687,6 +755,10 @@ fn push_input_state(core:&AppCore,state:&BridgeState) {
     state.set_input_error(error.into());state.set_input_tracked(tracked);state.set_input_can_undo(undo);
     state.set_input_live(std::rc::Rc::new(slint::VecModel::from(live)).into());
     state.set_input_sources(std::rc::Rc::new(slint::VecModel::from((-1..12).map(|i|ChoiceItem{id:i.to_string().into(),label:"".into(),detail:"".into(),enabled:true}).collect::<Vec<_>>())).into());
+    let (presets,current)=core.input_presets_ui();
+    state.set_input_preset_options(std::rc::Rc::new(slint::VecModel::from(presets.iter().map(|(n,builtin)|ChoiceItem{id:n.clone().into(),label:"".into(),detail:(if *builtin {"builtin"}else{"custom"}).into(),enabled:true}).collect::<Vec<_>>())).into());
+    state.set_input_preset_index(presets.iter().position(|(n,_)|*n==current).map(|i|i as i32).unwrap_or(-1));
+    state.set_input_preset_current_builtin(presets.iter().find(|(n,_)|*n==current).map(|(_,b)|*b).unwrap_or(true));
     state.set_gesture_generation(state.get_gesture_generation()+1);
 }
 /// Starts the two hub pollers: a 50ms fast loop for stats/preview frames and
