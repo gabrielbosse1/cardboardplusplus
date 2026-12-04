@@ -111,7 +111,6 @@ export global BridgeState {
     // Controls tab: independent capabilities + per-hand gesture slots & anchored editor state.
     in-out property <bool> input-capacitive: false;
     in-out property <bool> input-full: true;
-    in-out property <bool> input-suppress: true;
     in-out property <bool> input-tracked: false;
     in-out property <bool> input-can-undo: false;
     in-out property <bool> input-conflict: false;
@@ -214,7 +213,7 @@ export global BridgeState {
     callback apply-hand-model(int, int, int);
 
     // Controls callbacks.
-    callback input-capabilities(bool, bool, bool);
+    callback input-capabilities(bool, bool);
     callback input-undo();
     callback input-options(int, int, int, int, int, bool);
     callback diagram-select(int, int);

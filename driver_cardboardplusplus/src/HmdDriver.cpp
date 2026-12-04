@@ -80,8 +80,8 @@ bool HmdDriver::SettingsApplyHook(const std::string& id, const cbpp::Json& value
         return true;
     }
     if (id == "input.preset") return true;
-    if (id == "input.capacitive_sensing" || id == "input.full_tracking" || id == "input.app_derives_gestures") {
-        const uint32_t bit = id == "input.capacitive_sensing" ? 1u : id == "input.full_tracking" ? 2u : 4u;
+    if (id == "input.capacitive_sensing" || id == "input.full_tracking") {
+        const uint32_t bit = id == "input.capacitive_sensing" ? 1u : 2u;
         if (value.boolean) m_inputFlags.fetch_or(bit, std::memory_order_relaxed);
         else m_inputFlags.fetch_and(~bit, std::memory_order_relaxed);
         return true;
@@ -119,7 +119,6 @@ void HmdDriver::WireSettingsApply()
     uint32_t flags = 0;
     if (m_settings->GetEffective("input.capacitive_sensing").boolean) flags |= 1;
     if (m_settings->GetEffective("input.full_tracking").boolean) flags |= 2;
-    if (m_settings->GetEffective("input.app_derives_gestures").boolean) flags |= 4;
     m_inputFlags.store(flags, std::memory_order_relaxed);
     m_settings->SetApplyFn([this](const std::string& id, const cbpp::Json& value, std::string& err) {
         return SettingsApplyHook(id, value, err);

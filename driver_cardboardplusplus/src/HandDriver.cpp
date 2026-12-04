@@ -65,7 +65,10 @@ DriverPose_t HandDriver::GetPose() { return m_pose; }
 
 void HandDriver::RunFrame(const cbpp::InputCapabilities& capabilities) {
     if (!m_active.load(std::memory_order_acquire)) return;
-    const uint32_t policyBits = (capabilities.capacitive ? 1u : 0u) | (capabilities.app_derives_gestures ? 2u : 0u);
+    // Policy changes worth a release: curl-scalar gating follows the
+    // capacitive capability. Full-ownership suppression is structural (always
+    // on for this device), so it needs no change bit.
+    const uint32_t policyBits = capabilities.capacitive ? 1u : 0u;
     if (m_policyBits != policyBits) {
         m_inputs.Publish(VRDriverInput(), cbpp::ControllerInput{}, 0, false);
         m_policyBits = policyBits;

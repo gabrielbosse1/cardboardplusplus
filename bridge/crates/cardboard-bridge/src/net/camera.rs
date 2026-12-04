@@ -323,7 +323,9 @@ fn detect_loop(
                 let snapshot=inputs.evaluate(&s.gestures,id,observation,input_epoch.elapsed().as_millis() as u64);
                 for (t,&o) in crate::input_eval::OUTPUTS.iter().enumerate() {
                     let mut value=if o>0 {((snapshot.buttons>>(o-1))&1) as f32}else{snapshot.scalars[(-o-1) as usize]};
-                    if s.gestures.full && s.gestures.suppress && o!=1 && o > -9 {value=0.;}
+                    // Structural Full single-interface preview: mirror the driver policy
+                    // (system click + curls survive, everything else zeroes).
+                    if s.gestures.full && o!=1 && o > -9 {value=0.;}
                     s.input_live[id][t]=value;
                 }
                 if snapshot.tracked {s.input_seen=Some(Instant::now());}

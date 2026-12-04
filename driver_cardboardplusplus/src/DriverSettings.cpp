@@ -245,9 +245,6 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
     Bool("input.full_tracking", "Full finger tracking", "Rastreamento completo dos dedos",
          "Use a dedicated Full skeletal hand device without restarting SteamVR.",
          "Usar um dispositivo de mão Full dedicado sem reiniciar o SteamVR.", ApplyMode::Hot, true);
-    Bool("input.app_derives_gestures", "Application derives gestures", "O aplicativo deriva gestos",
-         "Suppress synthesized gameplay actions while Full tracking is active (VRChat-safe).",
-         "Suprimir ações de jogo sintetizadas com rastreamento Full ativo (seguro para VRChat).", ApplyMode::Hot, true);
     Enum("input.preset", "Input preset", "Predefinição de entrada",
          "Input preset identity; binding definitions are edited in the bridge.",
          "Identidade da predefinição; os vínculos são editados na ponte.", ApplyMode::Hot,

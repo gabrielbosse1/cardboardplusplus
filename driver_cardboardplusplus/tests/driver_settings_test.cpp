@@ -60,12 +60,14 @@ int main() {
     {
         const auto dir = TempDir("input_capabilities");
         DriverSettings s(dir);
-        for (const char* id : {"input.capacitive_sensing", "input.full_tracking", "input.app_derives_gestures", "input.preset"}) {
+        for (const char* id : {"input.capacitive_sensing", "input.full_tracking", "input.preset"}) {
             const auto* desc = s.Find(id);
             Check(desc && desc->apply_mode == ApplyMode::Hot, "input settings apply without SteamVR restart");
         }
-        Check(s.GetEffective("input.full_tracking").boolean && s.GetEffective("input.app_derives_gestures").boolean,
-              "Full hand defaults use application-owned gestures");
+        Check(!s.Find("input.app_derives_gestures"),
+              "the suppression flag is gone: Full-ownership is structural, not an option");
+        Check(s.GetEffective("input.full_tracking").boolean,
+              "Full hand is the shipped capability default");
         s.RequestChange("input.capacitive_sensing", Json::OfBool(true));
         s.RequestChange("input.full_tracking", Json::OfBool(false));
         s.RequestChange("input.preset", Json::OfStr("opengloves"));

@@ -624,7 +624,7 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     }
     {
         let core=core.clone();let weak=ui.as_weak();
-        ui.global::<BridgeState>().on_input_capabilities(move|c,f,s| {core.input_caps(c,f,s);if let Some(u)=weak.upgrade(){push_input_state(&core,&u.global::<BridgeState>());}});
+        ui.global::<BridgeState>().on_input_capabilities(move|c,f| {core.input_caps(c,f);if let Some(u)=weak.upgrade(){push_input_state(&core,&u.global::<BridgeState>());}});
     }
     {
         let core=core.clone();let weak=ui.as_weak();
@@ -766,7 +766,7 @@ fn seed_staged_ui(ui: &MainWindow, core: &AppCore) {
 }
 fn push_input_state(core:&AppCore,state:&BridgeState) {
     let (store,live,error,tracked,undo)=core.input_ui();
-    state.set_input_capacitive(store.capacitive);state.set_input_full(store.full);state.set_input_suppress(store.suppress);
+    state.set_input_capacitive(store.capacitive);state.set_input_full(store.full);
     state.set_gesture_mirror(store.mirror);state.set_input_conflict(store.conflict());
     state.set_input_error(error.into());state.set_input_tracked(tracked);state.set_input_can_undo(undo);
     state.set_input_live(std::rc::Rc::new(slint::VecModel::from(live)).into());

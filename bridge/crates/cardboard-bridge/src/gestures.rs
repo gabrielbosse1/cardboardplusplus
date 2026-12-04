@@ -64,7 +64,6 @@ pub struct GestureStore {
     pub version: u32,
     pub capacitive: bool,
     pub full: bool,
-    pub suppress: bool,
     pub preset: String,
     pub mirror: bool,
     pub bindings: [[Binding; TARGETS]; HANDS],
@@ -73,10 +72,11 @@ pub struct GestureStore {
 impl GestureStore {
     /// Shipped initial state = the `vrchat_safe` preset: Full hand with only
     /// system, pose and skeleton bindings (VRChat owns gesture gameplay), curl
-    /// passthrough telemetry, suppression on. Reset and corrupt-file fallback
-    /// return the same content (`builtin_preset("vrchat_safe")`), keeping
-    /// restart/live parity. Menu gestures stay left-only (see
-    /// `enforce_system_left_only`).
+    /// passthrough telemetry. Full-ownership suppression is structural (the
+    /// driver enforces it whenever Full is active), so there is no flag here.
+    /// Reset and corrupt-file fallback return the same content
+    /// (`builtin_preset("vrchat_safe")`), keeping restart/live parity. Menu
+    /// gestures stay left-only (see `enforce_system_left_only`).
     pub fn defaults() -> GestureStore {
         let mut bindings = [[Binding::unbound(); TARGETS]; HANDS];
         for hand in 0..HANDS {
@@ -88,7 +88,7 @@ impl GestureStore {
         // Left pinky pinch → system click only (dashboard stays reachable;
         // the right hand never carries system gestures).
         bindings[0][12] = Binding { conds: [Cond::new(8, 70), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
-        GestureStore { version: 2, capacitive: false, full: true, suppress: true, preset: "vrchat_safe".into(), mirror: true, bindings }
+        GestureStore { version: 2, capacitive: false, full: true, preset: "vrchat_safe".into(), mirror: true, bindings }
     }
 
     /// Mirror enforcement: with mirroring on the right column follows the
@@ -254,7 +254,7 @@ impl GestureStore {
         let id=if ["default","vrchat_safe","opengloves","controller_only"].contains(&self.preset.as_str()) {self.preset.as_str()}else{"custom"};
         serde_json::json!({"schema_version":1,"settings":{
             "input.capacitive_sensing":self.capacitive,"input.full_tracking":self.full,
-            "input.app_derives_gestures":self.suppress,"input.preset":id}})
+            "input.preset":id}})
     }
     pub fn row_kind(&self,h:usize,t:usize)->i32 {
         let b=&self.bindings[h.min(1)][t.min(TARGETS-1)];
@@ -286,7 +286,6 @@ impl GestureStore {
         let mut store = GestureStore::defaults();
         store.full=doc.input_mode==2;
         store.capacitive=doc.input_mode==1;
-        store.suppress=store.full;
         store.preset="custom".into();
         store.mirror = doc.mirror;
         for (h, row) in doc.bindings.iter().take(HANDS).enumerate() {
@@ -375,11 +374,11 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
                 h[11] = analog(1);
                 if hand == 0 { h[12] = one(8, 70); }
             }
-            s.capacitive = true; s.full = false; s.suppress = false;
+            s.capacitive = true; s.full = false;
         }
-        // VRChat-safe (shipped default, = `defaults()`): Full on, suppression
-        // on, system + pose + skeleton bindings only; VRChat owns pinch
-        // gameplay interpretation.
+        // VRChat-safe (shipped default, = `defaults()`): Full on, system +
+        // pose + skeleton bindings only; VRChat owns pinch gameplay
+        // interpretation. Single-interface ownership is structural.
         "vrchat_safe" => {}
         // OpenGloves glove-style mapping: five curl channels drive the analog
         // rows directly (trigger = index curl, grip = finger-min force), the
@@ -400,14 +399,14 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
                 if hand == 0 { h[12] = one(8, 70); }
                 for (t, src) in [(20, 5), (21, 1), (22, 2), (23, 3), (24, 4)] { h[t] = analog(src); }
             }
-            s.capacitive = true; s.full = false; s.suppress = false;
+            s.capacitive = true; s.full = false;
         }
         // Controller-only: hand tracking fully off, no hand bindings at all,
         // nothing suppressed (there is nothing to suppress) — the knuckles
         // controllers pass through untouched.
         "controller_only" => {
             s.bindings = [[Binding::unbound(); TARGETS]; HANDS];
-            s.capacitive = false; s.full = false; s.suppress = false; s.mirror = false;
+            s.capacitive = false; s.full = false; s.mirror = false;
         }
         _ => return None,
     }
@@ -574,12 +573,11 @@ mod tests {
     #[test]
     fn defaults_match_the_spec_table() {
         let s = GestureStore::defaults();
-        // Shipped default is the vrchat_safe preset: Full on, suppression on,
-        // curls on (analog passthrough), actions unbound, left system only.
+        // Shipped default is the vrchat_safe preset: Full on, curls on
+        // (analog passthrough), actions unbound, left system only.
         assert_eq!(s.preset, "vrchat_safe");
         assert!(s.full);
         assert!(!s.capacitive);
-        assert!(s.suppress);
         assert!(s.mirror);
         for hand in 0..HANDS {
             // All action rows unbound (system/pose/skeleton only).
@@ -732,10 +730,10 @@ mod tests {
         assert_eq!(base.bindings[0][11].source, 1);
         assert_eq!(base.bindings[0][12].conds[0], Cond::new(8, 70));
         assert!(!base.bindings[1][12].is_bound());
-        assert!(base.capacitive && !base.full && !base.suppress);
+        assert!(base.capacitive && !base.full);
 
         // VRChat-safe is the shipped default verbatim: system/pose/skeleton
-        // only, no synthesized action bindings, suppression on.
+        // only, no synthesized action bindings.
         let vrchat = builtin_preset("vrchat_safe").unwrap();
         assert_eq!(vrchat, GestureStore::defaults());
         for hand in vrchat.bindings.iter() {
@@ -743,7 +741,7 @@ mod tests {
                 assert!(!hand[t].is_bound(), "vrchat_safe action target {t} must stay unbound");
             }
         }
-        assert!(vrchat.suppress && vrchat.full && !vrchat.capacitive);
+        assert!(vrchat.full && !vrchat.capacitive);
 
         // OpenGloves: curl passthrough on all five curl rows.
         let og = builtin_preset("opengloves").unwrap();
@@ -754,7 +752,7 @@ mod tests {
         // Controller-only: nothing bound, capabilities off.
         let co = builtin_preset("controller_only").unwrap();
         assert!(co.bindings.iter().flatten().all(|b| !b.is_bound()));
-        assert!(!co.capacitive && !co.full && !co.suppress && !co.mirror);
+        assert!(!co.capacitive && !co.full && !co.mirror);
     }
 
     #[test]

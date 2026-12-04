@@ -107,7 +107,6 @@ struct InputCapabilities {
     bool enabled = true;
     bool capacitive = false;
     bool full = true;
-    bool app_derives_gestures = true;
 };
 inline HandDeviceKind SelectedHandDevice(const InputCapabilities& c) {
     return c.full ? HandDeviceKind::Full : c.capacitive ? HandDeviceKind::Curl : HandDeviceKind::Buttons;
@@ -134,11 +133,16 @@ inline HandOwnership ResolveHandOwnership(HandDeviceKind kind, const InputCapabi
     return {selected, selected && pose_valid && (kind == HandDeviceKind::Full || input_valid)};
 }
 
-// Full hand gameplay ownership is enforced after transport validation, before
-// any OpenVR update. Scalar actions are included because apps can threshold them.
+// Full-hand gameplay ownership is structural, not an option: when Full finger
+// tracking is active the skeleton is the hand's only gesture-derived input
+// interface (VRChat driver guide: never expose two interfaces that both
+// produce clicks/grabs at the same time). System click, pose, skeleton and the
+// five finger-curl scalars remain; every other boolean and action scalar is
+// suppressed. No setting or preset can re-enable the conflicting interface.
+// Enforced after transport validation, before any OpenVR update.
 inline ControllerInput ApplyHandInputPolicy(ControllerInput v, HandDeviceKind kind,
                                            const InputCapabilities& c) {
-    if (kind == HandDeviceKind::Full && c.app_derives_gestures) {
+    if (kind == HandDeviceKind::Full) {
         v.buttons &= uint32_t(1) << wire::SystemClick;
         for (std::size_t i = 0; i < v.scalars.size(); ++i)
             if (i < wire::FingerThumb || i > wire::FingerPinky) v.scalars[i] = 0;

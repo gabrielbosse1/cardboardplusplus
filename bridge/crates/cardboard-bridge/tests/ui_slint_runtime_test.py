@@ -305,6 +305,12 @@ def main():
 
     # 11c. Preset FFI parity: dropdown model + staged draft + five actions
     #      (apply/save-as/delete/export/import) with main.rs handlers.
+    # Structural single-interface invariant: the suppression flag is gone from
+    # the UI surface; Full ownership is not a user-facing option.
+    for gone in ("input-suppress", "input-double-risk"):
+        check(gone not in combined_slint, f"{gone} must be gone (Full ownership is structural)")
+    check("callback input-capabilities(bool, bool)" in (UI_DIR / "state.slint").read_text(encoding="utf-8"),
+          "input-capabilities must take exactly capacitive and full")
     for prop in ("input_preset_options", "input_preset_index", "input_preset_current_builtin",
                  "input_preset_draft", "input_preset_status_key", "input_preset_status_detail"):
         check(prop in bs_attrs, f"BridgeState missing preset property `{prop}`")

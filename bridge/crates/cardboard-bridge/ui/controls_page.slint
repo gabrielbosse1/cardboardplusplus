@@ -539,16 +539,12 @@ export component ControlsPage inherits ScrollView {
                 HorizontalLayout {spacing:20px;
                 ToggleRow {horizontal-stretch:1;label:I18n.input-capacitive;
                     checked <=> BridgeState.input-capacitive;
-                    toggled(b)=>{BridgeState.input-capabilities(b,BridgeState.input-full,BridgeState.input-suppress);}}
+                    toggled(b)=>{BridgeState.input-capabilities(b,BridgeState.input-full);}}
                 ToggleRow {horizontal-stretch:1;label:I18n.input-full;
                     checked <=> BridgeState.input-full;
-                    toggled(b)=>{BridgeState.input-capabilities(BridgeState.input-capacitive,b,BridgeState.input-suppress);}}
+                    toggled(b)=>{BridgeState.input-capabilities(BridgeState.input-capacitive,b);}}
                 }
                 Text {text:I18n.input-full-desc;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
-                ToggleRow {label:I18n.input-suppress;enabled:BridgeState.input-full;
-                    checked <=> BridgeState.input-suppress;
-                    toggled(b)=>{BridgeState.input-capabilities(BridgeState.input-capacitive,BridgeState.input-full,b);}}
-                if BridgeState.input-full && !BridgeState.input-suppress : InlineBanner {text:I18n.input-double-risk;tone:"warn";}
                 if BridgeState.input-conflict : InlineBanner {text:I18n.input-conflict;tone:"warn";}
                 if BridgeState.settings-status != "ready" : InlineBanner {text:I18n.input-offline;tone:"info";}
                 if BridgeState.input-error != "" : InlineBanner {text:BridgeState.input-error;tone:"err";}

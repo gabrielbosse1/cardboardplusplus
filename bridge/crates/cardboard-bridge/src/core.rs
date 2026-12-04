@@ -1384,8 +1384,8 @@ impl AppCore {
         if let Ok(mut s)=self.state.lock() {if let Some(old)=s.input_undo.pop() {s.gestures=old;
             s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();}}
     }
-    pub fn input_caps(&self,capacitive:bool,full:bool,suppress:bool) {
-        self.input_change(|s| {s.capacitive=capacitive;s.full=full;s.suppress=suppress;});
+    pub fn input_caps(&self,capacitive:bool,full:bool) {
+        self.input_change(|s| {s.capacitive=capacitive;s.full=full;});
     }
 
     /// Applies a built-in or user-saved preset by name. Restart/live parity:

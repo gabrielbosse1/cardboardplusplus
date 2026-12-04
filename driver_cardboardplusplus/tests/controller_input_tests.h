@@ -183,14 +183,20 @@ static void test_ownership_and_full_suppression() {
         });
         Check(host[0][selection].valid && host[1][selection].valid, "selected device owns each hand");
     }
-    c.full = true; c.capacitive = true; c.app_derives_gestures = true;
+    // Structural invariant: whenever the Full device publishes, it is the
+    // hand's ONLY gesture-derived interface. There is no flag left to vary —
+    // suppression holds for every capability combination.
     cbpp::ControllerInput raw; raw.buttons = (1 << wire::kControllerBooleanCount)-1; raw.scalars.fill(1);
-    const auto safe = cbpp::ApplyHandInputPolicy(raw,cbpp::HandDeviceKind::Full,c);
-    Check(safe.buttons == (1 << wire::SystemClick), "Full safe permits only system boolean");
-    for (std::size_t i = 0; i < safe.scalars.size(); ++i)
-        Check(safe.scalars[i] == (i >= wire::FingerThumb && i <= wire::FingerPinky ? 1.f : 0.f), "Full safe suppresses all thresholdable action scalars");
-    Check(cbpp::ApplyHandInputPolicy(raw,cbpp::HandDeviceKind::Curl,c).buttons == raw.buttons, "Partial retains bindings");
-    c.capacitive = false;
+    for (int capacitive : {0, 1}) {
+        c.full = true; c.capacitive = capacitive != 0;
+        const auto safe = cbpp::ApplyHandInputPolicy(raw,cbpp::HandDeviceKind::Full,c);
+        Check(safe.buttons == (1 << wire::SystemClick), "Full permits only the system boolean, unconditionally");
+        for (std::size_t i = 0; i < safe.scalars.size(); ++i)
+            Check(safe.scalars[i] == (i >= wire::FingerThumb && i <= wire::FingerPinky && c.capacitive ? 1.f : 0.f),
+                  "Full suppresses all thresholdable action scalars, unconditionally");
+        Check(cbpp::ApplyHandInputPolicy(raw,cbpp::HandDeviceKind::Curl,c).buttons == raw.buttons, "Partial retains bindings");
+    }
+    c.full = true; c.capacitive = false;
     for (const float x : cbpp::ApplyHandInputPolicy(raw,cbpp::HandDeviceKind::Full,c).scalars)
         Check(x == 0, "curl publication independently disabled");
     c.enabled = false;
@@ -198,7 +204,7 @@ static void test_ownership_and_full_suppression() {
         const auto owner = cbpp::ResolveHandOwnership(static_cast<cbpp::HandDeviceKind>(k),c,true,true);
         Check(!owner.connected && !owner.valid, "global disable disconnects all variants");
     }
-    std::puts("== PASS exclusive ownership and Full skeleton action suppression tests");
+    std::puts("== PASS exclusive ownership and structural Full single-interface tests");
 }
 static void test_controller_pose_carries_wrist_rotation() {
     const float a = std::sqrt(.5f);
