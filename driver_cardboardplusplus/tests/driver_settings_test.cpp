@@ -76,7 +76,7 @@ int main() {
         Check(loaded.GetEffective("input.preset").text == "opengloves", "input preset identity persists independently of stream presets");
         Check(loaded.RequestChange("input.full_tracking", Json::OfInt(1)).result == SetValueResult::BadType,
               "input capability type validation");
-        Check(loaded.RequestChange("input.preset", Json::OfStr("unrecognized")).result == SetValueResult::UnsupportedValue,
+        Check(loaded.RequestChange("input.preset", Json::OfStr("unrecognized")).result == SetValueResult::OutOfRange,
               "unknown input preset rejected");
     }
 
