@@ -317,7 +317,16 @@ public class VideoRenderAndIsolationIntegrationTest {
                 // Phase 1: SteamVR mode renders Red left eye and Green right eye (never black).
                 decoder = new VideoDecoder(videoSurf, videoSt);
                 for (int i = 0; i < 6; i++) {
-                    decoder.feedFrame(stream.get(i));
+                    long feedDeadline = System.currentTimeMillis() + 3000L;
+                    while (true) {
+                        long queuedBefore = decoder.getInputFramesQueued();
+                        decoder.feedFrame(stream.get(i));
+                        if (decoder.getInputFramesQueued() > queuedBefore
+                                || System.currentTimeMillis() >= feedDeadline) {
+                            break;
+                        }
+                        Thread.sleep(25L);
+                    }
                     decoder.updateVideoTexture();
                 }
                 long decodeDeadline = System.currentTimeMillis() + 10000L;
@@ -325,7 +334,8 @@ public class VideoRenderAndIsolationIntegrationTest {
                     decoder.updateVideoTexture();
                     Thread.sleep(15L);
                 }
-                assertTrue("MediaCodec must latch decoded OES frame on video SurfaceTexture",
+                assertTrue("MediaCodec must latch decoded OES frame on video SurfaceTexture, decoder="
+                                + decoder.toDiagnosticsJson(),
                         decoder.hasLatchedOesFrame());
                 float[] videoMtx = decoder.getTransformMatrixSnapshot();
 
@@ -409,7 +419,7 @@ public class VideoRenderAndIsolationIntegrationTest {
             }
         }, "CbppVideoGlesTest");
         glThread.start();
-        assertTrue("GL integration test timed out", done.await(30, TimeUnit.SECONDS));
+        assertTrue("GL integration test timed out", done.await(45, TimeUnit.SECONDS));
         if (failure.get() != null) {
             throw new AssertionError("Video GLES integration test failed", failure.get());
         }

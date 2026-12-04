@@ -510,6 +510,10 @@ public class VideoDecoder {
         return (int) Math.min(Integer.MAX_VALUE, val);
     }
 
+    public long getInputFramesQueued() {
+        return inputFramesQueued.get();
+    }
+
     public long getCodecDecodedFrames() {
         return decodedFramesCount.get();
     }
