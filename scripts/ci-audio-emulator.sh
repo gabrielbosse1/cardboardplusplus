@@ -25,6 +25,9 @@ cleanup() {
   pulseaudio --kill 2>/dev/null || true
   cat /tmp/cbpp-connected-phase1.log /tmp/cbpp-connected-phase2.log >> /tmp/cbpp-connected.log 2>/dev/null || true
   adb logcat -d -v threadtime > "$REPORT_DIR/emulator-logcat.txt" 2>/dev/null || true
+  adb logcat -d -b crash -v threadtime > "$REPORT_DIR/crash-logcat.txt" 2>/dev/null || true
+  adb logcat -d -b events -v threadtime > "$REPORT_DIR/events-logcat.txt" 2>/dev/null || true
+  adb shell dumpsys dropbox --print 2>/dev/null | head -c 400000 > "$REPORT_DIR/dropbox.txt" || true
   adb exec-out run-as com.cardboardplusplus cat cache/cbpp-test-diagnostics.json \
     > "$REPORT_DIR/cbpp-test-diagnostics.json" 2>/dev/null || true
   tail -n 40 /tmp/cbpp-host-audio.log || true
