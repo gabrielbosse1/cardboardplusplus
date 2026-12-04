@@ -680,6 +680,17 @@ mod tests {
     }
 
     #[test]
+    fn invalid_confidence_and_nan_do_not_poison_last_good_filter() {
+        let mut slots=HandSlots::new();let good=det(0.3,0.5,"Left");
+        assert_eq!(slots.update(&[good.clone()]).0.len(),1);
+        let mut bad=good.clone();bad.score=0.1;assert!(slots.update(&[bad]).0.is_empty());
+        let mut bad=good.clone();bad.world_landmarks[8].x=f32::NAN;
+        assert!(slots.update(&[bad]).0.is_empty());
+        let (out,_)=slots.update(&[good]);assert_eq!(out.len(),1);
+        assert!(out[0].world_landmarks.iter().all(|p|p.x.is_finite()&&p.y.is_finite()&&p.z.is_finite()));
+    }
+
+    #[test]
     fn init_assigns_side_by_image_position() {
         // Headset-mounted forward camera: an uncrossed hand's image half and
         // its MediaPipe label agree, so either one picks the same slot.

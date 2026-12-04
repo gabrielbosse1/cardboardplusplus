@@ -1310,6 +1310,40 @@ mod tests {
         }}}}
     }
     #[test]
+    fn angle_glitch_golden_rigid_turn_cannot_change_finger_articulation() {
+        // Golden articulation is the captured flat hand, turned through the
+        // formerly glitching edge/dorsal angles. Golden relative dot = 1.
+        for right in [false,true] {
+            let p=captured_world();
+            let identity=[[1.,0.,0.,0.];31];
+            let baseline=compute_world_bones_tracked(&image_hand(),&p,right,None,&identity);
+            for degrees in [0f32,45.,90.,135.,180.] {for axis in 0..3 {
+                let a=degrees.to_radians()/2.;let mut q=[a.cos(),0.,0.,0.];q[axis+1]=a.sin();
+                let p=p.map(|l| {let v=quat_rot_vec(q,[l.x,l.y,l.z]);Landmark{x:v[0],y:v[1],z:v[2]}});
+                let turned=compute_world_bones_tracked(&image_hand(),&p,right,None,&identity);
+                for i in 2..26 {let dot=baseline[i].orientation.iter().zip(turned[i].orientation).map(|(a,b)|a*b).sum::<f32>().abs();
+                    assert!(dot>0.9999,"angle glitch {degrees} axis={axis} bone={i} dot={dot}");}
+            }}
+        }
+    }
+    #[test]
+    fn curls_are_mirror_symmetric_bounded_and_monotonic() {
+        use crate::input_eval::Observation;
+        let mut previous=0.;
+        for deg in [0f32,15.,30.,45.,60.,75.,90.] {
+            let mut p=metric_hand();let old=p;
+            for base in [1usize,5,9,13,17] {for j in 1..4 {
+                let a=(deg*j as f32).to_radians()/2.;let d=quat_rot_vec([a.cos(),a.sin(),0.,0.],
+                    [old[base+j].x-old[base+j-1].x,old[base+j].y-old[base+j-1].y,old[base+j].z-old[base+j-1].z]);
+                p[base+j]=Landmark{x:p[base+j-1].x+d[0],y:p[base+j-1].y+d[1],z:p[base+j-1].z+d[2]};
+            }}
+            let left=Observation::from_landmarks(&p).unwrap();let right=Observation::from_landmarks(&p.map(|l|Landmark{x:-l.x,..l})).unwrap();
+            for i in 0..9 {assert!((0. ..=1.).contains(&left.sources[i]));assert!((left.sources[i]-right.sources[i]).abs()<1e-5);}
+            assert!(left.sources[1]+0.05>=previous);previous=left.sources[1];
+        }
+    }
+
+    #[test]
     fn nonfinite_and_collapsed_input_never_poison_quaternions() {
         for bad in [f32::NAN,f32::INFINITY,0.] {
             let p=[Landmark{x:bad,y:0.,z:0.};21];
