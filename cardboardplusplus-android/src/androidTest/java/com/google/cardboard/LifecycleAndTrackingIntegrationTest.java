@@ -137,7 +137,7 @@ public class LifecycleAndTrackingIntegrationTest {
         HandlerThread readerThread = new HandlerThread("CbppTestYuvReader");
         readerThread.start();
         Handler readerHandler = new Handler(readerThread.getLooper());
-        ImageReader yuvReader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 3);
+        ImageReader yuvReader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 6);
         AtomicInteger forwarded = new AtomicInteger();
         yuvReader.setOnImageAvailableListener(reader -> {
             Image img = null;
@@ -170,9 +170,9 @@ public class LifecycleAndTrackingIntegrationTest {
             }
             assertTrue("CameraStreamer socket must become ready", streamer.isStreaming());
 
-            // Decode synthetic 640x480 H.264 frames into real YUV_420_888 Images.
+            // Decode synthetic 320x240 H.264 frames into real YUV_420_888 Images.
             List<byte[]> h264 = VideoRenderAndIsolationIntegrationTest
-                    .generateSyntheticSbsH264Stream(640, 480, 8);
+                    .generateSyntheticSbsH264Stream(320, 240, 8);
             byte[] firstAu = h264.get(0);
             ByteBuffer csd0 = null;
             ByteBuffer csd1 = null;
@@ -184,7 +184,7 @@ public class LifecycleAndTrackingIntegrationTest {
                     csd1 = ByteBuffer.wrap(firstAu, span[0], span[1] - span[0]);
                 }
             }
-            MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 640, 480);
+            MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 320, 240);
             if (csd0 != null) {
                 fmt.setByteBuffer("csd-0", csd0);
             }

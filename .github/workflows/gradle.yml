@@ -250,9 +250,13 @@ jobs:
                 with open(path, "r", errors="ignore") as fh:
                     content = fh.read()
                 add("sig", [l for l in content.splitlines()
-                            if "signal 11" in l or "signal 6" in l or "name: " in l], 4)
-                frames = [l for l in content.splitlines() if re.search(r"#\d{2} pc ", l)]
-                add("bt", frames, 16)
+                            if "signal 11" in l or "signal 6" in l or "name: " in l], 3)
+                frames = []
+                for line in content.splitlines():
+                    match = re.search(r"(#\d{2} pc \w+ \S+(?: \([^)]*\))?)", line)
+                    if match:
+                        frames.append(match.group(1))
+                add("bt", frames, 18)
                 if frames:
                     break
 
