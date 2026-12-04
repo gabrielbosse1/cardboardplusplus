@@ -28,6 +28,9 @@ public class VideoManager {
     private volatile VideoDecoder decoder;
     private SurfaceTexture videoSurfaceTexture;
     private Surface videoSurface;
+    // GL-thread scratch for the per-frame OES transform read; updateTexture
+    // runs only on the GL thread, which also writes the decoder matrix.
+    private final float[] videoTransformMatrix = new float[16];
     private volatile int activeVideoTextureId = 0;
     private volatile boolean surfaceCreated = false;
     private volatile boolean receiverStarted = false;
@@ -188,7 +191,8 @@ public class VideoManager {
         }
         boolean ready = d.updateVideoTexture();
         if (ready) {
-            bridge.setVideoTransformMatrix(d.getTransformMatrixSnapshot());
+            d.copyTransformMatrixInto(videoTransformMatrix);
+            bridge.setVideoTransformMatrix(videoTransformMatrix);
             bridge.markVideoFrameReady(true);
         }
         maybeRecordVideoPeer();

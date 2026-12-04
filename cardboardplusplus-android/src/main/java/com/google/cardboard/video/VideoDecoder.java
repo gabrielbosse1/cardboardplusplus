@@ -59,6 +59,10 @@ public class VideoDecoder {
     private final byte[] spsScratch = new byte[PARAM_SET_SCRATCH_LEN];
     private final byte[] ppsScratch = new byte[PARAM_SET_SCRATCH_LEN];
 
+    // Shared dequeue scratch for the GL thread, which is the only caller of
+    // updateVideoTexture and drainWithoutRender.
+    private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+
     private long nextPtsUs = 0L;
     private volatile long lastFrameAtMs = 0L;
     private volatile long lastUnconfiguredKfReqMs = 0L;
@@ -243,10 +247,15 @@ public class VideoDecoder {
             }
 
             codecIn.clear();
-            ByteBuffer dup = buf.duplicate();
-            dup.position(0);
-            dup.limit(length);
-            codecIn.put(dup);
+            // All feedDirect callers hand a buffer at position 0 with limit
+            // set to the frame length; normalize defensively without
+            // allocating a duplicate, then leave the buffer's position at the
+            // end of the frame per ByteBuffer.put semantics.
+            if (buf.position() != 0 || buf.limit() != length) {
+                buf.position(0);
+                buf.limit(length);
+            }
+            codecIn.put(buf);
 
             long pts = nextPtsUs;
             nextPtsUs += FRAME_INTERVAL_US;
@@ -360,7 +369,7 @@ public class VideoDecoder {
                 return false;
             }
 
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo info = bufferInfo;
             int latestOutIdx = -1;
             while (true) {
                 int outIdx = codec.dequeueOutputBuffer(info, 0L);
@@ -419,7 +428,7 @@ public class VideoDecoder {
             if (released || !configured || codec == null) {
                 return;
             }
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo info = bufferInfo;
             while (true) {
                 int outIdx = codec.dequeueOutputBuffer(info, 0L);
                 if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
@@ -505,6 +514,14 @@ public class VideoDecoder {
         return Arrays.copyOf(transformMatrix, 16);
     }
 
+    /**
+     * Copies the 16-entry OES transform into {@code dst16} without allocating;
+     * called from the GL thread that renders decoder output, the same thread
+     * that last wrote the matrix.
+     */
+    public void copyTransformMatrixInto(float[] dst16) {
+        System.arraycopy(transformMatrix, 0, dst16, 0, 16);
+    }
 
     public float getTexVMax() {
         return texVMax;
