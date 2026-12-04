@@ -532,11 +532,12 @@ fn normalize_segments(positions: &mut [[f32; 3]; NUM_BONES], is_right_hand: bool
         // already moved. Rescaling a segment about its parent carries the next
         // segment's start point with it, so reading the direction back out of
         // the moved chain bends every joint downstream of it.
-        let d = vsub(orig[b], orig[a]);
-        let l = vnorm(d);
-        if want < 1e-9 || l < 1e-9 {
-            continue;
+        let mut d = vsub(orig[b], orig[a]);
+        let mut l = vnorm(d);
+        if !l.is_finite() || l < 1e-9 {
+            d=vsub(bind_pos[b],bind_pos[a]);l=vnorm(d);
         }
+        if want < 1e-9 || l < 1e-9 {continue;}
         let k = want / l;
         positions[b] = [
             positions[a][0] + d[0] * k,
@@ -1070,17 +1071,8 @@ pub fn compute_world_bones_with_palm(
         }
     }
 
-    // Aux bones (26-30) are Root children with no ORIENT_SEG of their own, so
-    // the None branch above would hand every one of them the pinky's tip
-    // frame. Each aux tracks its own finger's tip instead; bind quats for
-    // aux/tip pairs are identical in the GLB, so sharing the tip's model-space
-    // frame keeps orientation and position in sync.
-    //
-    // The aux node is a Root child whose bind origin sits on the DIP (see
-    // finger_*_aux in vr_glove_*_model_slim.glb), not a phalanx in the chain.
-    // It exists to be pushed out to the fingertip: SteamVR skins with
-    // M @ IBM, so parking aux on its own bind origin makes that transform
-    // exactly identity and the fingertip geometry it drives stops moving.
+    // Root-child auxiliaries carry the distal joint (last knuckle), not the
+    // rigid terminal tip. Keep this identical to Partial and GripLimit.
     const AUX_TIP: [(usize, usize); 5] = [
         (BONE_AUX_THUMB, BONE_THUMB2),
         (BONE_AUX_INDEX, BONE_INDEX3),
@@ -1137,6 +1129,7 @@ pub fn compute_world_bones_with_palm(
 const HAND_PITCH_DEG: f32 = 0.0;
 
 pub fn apply_head_pose(bones: &mut [BoneTransform; NUM_BONES], head_quat: [f32; 4]) {
+    let head_quat=unit_quat(head_quat);
     // Quaternion for rotation around X axis: (cos(θ/2), sin(θ/2), 0, 0).
     let pitch_rad = HAND_PITCH_DEG.to_radians();
     let half = pitch_rad * 0.5;
@@ -2003,10 +1996,7 @@ let (_, wrot) = compose_chain(&bones);
         assert_bind_delta_maps_segments(&bones_r, true, "metric");
     }
 
-    /// Each aux bone's composed transform must equal its finger's tip. Aux
-    /// sits outside the phalanx chain (Root child, bind origin on the DIP),
-    /// so it only reaches the fingertip if fed the tip; on its own bind
-    /// origin its M @ IBM is identity and the fingertip geometry is frozen.
+    /// Auxiliaries are root children at their finger's distal joint.
     #[test]
     fn aux_frames_match_their_tips() {
         let pairs = [

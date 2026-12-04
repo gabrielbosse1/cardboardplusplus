@@ -336,6 +336,10 @@ fn detect_loop(
             let jitter = slots.take_jitter();
             if let Some(ref sock) = skeleton_sock {
                 for hand in &tracked {
+                    // Do not refresh the skeleton timeout on collapsed or
+                    // unusable geometry. The driver holds the last good pose
+                    // through brief confidence loss; input expires separately.
+                    if crate::input_eval::Observation::from_landmarks(&hand.world_landmarks).is_none() {continue;}
                     let hand_id = hand.hand_id as usize;
                     // Previous frame's orientations, so the quaternion signs
                     // stay continuous: SteamVR interpolates the skeleton between
