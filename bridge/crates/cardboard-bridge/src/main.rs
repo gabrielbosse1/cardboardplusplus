@@ -628,7 +628,23 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     }
     {
         let core=core.clone();let weak=ui.as_weak();
-        ui.global::<BridgeState>().on_input_undo(move|| {core.input_undo();if let Some(u)=weak.upgrade(){push_input_state(&core,&u.global::<BridgeState>());}});
+        ui.global::<BridgeState>().on_input_undo(move|| {
+            core.input_undo();
+            // The editor may be open on the row that just reverted: re-seed its
+            // staged fields from the restored store, then refresh the page.
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                let (kinds,threshes)=core.gesture_binding(s.get_sel_hand(),s.get_sel_target());
+                let options=core.input_options(s.get_sel_hand(),s.get_sel_target());
+                s.set_sel_source(options.source);s.set_sel_hysteresis(options.hysteresis);
+                s.set_sel_debounce(options.debounce_ms as i32);s.set_sel_deadzone(options.deadzone);
+                s.set_sel_gain(options.gain);s.set_sel_edge(options.edge);
+                s.set_sel_c0_kind(kinds[0]);s.set_sel_c0_thresh(threshes[0]);
+                s.set_sel_c1_kind(kinds[1]);s.set_sel_c1_thresh(threshes[1]);
+                s.set_sel_c2_kind(kinds[2]);s.set_sel_c2_thresh(threshes[2]);
+                s.set_sel_c3_kind(kinds[3]);s.set_sel_c3_thresh(threshes[3]);
+                s.set_sel_alt_kind(kinds[4]);s.set_sel_alt_thresh(threshes[4]);
+                push_input_state(&core,&s);}
+        });
     }
     {
         let core=core.clone();let weak=ui.as_weak();

@@ -66,43 +66,44 @@ pub struct GestureStore {
 }
 
 impl GestureStore {
-    /// Sensible defaults per spec: trigger = pinch, grip = 4-finger, A =
-    /// index, B = middle, grip-force mirrors grip, trigger-val mirrors
-    /// trigger, everything else unbound. Mode 1 (action set) + mirror on,
-    /// matching the UI defaults.
+    /// Shipped initial state = the `vrchat_safe` preset: Full hand with only
+    /// system, pose and skeleton bindings (VRChat owns gesture gameplay), curl
+    /// passthrough telemetry, suppression on. Reset and corrupt-file fallback
+    /// return the same content (`builtin_preset("vrchat_safe")`), keeping
+    /// restart/live parity. Menu gestures stay left-only (see
+    /// `enforce_system_left_only`).
     pub fn defaults() -> GestureStore {
-        let pinch = Binding {
-            conds: [Cond::new(0, 70), Cond::OFF, Cond::OFF, Cond::OFF],
-            alt: Cond::OFF,
-            ..Binding::unbound()
-        };
-        let grip = Binding {
-            conds: [
-                Cond::new(1, 70),
-                Cond::new(2, 70),
-                Cond::new(3, 70),
-                Cond::new(4, 70),
-            ],
-            alt: Cond::OFF,
-            ..Binding::unbound()
-        };
-        let index = Binding { conds: [Cond::new(1, 70), Cond::OFF, Cond::OFF, Cond::OFF], alt: Cond::OFF, ..Binding::unbound() };
-        let middle = Binding { conds: [Cond::new(2, 70), Cond::OFF, Cond::OFF, Cond::OFF], alt: Cond::OFF, ..Binding::unbound() };
-
         let mut bindings = [[Binding::unbound(); TARGETS]; HANDS];
         for hand in 0..HANDS {
-            bindings[hand][0] = pinch; // trigger
-            bindings[hand][1] = grip; // grip (4-finger)
-            bindings[hand][2] = index; // A
-            bindings[hand][3] = middle; // B
-            // 4..9 (trackpad/stick and their axes) stay unbound.
-            bindings[hand][10] = grip; // grip-force mirrors grip
-            bindings[hand][11] = pinch; // trigger-val mirrors trigger
+            let h = &mut bindings[hand];
+            for (t, source) in [(20, 5), (21, 1), (22, 2), (23, 3), (24, 4)] {
+                h[t] = Binding::analog(source);
+            }
         }
-        for hand in &mut bindings {
-            for (t,source) in [(11,0),(1,2),(10,2),(20,5),(21,1),(22,2),(23,3),(24,4)] { if t>=20 { hand[t]=Binding::analog(source); } else { hand[t].source=source; } }
-        }
+        // Left pinky pinch → system click only (dashboard stays reachable;
+        // the right hand never carries system gestures).
+        bindings[0][12] = Binding { conds: [Cond::new(8, 70), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
         GestureStore { version: 2, capacitive: false, full: true, suppress: true, preset: "vrchat_safe".into(), mirror: true, bindings }
+    }
+
+    /// Mirror enforcement: with mirroring on the right column follows the
+    /// edited side, but system click/touch (menu/dashboard) stay left-only —
+    /// the right hand can never publish a system gesture, even mirrored.
+    pub fn enforce_system_left_only(&mut self) {
+        self.bindings[1][12] = Binding::unbound();
+        self.bindings[1][13] = Binding::unbound();
+    }
+
+    /// Copies the edited hand onto the other one while mirroring (left is
+    /// canonical for right-hand edits) and re-applies the system left-only
+    /// rule afterwards.
+    pub fn mirror_from(&mut self, edited: usize) {
+        if edited == 0 {
+            self.bindings[1] = self.bindings[0];
+        } else {
+            self.bindings[0] = self.bindings[1];
+        }
+        self.enforce_system_left_only();
     }
 
     fn valid(hand: i32, target: i32) -> Option<(usize, usize)> {
@@ -188,6 +189,7 @@ impl GestureStore {
 
     pub fn mirror_left_to_right(&mut self) {
         self.bindings[1] = self.bindings[0];
+        self.enforce_system_left_only();
     }
 
     /// Reset gesture bindings to defaults (mode + mirror stay as chosen).
@@ -342,22 +344,39 @@ pub const BUILTIN_PRESETS: [&str; 5] = ["default", "alvr", "vrchat_safe", "openg
 /// Content of one built-in preset. Restart/live parity: applying a preset and
 /// restarting with the same preset name produce identical stores, because both
 /// paths call this function (live: `input_preset_apply`; restart: the store is
-/// persisted verbatim and loaded back).
+/// persisted verbatim and loaded back). Contents follow the INPUT_REDESIGN
+/// built-ins spec: emulation presets run Partial (curls, clicks on), the
+/// VRChat-safe Full hand carries system/pose/skeleton only, and menu gestures
+/// stay left-only under mirroring.
 pub fn builtin_preset(name: &str) -> Option<GestureStore> {
     let pinch = |t: i32| Binding { conds: [Cond::new(0, t), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
     let one = |k: i32, t: i32| Binding { conds: [Cond::new(k, t), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
     let analog = |src: i32| Binding { source: src, ..Binding::unbound() };
     let mut s = GestureStore::defaults();
     match name {
-        // SteamVR Index parity (the `defaults()` binding table): trigger =
-        // pinch, grip = 4-finger AND, A = index, B = middle, force/value
-        // mirror their clicks, curls pass through, hands drive the controller
-        // with VRChat double-grab suppression on.
-        "default" => {}
+        // SteamVR Index parity, Partial emulation: curls on, Full off, clicks
+        // on. Trigger = pinch, grip = 4-finger AND, A = index curl, B = middle
+        // curl, grip-force/trigger-value mirror their clicks, curls pass
+        // through, trackpad/stick stay unbound.
+        "default" => {
+            for hand in 0..HANDS {
+                let h = &mut s.bindings[hand];
+                h[0] = pinch(70);
+                h[1] = Binding {
+                    conds: [Cond::new(1, 70), Cond::new(2, 70), Cond::new(3, 70), Cond::new(4, 70)],
+                    ..Binding::unbound()
+                };
+                h[2] = one(1, 70);
+                h[3] = one(2, 70);
+                h[10] = analog(11);
+                h[11] = analog(0);
+            }
+            s.capacitive = true; s.full = false; s.suppress = false;
+        }
         // ALVR hand-tracking controller bindings (ALVR wiki): trigger = index
         // pinch, grip = min(middle,ring,pinky), stick = thumb-palm axes with
         // thumb-curl click, B = middle pinch, A = ring pinch, left system =
-        // pinky pinch (right system stays on the physical controller side).
+        // pinky pinch (right system stays menu-left-only).
         "alvr" => {
             for hand in 0..HANDS {
                 let h = &mut s.bindings[hand];
@@ -372,24 +391,16 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
                 h[5] = one(5, 60);
                 if hand == 0 { h[12] = one(8, 70); }
             }
-            s.capacitive = false; s.full = true; s.suppress = true; s.mirror = true;
+            s.capacitive = true; s.full = false; s.suppress = false;
         }
-        // VRChat-safe: the default mapping with conservative thresholds and
-        // hysteresis so accidental micro-curls never fire actions in social
-        // worlds; system click is never rebound (dashboard must stay reachable).
-        "vrchat_safe" => {
-            for hand in s.bindings.iter_mut().flatten() {
-                for c in hand.conds.iter_mut().chain(std::iter::once(&mut hand.alt)) {
-                    if c.kind >= 1 { c.thresh = c.thresh.max(80); }
-                }
-                hand.hysteresis = hand.hysteresis.max(20);
-            }
-            s.suppress = true;
-        }
+        // VRChat-safe (shipped default, = `defaults()`): Full on, suppression
+        // on, system + pose + skeleton bindings only; VRChat owns pinch
+        // gameplay interpretation.
+        "vrchat_safe" => {}
         // OpenGloves glove-style mapping: five curl channels drive the analog
         // rows directly (trigger = index curl, grip = finger-min force), the
-        // stick rides thumb X/Y, A = pinch, B = middle pinch, system = pinky
-        // pinch (OpenGloves knuckles-compatible profile semantics).
+        // stick rides thumb X/Y, A = pinch, B = middle pinch, left system =
+        // pinky pinch (OpenGloves knuckles-compatible profile semantics).
         "opengloves" => {
             for hand in 0..HANDS {
                 let h = &mut s.bindings[hand];
@@ -402,10 +413,10 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
                 h[5] = one(5, 60);
                 h[2] = pinch(70);
                 h[3] = one(6, 70);
-                h[12] = one(8, 70);
+                if hand == 0 { h[12] = one(8, 70); }
                 for (t, src) in [(20, 5), (21, 1), (22, 2), (23, 3), (24, 4)] { h[t] = analog(src); }
             }
-            s.capacitive = false; s.full = true; s.suppress = true;
+            s.capacitive = true; s.full = false; s.suppress = false;
         }
         // Controller-only: hand tracking fully off, no hand bindings at all,
         // nothing suppressed (there is nothing to suppress) — the knuckles
@@ -417,6 +428,7 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
         _ => return None,
     }
     s.preset = name.into();
+    s.enforce_system_left_only();
     if s.validate().is_err() { return None; }
     Some(s)
 }
@@ -564,33 +576,36 @@ mod tests {
     #[test]
     fn defaults_match_the_spec_table() {
         let s = GestureStore::defaults();
-        for hand in 0..HANDS {
-            // trigger = pinch
-            assert_eq!(s.bindings[hand][0].conds[0], Cond::new(0, 70));
-            assert_eq!(s.bindings[hand][0].conds[1].kind, -1);
-            // grip = 4-finger (index/middle/ring/pinky)
-            let grip: Vec<i32> = s.bindings[hand][1].conds.iter().map(|c| c.kind).collect();
-            assert_eq!(grip, vec![1, 2, 3, 4]);
-            // A = index, B = middle
-            assert_eq!(s.bindings[hand][2].conds[0].kind, 1);
-            assert_eq!(s.bindings[hand][3].conds[0].kind, 2);
-            // grip-force mirrors grip, trigger-val mirrors trigger
-            assert_eq!(s.bindings[hand][10], s.bindings[hand][1]);
-            assert_eq!(s.bindings[hand][11].conds, s.bindings[hand][0].conds);
-            assert_eq!(s.bindings[hand][11].source, 0);
-            // trackpad/stick slots unbound
-            for t in 4..10 {
-                assert!(!s.is_bound(hand as i32, t as i32), "target {t} should be unbound");
-            }
-        }
+        // Shipped default is the vrchat_safe preset: Full on, suppression on,
+        // curls on (analog passthrough), actions unbound, left system only.
+        assert_eq!(s.preset, "vrchat_safe");
         assert!(s.full);
         assert!(!s.capacitive);
+        assert!(s.suppress);
         assert!(s.mirror);
+        for hand in 0..HANDS {
+            // All action rows unbound (system/pose/skeleton only).
+            for t in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
+                assert!(!s.is_bound(hand as i32, t as i32), "action target {t} should be unbound");
+            }
+            // Curl passthrough telemetry stays bound.
+            for (t, src) in [(20, 5), (21, 1), (22, 2), (23, 3), (24, 4)] {
+                assert_eq!(s.bindings[hand][t].source, src);
+            }
+        }
+        // Left pinky pinch → system click; right system never bound.
+        assert_eq!(s.bindings[0][12].conds[0], Cond::new(8, 70));
+        assert!(!s.bindings[1][12].is_bound());
+        assert_eq!(s, builtin_preset("vrchat_safe").unwrap());
     }
 
     #[test]
     fn summary_formats_unbound_pinch_and_multi_cond() {
         let mut s = GestureStore::defaults();
+        // Defaults bind only system + curls; seed the summary fixtures.
+        s.set_binding(0, 0, [0, -1, -1, -1, -1], [70, 70, 70, 70, 70]);
+        s.set_binding(0, 1, [1, 2, 3, 4, -1], [70, 70, 70, 70, 70]);
+        s.set_binding(0, 3, [2, -1, -1, -1, -1], [70, 70, 70, 70, 70]);
         assert_eq!(s.summary(0, 4), "unbound");
         assert_eq!(s.summary(0, 0), "Pinch");
         assert_eq!(s.summary(0, 1), "Index ≥ 70% + …");
@@ -660,6 +675,28 @@ mod tests {
     }
 
     #[test]
+    fn menu_bindings_stay_left_only_under_mirroring() {
+        let mut s = GestureStore::defaults();
+        // A left-hand edit mirrors to the right except the system rows.
+        s.set_binding(0, 12, [8, -1, -1, -1, -1], [70, 70, 70, 70, 70]);
+        s.mirror_from(0);
+        assert!(s.bindings[0][12].is_bound());
+        assert!(!s.bindings[1][12].is_bound(), "right system click must never mirror");
+        assert!(!s.bindings[1][13].is_bound(), "right system touch must never mirror");
+        // A right-hand edit still lands on the left (menu side), never stays
+        // on the right.
+        s.set_binding(1, 12, [8, -1, -1, -1, -1], [60, 70, 70, 70, 70]);
+        s.mirror_from(1);
+        assert_eq!(s.bindings[0][12].conds[0], Cond::new(8, 60));
+        assert!(!s.bindings[1][12].is_bound());
+        // Built-ins always re-enforce the rule.
+        for name in BUILTIN_PRESETS {
+            let p = builtin_preset(name).unwrap();
+            assert!(!p.bindings[1][12].is_bound() && !p.bindings[1][13].is_bound(), "{name} right system");
+        }
+    }
+
+    #[test]
     fn load_sanitizes_out_of_range_values() {
         let path = tmp_path("sanitize");
         std::fs::write(
@@ -687,6 +724,7 @@ mod tests {
 
         // ALVR: trigger pinch, grip finger-min, A ring pinch, B middle pinch,
         // stick = thumb axes, left system = pinky pinch, right system clean.
+        // Partial emulation: curls on, Full off, clicks on.
         let alvr = builtin_preset("alvr").unwrap();
         assert_eq!(alvr.bindings[0][0].conds[0], Cond::new(0, 60));
         assert_eq!(alvr.bindings[0][1].conds[0], Cond::new(11, 70));
@@ -696,20 +734,29 @@ mod tests {
         assert_eq!(alvr.bindings[0][9].source, 10);
         assert_eq!(alvr.bindings[0][12].conds[0], Cond::new(8, 70));
         assert!(!alvr.bindings[1][12].is_bound());
-        assert!(!alvr.capacitive && alvr.full && alvr.suppress);
+        assert!(alvr.capacitive && !alvr.full && !alvr.suppress);
 
-        // VRChat-safe keeps the default mapping but hardens thresholds and
-        // hysteresis, and never rebinds the system click.
-        let vrchat = builtin_preset("vrchat_safe").unwrap();
+        // Default = Index parity Partial emulation: trigger pinch, 4-finger
+        // grip AND, A index, B middle, force/value analog mirrors, curls.
         let base = builtin_preset("default").unwrap();
-        for (v, d) in vrchat.bindings.iter().flatten().zip(base.bindings.iter().flatten()) {
-            for (vc, dc) in v.conds.iter().chain(std::iter::once(&v.alt))
-                .zip(d.conds.iter().chain(std::iter::once(&d.alt))) {
-                if dc.kind >= 1 { assert!(vc.thresh >= 80); } else { assert_eq!(vc.kind, dc.kind); }
+        assert_eq!(base.bindings[0][0].conds[0], Cond::new(0, 70));
+        assert_eq!(base.bindings[0][1].conds.iter().map(|c| c.kind).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+        assert_eq!(base.bindings[0][2].conds[0], Cond::new(1, 70));
+        assert_eq!(base.bindings[0][3].conds[0], Cond::new(2, 70));
+        assert_eq!(base.bindings[0][10].source, 11);
+        assert_eq!(base.bindings[0][11].source, 0);
+        assert!(base.capacitive && !base.full && !base.suppress);
+
+        // VRChat-safe is the shipped default verbatim: system/pose/skeleton
+        // only, no synthesized action bindings, suppression on.
+        let vrchat = builtin_preset("vrchat_safe").unwrap();
+        assert_eq!(vrchat, GestureStore::defaults());
+        for hand in vrchat.bindings.iter() {
+            for t in [0usize, 1, 2, 3, 10, 11] {
+                assert!(!hand[t].is_bound(), "vrchat_safe action target {t} must stay unbound");
             }
-            assert!(v.hysteresis >= 20);
         }
-        assert!(vrchat.bindings[0][12].conds.iter().all(|c| c.kind == -1) && vrchat.bindings[0][12].alt.kind == -1);
+        assert!(vrchat.suppress && vrchat.full && !vrchat.capacitive);
 
         // OpenGloves: curl passthrough on all five curl rows.
         let og = builtin_preset("opengloves").unwrap();

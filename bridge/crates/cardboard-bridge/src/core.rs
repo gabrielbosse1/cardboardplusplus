@@ -1376,7 +1376,7 @@ impl AppCore {
         }
     }
     pub fn gesture_set(&self,hand:i32,target:i32,kinds:[i32;5],threshes:[i32;5]) {
-        self.input_change(|s| {s.set_binding(hand,target,kinds,threshes);if s.mirror {s.bindings[1-hand.clamp(0,1) as usize]=s.bindings[hand.clamp(0,1) as usize];}});
+        self.input_change(|s| {s.set_binding(hand,target,kinds,threshes);if s.mirror {s.mirror_from(hand.clamp(0,1) as usize);}});
     }
     pub fn gesture_set_mirror(&self,on:bool) {self.input_change(|s|s.set_mirror(on));}
     pub fn gesture_reset(&self) {self.input_change(|s|s.reset_defaults());}
@@ -1472,7 +1472,7 @@ impl AppCore {
         self.input_change(|s| {let h=hand.clamp(0,1) as usize;let t=target.clamp(0,24) as usize;
             let b=&mut s.bindings[h][t]; b.source=source.clamp(-1,11);b.hysteresis=hysteresis.clamp(0,50);
             b.debounce_ms=debounce.clamp(0,500) as u32;b.deadzone=deadzone.clamp(0,95);b.gain=gain.clamp(-200,200);b.edge=edge;
-            if s.mirror {s.bindings[1-h][t]=s.bindings[h][t];}});
+            if s.mirror {s.mirror_from(h);}});
     }
     pub fn input_ui(&self)->(crate::gestures::GestureStore,Vec<f32>,String,bool,bool) {
         let s=self.state.lock().unwrap();let live=s.input_seen.is_some_and(|t|t.elapsed().as_millis()<350);

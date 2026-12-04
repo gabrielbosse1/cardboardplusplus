@@ -88,7 +88,9 @@ mod tests {
     use super::*;
     fn obs(x:f32)->Option<Observation> {Some(Observation{sources:[x;12]})}
     #[test] fn and_or_hysteresis_debounce_edge_and_rearm() {
-        let mut s=GestureStore::defaults(); let b=&mut s.bindings[0][0]; b.debounce_ms=10;b.hysteresis=20;
+        let mut s=GestureStore::defaults();
+        s.bindings[0][0]=Binding{conds:[Cond::new(0,70),Cond::OFF,Cond::OFF,Cond::OFF],..Binding::unbound()};
+        let b=&mut s.bindings[0][0]; b.debounce_ms=10;b.hysteresis=20;
         let mut e=Evaluator::new(1);
         assert_eq!(e.evaluate(&s,0,obs(1.),0).buttons,0); // acquire held: disarmed
         e.evaluate(&s,0,obs(0.),10);e.evaluate(&s,0,obs(0.),20);
