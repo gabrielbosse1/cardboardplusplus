@@ -437,10 +437,18 @@ pub struct CustomPreset {
 /// On-disk custom preset library (`input_presets.json`): version 1, CRUD via
 /// `upsert`/`remove`, exchanged between machines via export/import. Entries
 /// that fail validation are dropped when loaded, never fatal at startup.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetLibrary {
     pub version: u32,
     pub presets: Vec<CustomPreset>,
+}
+
+impl Default for PresetLibrary {
+    /// Version 1 from birth so an in-memory fresh library equals what
+    /// `save_to` persists and `load_from` reads back (restart parity).
+    fn default() -> Self {
+        Self { version: 1, presets: Vec::new() }
+    }
 }
 
 impl PresetLibrary {
@@ -503,8 +511,14 @@ impl PresetLibrary {
                 out.presets.push(CustomPreset { name: store.preset.clone(), store: store.clone() });
             }
         }
-        out.save_to(path)?;
-        Ok(out.presets.len())
+        let n = out.presets.len();
+        // The transfer file bypasses the custom-only filter: a tweaked
+        // built-in travels under its own name and the importer decides to
+        // skip it (code wins over a stale file copy).
+        let text = serde_json::to_vec_pretty(&out)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        atomic_write(path, &text)?;
+        Ok(n)
     }
 
     /// Reads an exchange file and merges its entries: customs are upserted,
