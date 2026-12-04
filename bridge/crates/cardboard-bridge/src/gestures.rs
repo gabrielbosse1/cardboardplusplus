@@ -870,7 +870,9 @@ mod tests {
         std::fs::write(&export_path, v1).expect("write v1 transfer");
         let mut target = PresetLibrary::default();
         let (imported, skipped) = target.import_from(&export_path).expect("import v1");
-        assert_eq!((imported, skipped), (0, 1), "legacy builtin name skipped; content lives in the builtin");
+        // The legacy name collapses into the v2 builtin before the merge, so
+        // nothing is imported or skipped; the content lives in the builtin.
+        assert_eq!((imported, skipped), (0, 0));
         assert!(target.get("alvr_style").is_none() && target.get("default").is_none());
         let _ = std::fs::remove_file(&export_path);
 
@@ -904,8 +906,8 @@ mod tests {
         applied.save_to(&tmp_path("applied-store")).expect("save store");
         assert_eq!(GestureStore::load_from(&tmp_path("applied-store")), applied);
         // Built-in names are protected; delete is custom-only.
-        assert!(lib.upsert(builtin_preset("default").unwrap()).is_err());
-        assert!(lib.remove("default").is_err());
+        assert!(lib.upsert(builtin_preset("vrchat").unwrap()).is_err());
+        assert!(lib.remove("vrchat").is_err());
         assert!(lib.remove("my gloves").expect("remove"));
         assert!(lib.get("my gloves").is_none());
         let _ = std::fs::remove_file(&path);
@@ -936,7 +938,7 @@ mod tests {
         mine.preset = "gloves tweaked".into();
         lib.upsert(mine).expect("upsert");
         // Export customs plus the (built-in-named) applied store.
-        let applied = builtin_preset("default").unwrap();
+        let applied = builtin_preset("alvr_style").unwrap();
         let n = lib.export_to(Some(&applied), &export_path).expect("export");
         assert_eq!(n, 2);
         // Import into a fresh library: customs upserted, builtin names skipped.
@@ -944,7 +946,7 @@ mod tests {
         let (imported, skipped) = target.import_from(&export_path).expect("import");
         assert_eq!((imported, skipped), (1, 1));
         assert!(target.get("gloves tweaked").is_some());
-        assert!(target.get("default").is_none());
+        assert!(target.get("alvr_style").is_none());
         // Corrupt exchange file: error, and the library stays untouched.
         std::fs::write(&export_path, "{oops").expect("write");
         let before = target.clone();
