@@ -75,9 +75,8 @@ public class DiagnosticsAndLatencyTest {
         for (int i = 1; i <= 32; i++) {
             tracker.recordUs(i * 100L);
         }
-        RollingLatencyTracker.Snapshot snap = tracker.snapshot();
-        assertEquals(32L, snap.totalSamples);
-        assertEquals(16, snap.windowSamples);
+        RollingLatencyTracker.Summary snap = tracker.snapshot();
+        assertEquals(32L, snap.sampleCount);
         assertEquals(3200L, snap.lastUs);
         assertEquals(3200L, snap.maxUs);
         assertTrue(snap.p50Us >= 2400L && snap.p50Us <= 2500L);

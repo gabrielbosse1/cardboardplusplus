@@ -533,7 +533,8 @@ public final class AudioReceiver {
         return track;
     }
 
-    static byte[] buildAudioStatsPacket(long timestampMs, long lost, long concealed, long lateResets) {
+    public static byte[] buildAudioStatsPacket(
+            long timestampMs, long lost, long concealed, long lateResets) {
         ByteBuffer buf = ByteBuffer.allocate(21).order(ByteOrder.LITTLE_ENDIAN);
         buf.put(AppConstants.TELEMETRY_TAG_AUDIO_STATS);
         buf.putLong(timestampMs);

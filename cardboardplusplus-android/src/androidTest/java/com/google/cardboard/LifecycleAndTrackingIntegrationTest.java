@@ -18,6 +18,7 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
+import com.google.cardboard.core.AppConstants;
 import com.google.cardboard.diagnostics.DiagnosticsCollector;
 import com.google.cardboard.network.PeerAddressResolver;
 import com.google.cardboard.settings.AppSettings;
