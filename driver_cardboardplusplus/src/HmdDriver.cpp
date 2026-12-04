@@ -599,7 +599,7 @@ cbpp::InputCapabilities HmdDriver::GetInputCapabilities() const
 {
     const uint32_t flags = m_inputFlags.load(std::memory_order_relaxed);
     return {m_handsEnabled.load(std::memory_order_relaxed), (flags & 1) != 0,
-            (flags & 2) != 0, (flags & 4) != 0};
+            (flags & 2) != 0};
 }
 bool HmdDriver::GetControllerInput(int handId, cbpp::ControllerInput& out, double& timeOffset)
 {

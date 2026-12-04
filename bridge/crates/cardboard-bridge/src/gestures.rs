@@ -853,7 +853,7 @@ mod tests {
         let lib = PresetLibrary::load_from(&path);
         assert_eq!(lib.version, 2);
         assert_eq!(lib.presets.len(), 1, "legacy builtin-named entries collapse, customs survive");
-        assert_eq!(lib.get("glove tune"), Some(custom));
+        assert_eq!(lib.get("glove tune"), Some(custom.clone()));
         let _ = std::fs::remove_file(&path);
 
         // A v1 transfer file with a `default` entry imports as alvr_style?
