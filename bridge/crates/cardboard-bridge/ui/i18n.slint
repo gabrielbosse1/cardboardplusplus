@@ -190,17 +190,17 @@ export global I18n {
     out property <string> bindings-locked: root.pt ? "Vínculos sempre ativos · bloqueado" : "Bindings always on · locked";
     out property <string> input-capacitive: root.pt ? "Curvatura capacitiva estilo Index" : "Index-style capacitive curls";
     out property <string> input-capacitive-desc: root.pt ? "Curvaturas emuladas pela câmera; esqueleto Partial quando Full está desligado." : "Camera-emulated curls; Partial skeleton when Full is off.";
-    out property <string> input-full: root.pt ? "Rastreamento completo dos dedos" : "Full finger tracking";
+    out property <string> input-full: root.pt ? "Rastreamento manual completo" : "Full hand tracking";
     out property <string> input-full-desc: root.pt ? "Mão dedicada de 31 ossos. Com ambos desligados: apenas botões e eixos." : "Dedicated 31-bone hand. Both off: buttons and axes only.";
     out property <string> input-conflict: root.pt ? "Duas ações de clique compartilham o mesmo gesto. Revise os vínculos antes de jogar." : "Two click actions share a gesture. Review bindings before playing.";
     out property <string> input-live: root.pt ? "Prévia ao vivo · verde indica entrada ativa" : "Live preview · green indicates active input";
     out property <string> input-preset: root.pt ? "Predefinição" : "Preset";
-    out property <string> input-preset-builtin: root.pt ? "integrada" : "built-in";
-    out property <string> input-preset-custom: root.pt ? "personalizada" : "custom";
-    // Preset menu shows app names, not raw ids.
-    out property <string> input-preset-vrchat: "VRChat";
-    out property <string> input-preset-alvr: root.pt ? "Estilo ALVR" : "ALVR-style";
-    out property <string> input-preset-og: root.pt ? "Compatível com OpenGloves" : "OpenGloves-compatible";
+    // Preset menu shows neutral, behavior-describing names. App compatibility
+    // (VRChat / ALVR / OpenGloves) lives in the docs, never in the labels.
+    out property <string> input-preset-full-hand: root.pt ? "Rastreamento manual completo" : "Full hand tracking";
+    out property <string> input-preset-gesture: root.pt ? "Controle por gestos" : "Gesture controller";
+    out property <string> input-preset-glove: root.pt ? "Compatível com luvas / Index" : "Glove / Index compatible";
+    out property <string> input-preset-hint: root.pt ? "Predefinições definem o estilo de entrada: esqueleto manual completo, botões por gestos ou hardware de luva." : "Presets set the input style: full hand skeleton, gesture buttons, or glove hardware.";
     out property <string> input-preset-apply: root.pt ? "Aplicar" : "Apply";
     out property <string> input-preset-save: root.pt ? "Salvar como" : "Save as";
     out property <string> input-preset-delete: root.pt ? "Excluir" : "Delete";
@@ -213,8 +213,8 @@ export global I18n {
     // Structural Full-ownership affordance: rows disabled while Full is on.
     out property <string> input-skeleton-inactive: root.pt ? "inativa — o esqueleto controla a entrada" : "inactive — skeleton owns input";
     out property <string> input-full-info: root.pt
-        ? "O rastreamento completo dos dedos está ativo. Apps como o VRChat leem cliques e pegadas diretamente do esqueleto da mão. Ativar estes vínculos exporia uma segunda interface de entrada e causaria cliques/pegadas duplicados. Eles ficam desativados automaticamente; desligue o rastreamento completo dos dedos para usar vínculos estilo controle."
-        : "Full finger tracking is active. Apps like VRChat read clicks and grabs directly from the hand skeleton. Enabling these bindings would expose a second input interface and cause double clicks/grabs. They are disabled automatically; turn off Full finger tracking to use controller-style bindings.";
+        ? "O rastreamento manual completo está ativo. Aplicativos compatíveis leem cliques e pegadas do esqueleto da mão, então estes vínculos de controle ficam desativados para evitar entrada duplicada. Desative o rastreamento manual completo para usá-los."
+        : "Full hand tracking is active. Compatible apps read clicks and grabs from the hand skeleton, so these controller bindings are disabled to avoid duplicate input. Turn off Full hand tracking to use them.";
     out property <string> input-info-label: root.pt ? "Por que este vínculo está desativado?" : "Why is this binding disabled?";
     out property <string> input-waiting: root.pt ? "Aguardando mãos. Ative o rastreamento e mostre uma mão à câmera para testar." : "Waiting for hands. Enable hand tracking and show a hand to the camera to test.";
     out property <string> input-offline: root.pt ? "Driver desconectado. As alterações ficam salvas e serão aplicadas ao reconectar." : "Driver offline. Changes are saved and apply on reconnect.";

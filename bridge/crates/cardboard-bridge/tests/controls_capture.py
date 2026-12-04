@@ -44,14 +44,14 @@ for width, height, lang, theme, full_on, info_open in CASES:
     s.input_live = slint.ListModel([0.8 if i in [0, 11, 20, 21, 22, 23, 24, 26] else 0. for i in range(50)])
     try:
         s.input_preset_options = slint.ListModel([
-            {'id': 'vrchat', 'label': '', 'detail': 'builtin', 'enabled': True},
-            {'id': 'alvr_style', 'label': '', 'detail': 'builtin', 'enabled': True},
+            {'id': 'full_hand', 'label': '', 'detail': 'builtin', 'enabled': True},
+            {'id': 'gesture_controller', 'label': '', 'detail': 'builtin', 'enabled': True},
             {'id': 'my preset', 'label': '', 'detail': 'custom', 'enabled': True},
         ])
         s.input_preset_index = 0
         s.input_preset_current_builtin = True
         s.input_preset_status_key = 1
-        s.input_preset_status_detail = 'vrchat'
+        s.input_preset_status_detail = 'full_hand'
         s.input_info_open = info_open
         s.input_info_token = 1
         s.input_info_x = 240

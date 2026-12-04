@@ -329,7 +329,7 @@ def main():
         check(re.search(rf"\.on_{cb}\s*\(", rs_src) is not None, f"main.rs missing on_{cb} handler")
     try:
         bs.input_preset_options = slint.ListModel([
-            {"id": "vrchat", "label": "", "detail": "builtin", "enabled": True},
+            {"id": "full_hand", "label": "", "detail": "builtin", "enabled": True},
             {"id": "my preset", "label": "", "detail": "custom", "enabled": True},
         ])
         check(len(list(bs.input_preset_options)) == 2, "preset option roundtrip failed")
@@ -342,8 +342,8 @@ def main():
     bs.input_preset_draft = "my preset"
     applied = []
     bs.input_preset_apply = lambda name: applied.append(name)
-    bs.input_preset_apply("opengloves")
-    check(applied == ["opengloves"], f"preset apply dispatch mismatch: {applied}")
+    bs.input_preset_apply("glove_index")
+    check(applied == ["glove_index"], f"preset apply dispatch mismatch: {applied}")
     check(bs.input_preset_draft == "my preset", "preset draft roundtrip failed")
 
     # 11c'. Structural Full-ownership surface: localized explanation +
@@ -353,13 +353,51 @@ def main():
     bs.language = "en"
     en_info = win.I18n.input_full_info
     en_inactive = win.I18n.input_skeleton_inactive
-    check("second input interface" in en_info and "turn off Full finger tracking" in en_info,
+    check("read clicks and grabs from the hand skeleton" in en_info
+          and "Turn off Full hand tracking" in en_info,
           "EN explanation must name the problem and the recovery")
     bs.language = "pt-BR"
     check(win.I18n.input_full_info != en_info and "esqueleto" in win.I18n.input_full_info,
           "ownership explanation must be localized (PT)")
     check(win.I18n.input_skeleton_inactive != en_inactive, "inactive badge must be localized")
     bs.language = "en"
+
+    # 11c''. Neutral preset copy: labels describe behavior, never an app or
+    # "built-in" status; protected entries render a drawn lock, not a suffix.
+    i18n_text = (UI_DIR / "i18n.slint").read_text(encoding="utf-8")
+    decl = re.compile(r"out property <string> (input-[a-z0-9-]+):")
+    lines_i = i18n_text.splitlines()
+    vals, k = {}, 0
+    while k < len(lines_i):
+        m = decl.search(lines_i[k])
+        if not m:
+            k += 1
+            continue
+        buf = lines_i[k]
+        while not buf.rstrip().endswith(";"):
+            k += 1
+            buf += " " + lines_i[k].strip()
+        vals[m.group(1)] = buf
+        k += 1
+    banned = ["built-in", "builtin", "VRChat", "vrchat", "ALVR", "alvr", "OpenGloves",
+              "opengloves", "recommended", "optimized", "smart", "seamless",
+              "powerful", "generated"]
+    hits = [(prop, word) for prop, v in vals.items() for word in banned if word in v]
+    check(not hits, f"no banned/branded words in Controls i18n values: {hits[:3]}")
+    check("input-preset-full-hand" in vals and "Full hand tracking" in vals["input-preset-full-hand"],
+          "neutral full-hand preset label exists")
+    check("Gesture controller" in vals.get("input-preset-gesture", ""),
+          "neutral gesture-controller preset label exists")
+    check("Glove / Index compatible" in vals.get("input-preset-glove", ""),
+          "neutral glove preset label exists")
+    check("input-preset-builtin" not in vals and "input-preset-custom" not in vals,
+          "no text-suffix strings for presets")
+    check("icons/lock.svg" in combined_slint, "lock.svg not referenced by any .slint file")
+    dropdown_text = (UI_DIR / "dropdown.slint").read_text(encoding="utf-8")
+    check('it.detail == "builtin"' in dropdown_text and "icons/lock.svg" in dropdown_text,
+          "dropdown marks protected entries with the drawn lock")
+    check("vrchat" not in (UI_DIR / "controls_page.slint").read_text(encoding="utf-8"),
+          "app-named preset ids are gone from the Controls page")
 
     # 11d. Link/unlink icons exist (section 8) AND are wired into the UI.
     check("icons/link.svg" in combined_slint, "link.svg not referenced by any .slint file")

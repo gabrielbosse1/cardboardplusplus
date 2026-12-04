@@ -108,7 +108,7 @@ component BindingRow inherits Rectangle {
     in property <int> target-idx;
     in property <string> label;
     in property <bool> selected: false;
-    // Structural Full-ownership lock: while Full finger tracking is active the
+    // Structural Full-ownership lock: while Full hand tracking is active the
     // skeleton owns gesture-derived actions, so this row's binding cannot be
     // edited or fired. System rows (12/13) and curl telemetry (20..24) stay
     // editable — they are not gesture-derived interfaces.
@@ -584,6 +584,14 @@ export component GestureEditor inherits Rectangle {
 
 // Controls: always-on bindings with independently switchable capabilities.
 export component ControlsPage inherits ScrollView {
+    // Preset ids are neutral; built-ins show the localized behavior name,
+    // user presets show their stored name.
+    function preset-display(name: string) -> string {
+        return name == "full_hand" ? I18n.input-preset-full-hand
+            : name == "gesture_controller" ? I18n.input-preset-gesture
+            : name == "glove_index" ? I18n.input-preset-glove
+            : name;
+    }
     // Hover state: rows publish one unique token (hand*32+target+1); the
     // page derives hand/target/part from it. Editor selection overrides.
     property <int> hover-token: 0;
@@ -631,10 +639,10 @@ export component ControlsPage inherits ScrollView {
                         items:BridgeState.input-preset-options;
                         current-index:BridgeState.input-preset-index;
                         accessible-name:I18n.input-preset;
-                        item-text(it)=>{return (it.id == "vrchat" ? I18n.input-preset-vrchat
-                            : it.id == "alvr_style" ? I18n.input-preset-alvr
-                            : it.id == "opengloves" ? I18n.input-preset-og
-                            : it.id) + " — " + (it.detail=="builtin" ? I18n.input-preset-builtin : I18n.input-preset-custom);}
+                        item-text(it)=>{return it.id == "full_hand" ? I18n.input-preset-full-hand
+                            : it.id == "gesture_controller" ? I18n.input-preset-gesture
+                            : it.id == "glove_index" ? I18n.input-preset-glove
+                            : it.id;}
                         picked(it)=>{BridgeState.input-preset-apply(it.id);}
                     }
                     ActionButton {text:I18n.input-preset-apply;enabled:BridgeState.input-preset-index >= 0;
@@ -643,6 +651,7 @@ export component ControlsPage inherits ScrollView {
                     ActionButton {text:I18n.input-preset-export;clicked=>{BridgeState.input-preset-export();}}
                     ActionButton {text:I18n.input-preset-import;clicked=>{BridgeState.input-preset-import();}}
                 }
+                Text {text:I18n.input-preset-hint;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
                 HorizontalLayout {spacing:10px;
                     LineEdit {
                         horizontal-stretch:1;
@@ -657,9 +666,9 @@ export component ControlsPage inherits ScrollView {
                 }
                 if BridgeState.input-preset-status-key > 0 : InlineBanner {
                     tone: BridgeState.input-preset-status-key == 6 ? "err" : "ok";
-                    text: BridgeState.input-preset-status-key == 1 ? I18n.input-preset-applied + " — " + BridgeState.input-preset-status-detail
-                        : BridgeState.input-preset-status-key == 2 ? I18n.input-preset-saved + " — " + BridgeState.input-preset-status-detail
-                        : BridgeState.input-preset-status-key == 3 ? I18n.input-preset-deleted + " — " + BridgeState.input-preset-status-detail
+                    text: BridgeState.input-preset-status-key == 1 ? I18n.input-preset-applied + " — " + preset-display(BridgeState.input-preset-status-detail)
+                        : BridgeState.input-preset-status-key == 2 ? I18n.input-preset-saved + " — " + preset-display(BridgeState.input-preset-status-detail)
+                        : BridgeState.input-preset-status-key == 3 ? I18n.input-preset-deleted + " — " + preset-display(BridgeState.input-preset-status-detail)
                         : BridgeState.input-preset-status-detail;
                 }
                 HorizontalLayout {spacing:20px;

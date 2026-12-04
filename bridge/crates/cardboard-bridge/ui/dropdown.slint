@@ -151,13 +151,24 @@ export component Dropdown inherits Rectangle {
 
                         Text {
                             x: 8px;
-                            width: parent.width - 32px;
+                            width: parent.width - (it.detail == "builtin" ? 44px : 32px);
                             height: 100%;
                             text: root.item-text(it);
                             color: it.enabled ? Theme.text-primary : Theme.text-disabled;
                             font-size: 12px;
                             vertical-alignment: center;
                             overflow: elide;
+                        }
+
+                        // Protected (code-defined) entries carry a drawn lock
+                        // icon — never a text suffix.
+                        if it.detail == "builtin" : Image {
+                            source: @image-url("icons/lock.svg");
+                            width: 11px;
+                            height: 11px;
+                            x: parent.width - 36px;
+                            y: (parent.height - self.height) / 2;
+                            colorize: Theme.text-secondary;
                         }
 
                         if i == root.current-index : Image {

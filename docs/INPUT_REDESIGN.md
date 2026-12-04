@@ -4,8 +4,8 @@ Status: **implemented; CI-verified, hardware pending**. Every slice below is
 delivered on the PR branch: additive 0x14 transport, shared binding evaluator,
 corrected Partial/Full skeletons, the structural Full single-interface
 invariant (unconditional; the old suppression flag was removed), the Controls
-capability UI with skeleton-locked rows and the localized ownership tooltip
-(EN/PT-BR, both themes), and the app-preset-only preset lifecycle (schema v2)
+capability UI with skeleton-locked rows and the app-agnostic ownership
+tooltip (EN/PT-BR, both themes), and the neutral preset lifecycle (schema v3)
 with legacy migration. GitHub CI (Bridge Tests incl. Slint runtime
 and rendered-evidence assertions, Build Driver Windows Debug/Release, Linux
 Driver, Build Android App) is the only verification performed — **no headset,
@@ -139,30 +139,37 @@ persists in the new schema. Missing/invalid files do not crash startup;
 malformed imports must not overwrite working bindings. Warn that migrated
 bindings become operational rather than silently enabling unexpected clicks.
 
-Built-ins are **target VR apps/projects only**; capability states (both finger
-toggles off, curls-only) are owned by the Controls toggles, never the preset
-menu. The shipped default/Reset fallback is **VRChat** (documented choice: the
-shipped state must be the safest app profile, and with the structural
-single-interface invariant it is safe by construction rather than by a flag).
-Legacy identities migrate without data loss: `vrchat_safe` -> `vrchat`
-(identical content), `default`/`alvr` -> `alvr_style`, `controller_only` ->
-`custom` capability state (library schema bumped to v2; the removed
-suppression flag is ignored during deserialization).
+Built-ins are **neutral input styles** named for what they do; app
+compatibility (VRChat / ALVR / OpenGloves) is internal metadata and technical
+documentation, never a primary label, the default identity, or the tooltip.
+Code-defined entries are marked with a drawn lock icon in the menu, never a
+text suffix; user presets stay editable and deletable. Capability states
+(both finger toggles off, curls-only) are owned by the Controls toggles, never
+the preset menu. The shipped default/Reset fallback is **Full hand tracking**
+(`full_hand`; documented choice: the default must be the general-purpose
+full-skeleton profile, and with the structural single-interface invariant it
+is safe by construction rather than by a flag). Legacy identities migrate
+without data loss: `vrchat_safe`/`vrchat` -> `full_hand` (identical content),
+`default`/`alvr`/`alvr_style` -> `gesture_controller`, `opengloves` ->
+`glove_index`, `controller_only` -> `custom` capability state (library schema
+bumped to v3; the removed suppression flag is ignored during deserialization
+and retired "— built-in" display suffixes are stripped from saved names).
 
-- **VRChat (shipped default):** Full skeleton on; bindings limited to what
-  VRChat does not derive from the skeleton — left pinky pinch -> system click
-  and finger-curl passthrough telemetry. No synthesized gameplay booleans or
-  action scalars exist at all (structural invariant). Corrupt/missing store
-  files and Reset fall back to this preset verbatim, keeping restart/live
-  parity.
-- **ALVR-style:** Partial emulation, curls on, Full off, clicks on; index
-  pinch -> trigger, middle/ring/pinky combined curl -> grip, ring pinch ->
-  A/X, middle pinch -> B/Y, left pinky pinch -> system/menu; analog index
-  curl -> trigger value, combined middle/ring/pinky curl -> grip force/value.
+- **Full hand tracking (`full_hand`, shipped default):** Full skeleton on;
+  bindings limited to what apps do not derive from the skeleton — left pinky
+  pinch -> system click and finger-curl passthrough telemetry. No synthesized
+  gameplay booleans or action scalars exist at all (structural invariant).
+  Serves full-skeleton apps such as VRChat. Corrupt/missing store files and
+  Reset fall back to this preset verbatim, keeping restart/live parity.
+- **Gesture controller (`gesture_controller`):** Partial emulation, curls on,
+  Full off, clicks on; index pinch -> trigger, middle/ring/pinky combined
+  curl -> grip, ring pinch -> A/X, middle pinch -> B/Y, left pinky pinch ->
+  system/menu; analog index curl -> trigger value, combined middle/ring/pinky
+  curl -> grip force/value. Mirrors the ALVR hand-tracking controller map.
   Menu is left-only even with mirroring (explicit side restriction).
-- **OpenGloves-compatible:** curls on, Full off, full knuckles-compatible
-  leaf set with Partial animation for glove/Index-expecting apps; same shared
-  editor and explicit gestures.
+- **Glove / Index compatible (`glove_index`):** curls on, Full off, full
+  knuckles-compatible leaf set with Partial animation for glove-expecting
+  apps (OpenGloves-class drivers); same shared editor and explicit gestures.
 
 ## Additive transport proposal
 
@@ -233,7 +240,7 @@ explicit workflow_dispatch on this branch or a PR, not workflow trigger edits.
 3. Bridge evaluation, hysteresis/debounce and transport tests. — **delivered**
 4. Skeleton regression fixtures, numerical/coordinate/continuity corrections. — **delivered**
 5. Capability UI, two-way highlighting, live state, i18n and harness coverage. — **delivered** (rendered evidence: `controls-rendered-evidence` artifact + luminance assertions in Bridge Tests)
-6. Preset lifecycle, built-ins and legacy migration. — **delivered**
+6. Neutral preset lifecycle, lock-marked built-ins and legacy migration. — **delivered**
 7. Ownership/conflict integration tests and authoritative status documentation. — **delivered (this update)**
 
 If CI is unavailable or fails, report the run/log evidence and stop at that
@@ -245,9 +252,11 @@ is a maintainer gate, not something these mock tests prove.
 - SteamVR binding UI shows all components on each platform.
 - VRChat Accurate Hands: both hands, all fingers, palm/dorsal/edge views,
   rotations, pinches and full fist; no wrist snaps or premature grip clamp.
-- VRChat preset produces no duplicate clicks, grabs, jumps or menu actions
-  (the single-interface invariant holds regardless of preset).
-- ALVR-style drives buttons and analog values in a normal game; held gestures
+- The full-hand preset produces no duplicate clicks, grabs, jumps or menu
+  actions with any app (the single-interface invariant holds regardless of
+  preset).
+- The gesture-controller preset drives buttons and analog values in a normal
+  game; held gestures
   do not repeat, release and tracking loss clear them.
 - Toggle both capabilities independently at runtime: only one device per hand
   owns input, correct fidelity, no stuck buttons or SteamVR restart.

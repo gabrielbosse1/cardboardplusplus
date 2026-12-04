@@ -163,10 +163,12 @@ renders, not claimed as an executed detector pass.
 Operate-mode refinement of the same incumbent world; no new tokens, colors or
 patterns were introduced. Contract additions:
 
-- Presets are target VR apps only (VRChat — shipped default, ALVR-style,
-  OpenGloves-compatible; localized menu labels, raw ids for user presets).
-  Capability states live in the toggles, never the preset menu.
-- Full single-interface ownership is structural. While Full finger tracking is
+- Presets are neutral input styles (Full hand tracking — shipped default,
+  Gesture controller, Glove / Index compatible; localized labels, raw ids for
+  user presets). Capability states live in the toggles, never the preset
+  menu. App compatibility (VRChat / ALVR / OpenGloves) stays in the docs, not
+  in labels.
+- Full single-interface ownership is structural. While Full hand tracking is
   on, every gesture-derived binding row (all targets except System click/touch
   and the five curl telemetry rows) renders as a real disabled state:
   `Theme.control-disabled` surface, disabled text tokens, no live bar, chevron
@@ -191,3 +193,24 @@ row icons; the editor closes when the edited row becomes locked). Contrast
 relies on the existing AA-verified text tokens; the icon is drawn SVG in the
 alert.svg stroke language, never a Unicode glyph; evidence via the CI render
 harness at both shipped sizes, EN/PT, both themes, tooltip-open included.
+
+## Controls copy pass — neutral preset identities (v3)
+
+Refinement of the same surface; no token, layout or component changes:
+
+- Preset identities renamed to neutral, behavior-describing ids:
+  `full_hand`, `gesture_controller`, `glove_index` (library schema v3; every
+  legacy app-named identity and retired "— built-in" display suffix migrates
+  without data loss).
+- The preset menu shows localized behavior names only; code-defined entries
+  are marked with the drawn `icons/lock.svg` (alert/info stroke language),
+  never a "— built-in" text suffix. The shipped default/Reset fallback is
+  `full_hand` (documented in INPUT_REDESIGN.md).
+- The ownership tooltip is app-agnostic: it names the problem (duplicate
+  input) and the recovery (turn off Full hand tracking), EN + PT. A muted
+  hint line under the preset row describes the three input styles in
+  behavior terms.
+- Copy-floor check applied: controls name their action, errors and empty
+  states name problem and recovery, no marketing vocabulary in user-facing
+  strings (enforced by a banned-word assertion over the Controls i18n
+  values in the Slint runtime test).
