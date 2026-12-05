@@ -35,14 +35,14 @@ export component Dropdown inherits Rectangle {
     accessible-enabled: root.active;
 
     // Next/previous enabled item (skips one disabled entry), no wrapping.
-    function pick-next() {
+    public function pick-next() {
         if (root.current-index + 1 < root.items.length && root.items[root.current-index + 1].enabled) {
             root.picked(root.items[root.current-index + 1]);
         } else if (root.current-index + 2 < root.items.length && root.items[root.current-index + 2].enabled) {
             root.picked(root.items[root.current-index + 2]);
         }
     }
-    function pick-previous() {
+    public function pick-previous() {
         if (root.current-index - 1 >= 0 && root.items[root.current-index - 1].enabled) {
             root.picked(root.items[root.current-index - 1]);
         } else if (root.current-index - 2 >= 0 && root.items[root.current-index - 2].enabled) {

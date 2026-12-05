@@ -21,8 +21,17 @@ Verifies:
 10. Restart-modal Slint surface (`restart-modal-open`, `settings-restart-level`,
     `dismiss-restart-modal`, `hide-restart-modal`) — rising edge is Rust.
 11. Resolution custom-string contract (`Custom — W×H` / `Personalizado —`),
-    `snap-dim` wiring, explicit gesture-editing FFI parity (9 main.rs handlers),
-    and link/unlink icons referenced by the UI.
+    `snap-dim` wiring, explicit gesture-editing FFI parity (9 main.rs
+    handlers), link/unlink icons referenced by the UI, and the preset
+    dropdown runtime drive (Failure B: ≥3 built-ins selectable, item-text /
+    picked wiring, EN+PT labels, content-compared Rust push) plus the
+    Slice-4 CRUD contract (five handler dispatches, Ok→status-key 1..5 /
+    Err→6 mapping, EN+PT status labels, draft gate) and the Slice-5 1 Hz
+    push guards (audio choices / net charts content-compared, settings
+    state re-pushed inside edit/reset/preset handlers) and the Slice-6
+    scroll-reach + Preview/Camera style-parity contract (content-bound
+    viewports, no horizontal page scroll, shared heading/badge/frame/
+    toggle chrome across the headset and phone-camera previews).
 """
 
 import hashlib
@@ -327,24 +336,195 @@ def main():
                "input_preset_export", "input_preset_import"):
         check(cb in bs_attrs, f"BridgeState missing preset callback `{cb}`")
         check(re.search(rf"\.on_{cb}\s*\(", rs_src) is not None, f"main.rs missing on_{cb} handler")
-    try:
-        bs.input_preset_options = slint.ListModel([
-            {"id": "full_hand", "label": "", "detail": "builtin", "enabled": True},
-            {"id": "my preset", "label": "", "detail": "custom", "enabled": True},
-        ])
-        check(len(list(bs.input_preset_options)) == 2, "preset option roundtrip failed")
-    except Exception:
-        # Struct-model construction differs across Slint Python builds; the
-        # binding contract is asserted by the Rust preset tests instead.
-        print("NOTE: preset option model roundtrip skipped (python struct API)")
+    # Failure B regression (INPUT_REDESIGN_FOLLOWUP.md): the preset dropdown
+    # must be populated with the three built-ins + customs, wired to neutral
+    # I18n labels, apply-by-id, index-gated actions, and driven by a
+    # content-compared Rust push (a fresh Rc<VecModel> per 50 ms tick wiped
+    # open popup rows and ate in-flight clicks).
+    def row_id(v):
+        # picked args arrive as PyStruct (attribute access only); ListModel
+        # read-back rows are plain dicts.
+        return v["id"] if isinstance(v, dict) else v.id
+    preset_rows = [
+        {"id": "full_hand", "label": "", "detail": "builtin", "enabled": True},
+        {"id": "gesture_controller", "label": "", "detail": "builtin", "enabled": True},
+        {"id": "glove_index", "label": "", "detail": "builtin", "enabled": True},
+        {"id": "my preset", "label": "", "detail": "custom", "enabled": True},
+    ]
+    expected_ids = [r["id"] for r in preset_rows]
+    bs.input_preset_options = slint.ListModel([dict(r) for r in preset_rows])
+    back = list(bs.input_preset_options)
+    check(len(back) == 4, f"preset option roundtrip failed: {len(back)} rows")
+    check([row_id(r) for r in back] == expected_ids,
+          f"preset option ids roundtrip failed: {[row_id(r) for r in back]}")
+    check([r["detail"] for r in back] == ["builtin", "builtin", "builtin", "custom"],
+          "preset detail flags must mark three built-ins + one custom")
+    # The 50 ms poller re-pushes the model every tick; a second push of equal
+    # content must leave rows and selection state intact (the Rust guard
+    # skips the set — same_choices/same_floats — this pins the Slint side).
     bs.input_preset_index = 1
+    bs.input_preset_options = slint.ListModel([dict(r) for r in preset_rows])
+    check([row_id(r) for r in bs.input_preset_options] == expected_ids,
+          "equal-content re-push must preserve preset rows")
+    check(bs.input_preset_index == 1, "equal-content re-push must not reset the index")
     bs.input_preset_current_builtin = False
+    check(bs.input_preset_current_builtin is False, "current-builtin roundtrip failed")
     bs.input_preset_draft = "my preset"
+    check(bs.input_preset_draft == "my preset", "preset draft roundtrip failed")
     applied = []
     bs.input_preset_apply = lambda name: applied.append(name)
-    bs.input_preset_apply("glove_index")
-    check(applied == ["glove_index"], f"preset apply dispatch mismatch: {applied}")
-    check(bs.input_preset_draft == "my preset", "preset draft roundtrip failed")
+    for pid in ("full_hand", "gesture_controller", "glove_index"):
+        bs.input_preset_apply(pid)
+    check(applied == ["full_hand", "gesture_controller", "glove_index"],
+          f"preset apply dispatch mismatch: {applied}")
+    # CRUD dispatch (Slice 4): the other four actions must reach their
+    # main.rs handlers with the staged draft / no-arg contracts intact.
+    crud_log = {"save_as": [], "delete": [], "export": [], "import": []}
+    bs.input_preset_save_as = lambda name: crud_log["save_as"].append(name)
+    bs.input_preset_delete = lambda: crud_log["delete"].append("delete")
+    bs.input_preset_export = lambda: crud_log["export"].append("export")
+    bs.input_preset_import = lambda: crud_log["import"].append("import")
+    bs.input_preset_save_as("  my preset  ")
+    bs.input_preset_delete()
+    bs.input_preset_export()
+    bs.input_preset_import()
+    check(crud_log["save_as"] == ["  my preset  "] and crud_log["delete"] == ["delete"]
+          and crud_log["export"] == ["export"] and crud_log["import"] == ["import"],
+          f"CRUD callback dispatch mismatch: {crud_log}")
+
+    # Static wiring: item-text maps every built-in id to its neutral I18n
+    # label, picked applies by id, Apply/Delete gate on the resolved index,
+    # and the preset Dropdown binds the options model with no `enabled:`
+    # override (active = enabled && items non-empty owns the gating).
+    for wire in (
+        'it.id == "full_hand" ? I18n.input-preset-full-hand',
+        'it.id == "gesture_controller" ? I18n.input-preset-gesture',
+        'it.id == "glove_index" ? I18n.input-preset-glove',
+        "picked(it)=>{BridgeState.input-preset-apply(it.id);}",
+        "enabled:BridgeState.input-preset-index >= 0",
+        "enabled:!BridgeState.input-preset-current-builtin && BridgeState.input-preset-index >= 0",
+        "items:BridgeState.input-preset-options;",
+    ):
+        check(wire in controls, f"controls_page.slint missing preset wiring: {wire!r}")
+    check(controls.count("picked(it)=>{BridgeState.input-preset-apply(it.id);}") == 1,
+          "preset picked handler must appear exactly once")
+    if "items:BridgeState.input-preset-options;" in controls:
+        preset_seg = controls.split("items:BridgeState.input-preset-options;", 1)[1] \
+            .split("picked(it)", 1)[0]
+        check("enabled" not in preset_seg,
+              "preset Dropdown must not bind enabled: (active gating owns it)")
+    dropdown_src = (UI_DIR / "dropdown.slint").read_text(encoding="utf-8")
+    check("active: root.enabled && root.items.length > 0" in dropdown_src,
+          "Dropdown active gating must be enabled && items non-empty")
+    # The Rust push must content-compare before every model set: a fresh
+    # Rc<VecModel> per tick is pointer-unequal and wiped open popup rows.
+    check(re.search(r"if\s*!same_floats\(&state\.get_input_live\(\)", rs_src) is not None,
+          "push_input_state must content-compare input-live before set")
+    check(re.search(r"if\s*!same_choices\(&state\.get_input_sources\(\)", rs_src) is not None,
+          "push_input_state must content-compare input-sources before set")
+    check(re.search(r"if\s*!same_choices\(&state\.get_input_preset_options\(\)", rs_src) is not None,
+          "push_input_state must content-compare input-preset-options before set")
+    check(rs_src.count("set_input_preset_options(") == 1,
+          "input-preset-options must have exactly one set site (the guarded push)")
+
+    # CRUD status contract (Slice 4): each handler maps Ok to its own status
+    # key (apply=1, save=2, delete=3, export=4, import=5) and every Err to
+    # 6; the banner renders 1/2/3 with localized labels (6 = error tone),
+    # the row-selector message exists in EN+PT, and Save gates on a
+    # non-empty draft.
+    ok_wires = {
+        "apply": "Ok(())=>(1,",
+        "save_as": "Ok(())=>(2,",
+        "delete": "Ok(true)=>(3,",
+        "export": "Ok((_,path))=>(4,",
+        "import": "Ok((imported,skipped))=>(5,",
+    }
+    for cb, ok_wire in ok_wires.items():
+        idx = rs_src.find(f".on_input_preset_{cb}(")
+        check(idx != -1, f"main.rs missing on_input_preset_{cb} handler")
+        nxt = rs_src.find(".on_", idx + 10)
+        window = rs_src[idx: nxt if nxt != -1 else len(rs_src)]
+        check(ok_wire in window,
+              f"on_input_preset_{cb} must map Ok to its status key: {ok_wire!r}")
+        check("=>(6,e)" in window,
+              f"on_input_preset_{cb} must map Err to status key 6")
+    for msg in ("Select a preset first.", "Selecione uma predefinição primeiro.",
+                "Presets exported to", "Predefinições exportadas para",
+                "presets imported · ", "predefinições importadas · "):
+        check(msg in rs_src, f"main.rs missing CRUD status message: {msg!r}")
+    for wire in (
+        "input-preset-status-key == 1 ? I18n.input-preset-applied",
+        "input-preset-status-key == 2 ? I18n.input-preset-saved",
+        "input-preset-status-key == 3 ? I18n.input-preset-deleted",
+        'input-preset-status-key == 6 ? "err" : "ok"',
+        'enabled:BridgeState.input-preset-draft != ""',
+    ):
+        check(wire in controls, f"controls_page.slint missing status wiring: {wire!r}")
+    bs.language = "en"
+    en_status = (i18n.input_preset_applied, i18n.input_preset_saved, i18n.input_preset_deleted)
+    check(en_status == ("Preset applied", "Preset saved", "Preset deleted"),
+          f"EN preset status labels wrong: {en_status}")
+    bs.language = "pt-BR"
+    pt_status = (i18n.input_preset_applied, i18n.input_preset_saved, i18n.input_preset_deleted)
+    check(pt_status == ("Predefinição aplicada", "Predefinição salva", "Predefinição excluída"),
+          f"PT preset status labels wrong: {pt_status}")
+    bs.language = "en"
+
+    # Live i18n: the three built-in labels resolve in EN and PT on the
+    # MainWindow globals (the item-text override reads exactly these keys).
+    bs.language = "en"
+    en_labels = (i18n.input_preset_full_hand, i18n.input_preset_gesture, i18n.input_preset_glove)
+    check(en_labels == ("Full hand tracking", "Gesture controller", "Glove / Index compatible"),
+          f"EN preset labels wrong: {en_labels}")
+    bs.language = "pt-BR"
+    pt_labels = (i18n.input_preset_full_hand, i18n.input_preset_gesture, i18n.input_preset_glove)
+    check(pt_labels == ("Rastreamento manual completo", "Controle por gestos",
+                        "Compatível com luvas / Index"),
+          f"PT preset labels wrong: {pt_labels}")
+    bs.language = "en"
+
+    # Standalone Dropdown drive (CI runs it under Xvfb): >=3 built-ins load,
+    # default item-text composes, and pick-next/pick-previous (public since
+    # this slice — no input-injection API exists) dispatch `picked` with
+    # skip-one-disabled + no-wrap semantics; an equal-content model
+    # re-push (the poller's tick) must not break selection.
+    dmod = slint.load_file(str(UI_DIR / "dropdown.slint"))
+    dd = dmod.Dropdown()
+    dd.items = slint.ListModel([dict(r) for r in preset_rows])
+    check(len(list(dd.items)) == 4, "Dropdown items roundtrip failed")
+    check(dd.current_index == -1 and dd.enabled,
+          "fresh Dropdown must start unselected and enabled")
+    check(dd.item_text({"id": "x", "label": "My preset", "detail": "", "enabled": True}) == "My preset",
+          "item_text default must pass a bare label through")
+    check(dd.item_text({"id": "x", "label": "L", "detail": "d", "enabled": True}) == "L — d",
+          "item_text default must compose label + detail")
+    picks = []
+    dd.picked = lambda it: picks.append(row_id(it))
+    dd.current_index = -1
+    dd.pick_next()
+    check(picks == ["full_hand"], f"pick-next from no-selection must choose first built-in: {picks}")
+    dd.current_index = 0
+    dd.pick_next()
+    check(picks[-1] == "gesture_controller", f"pick-next must advance one row: {picks}")
+    skip_rows = [dict(r) for r in preset_rows]
+    skip_rows[1]["enabled"] = False
+    dd.items = slint.ListModel(skip_rows)
+    dd.current_index = 0
+    dd.pick_next()
+    check(picks[-1] == "glove_index", f"pick-next must skip one disabled row: {picks}")
+    dd.current_index = 3
+    npicks = len(picks)
+    dd.pick_next()
+    check(len(picks) == npicks, "pick-next must not wrap past the last row")
+    dd.current_index = 0
+    dd.pick_previous()
+    check(len(picks) == npicks, "pick-previous must not wrap before the first row")
+    dd.items = slint.ListModel([dict(r) for r in preset_rows])
+    dd.items = slint.ListModel([dict(r) for r in preset_rows])
+    dd.current_index = 1
+    dd.pick_next()
+    check(len(picks) == npicks + 1 and picks[-1] == "glove_index",
+          f"selection must survive equal-content model re-push: {picks}")
 
     # 11c'. Structural Full-ownership surface: localized explanation +
     # inactive badge (EN/PT), and the info tip state lives on BridgeState.
@@ -402,6 +582,113 @@ def main():
     # 11d. Link/unlink icons exist (section 8) AND are wired into the UI.
     check("icons/link.svg" in combined_slint, "link.svg not referenced by any .slint file")
     check("icons/unlink.svg" in combined_slint, "unlink.svg not referenced by any .slint file")
+
+    # 11e. The 1 Hz slow-path pushes content-compare their models the same
+    #      way push_input_state does (Failure B class): a fresh Rc<VecModel>
+    #      per tick is pointer-unequal, so an unconditional set dirties the
+    #      audio Dropdowns and chart views every second. Settings state must
+    #      also react inside the edit/reset/preset handlers instead of
+    #      waiting for the next poller tick.
+    for guard in (
+        r"if\s*!same_choices\(&state\.get_audio_quality_options\(",
+        r"if\s*!same_choices\(&state\.get_audio_outputs\(",
+        r"if\s*!same_charts\(&state\.get_net_charts\(",
+    ):
+        check(re.search(guard, rs_src) is not None,
+              f"1 Hz push must content-compare before set: {guard}")
+    for setter in ("set_audio_quality_options(", "set_audio_outputs(", "set_net_charts("):
+        check(rs_src.count(setter) == 1,
+              f"{setter} must have exactly one set site (the guarded push)")
+    check("fn same_charts(" in rs_src, "same_charts deep-compare helper must exist")
+    for cb in ("settings_edit", "settings_reset", "settings_preset"):
+        idx = rs_src.find(f".on_{cb}(")
+        check(idx != -1, f"main.rs missing on_{cb} handler")
+        nxt = rs_src.find(".on_", idx + 10)
+        window = rs_src[idx: nxt if nxt != -1 else len(rs_src)]
+        check("push_settings_snapshot(" in window,
+              f"on_{cb} must re-push settings state immediately (reactivity)")
+
+    # 11f. Slice 6 — full scroll reach + Preview/Camera style parity.
+    # Every scroll viewport binds its height to the content's preferred
+    # height (a fixed viewport would make the bottom of the page
+    # unreachable), the page-level surfaces never scroll horizontally,
+    # and the headset preview (Stream) speaks the same visual language
+    # as the phone camera preview (Hand): 13px/600 primary heading,
+    # LIVE StateTag with tone ok, switch + 12px secondary label, and a
+    # letterboxed radius-lg frame on the shared viewport chrome.
+    for frag in (
+        ("controls_page.slint", "viewport-height: body.preferred-height;"),
+        ("controls_page.slint", "viewport-height: content.preferred-height;"),
+        ("general_page.slint", "viewport-height: outer.preferred-height;"),
+        ("general_page.slint", "viewport-height: log-body.preferred-height + 16px;"),
+        ("hand_page.slint", "viewport-height: settings-bar.preferred-height;"),
+        ("stream_page.slint", "viewport-height: settings-col.preferred-height;"),
+        ("stream_page.slint", "viewport-height: stacked-col.preferred-height;"),
+        ("dropdown.slint", "viewport-height: list.preferred-height + 8px;"),
+    ):
+        fname, binding = frag
+        text = (UI_DIR / fname).read_text(encoding="utf-8")
+        check(text.count(binding) == 1, f"{fname} must bind {binding}")
+    # The invariant behind the list: no scroll viewport anywhere in the
+    # UI is sized by a constant or by the visible area itself.
+    for ui_file in sorted(UI_DIR.glob("*.slint")):
+        for line in ui_file.read_text(encoding="utf-8").splitlines():
+            if "viewport-height:" in line:
+                check("preferred-height" in line,
+                      f"{ui_file.name}: viewport must bind content height: {line.strip()}")
+    # Each page's ScrollView count matches its viewport bindings, and the
+    # page-level surfaces turn horizontal scrolling off outright.
+    for fname, n_scroll, n_off in (
+        ("controls_page.slint", 2, 2),
+        ("hand_page.slint", 1, 1),
+        ("stream_page.slint", 2, 2),
+    ):
+        text = (UI_DIR / fname).read_text(encoding="utf-8")
+        check(text.count("ScrollView {") == n_scroll,
+              f"{fname}: expected {n_scroll} ScrollView surfaces")
+        check(text.count("viewport-height:") == n_scroll,
+              f"{fname}: every ScrollView needs a viewport-height binding")
+        check(text.count("horizontal-scrollbar-policy: always-off;") == n_off,
+              f"{fname}: page surfaces must not scroll horizontally")
+    general = (UI_DIR / "general_page.slint").read_text(encoding="utf-8")
+    check(general.count("ScrollView {") == 2 and general.count("viewport-height:") == 2,
+          "GeneralPage and its log view both need viewport bindings")
+
+    stream_text = (UI_DIR / "stream_page.slint").read_text(encoding="utf-8")
+    hand_text = (UI_DIR / "hand_page.slint").read_text(encoding="utf-8")
+    for text, heading in ((stream_text, "I18n.preview-heading"),
+                          (hand_text, "I18n.cam-preview-heading")):
+        m = re.search(r"Text\s*{\s*text:\s*" + re.escape(heading) + r";[^}]*}", text)
+        check(m is not None, f"heading {heading} must be a Text block")
+        if m:
+            check("color: Theme.text-primary;" in m.group(0)
+                  and "font-size: 13px;" in m.group(0)
+                  and "font-weight: 600;" in m.group(0),
+                  f"{heading} heading style drifted: {m.group(0)!r}")
+    for text, fps in ((stream_text, "BridgeState.preview-driver-fps"),
+                      (hand_text, "BridgeState.camera-fps")):
+        live = re.search(
+            r"if\s+[\w.-]+\s*:\s*StateTag\s*{\s*text:\s*I18n\.preview-live-badge\s*"
+            r"\+\s*\" · \"\s*\+\s*" + re.escape(fps) + r"\s*\+\s*\" fps\";\s*tone:\s*\"ok\";",
+            text)
+        check(live is not None, f"LIVE StateTag must pair {fps} with tone ok")
+    for text in (stream_text, hand_text):
+        check("background: Theme.viewport-bg;" in text
+              and "border-color: Theme.viewport-border;" in text
+              and "border-radius: Theme.radius-lg;" in text,
+              "both previews must share the viewport chrome (radius-lg, viewport bg/border)")
+    check("width: Math.min(parent.width, parent.height * 16 / 9);" in stream_text,
+          "headset preview must letterbox its 16:9 frame")
+    check("width: Math.min(parent.width, parent.height * root.cam-w / root.cam-h);" in hand_text,
+          "camera preview must letterbox to the camera aspect")
+    check(re.search(r"Text\s*{\s*text:\s*I18n\.preview-toggle-label;[^}]*font-size:\s*12px;",
+                    stream_text) is not None,
+          "Stream preview toggle label must be 12px secondary")
+    check(re.search(r"Text\s*{\s*text:\s*I18n\.cam-overlay-toggle;[^}]*font-size:\s*12px;",
+                    hand_text) is not None,
+          "Hand camera toggle label must be 12px secondary")
+    check("SwitchControl {" in stream_text and "SwitchControl {" in hand_text,
+          "both previews toggle through the same SwitchControl")
 
     # 12. Audio section + microphone guide surface: backend-driven choices,
     #     charts, VB-CABLE tutorial state/actions, EN + PT-BR strings.

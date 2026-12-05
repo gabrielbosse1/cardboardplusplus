@@ -27,16 +27,36 @@ OUT.mkdir(exist_ok=True)
 # Full-ownership state renders in both themes/languages at the large size
 # (grayed rows + blue info icon, one with the explanation tooltip open); the
 # small sizes keep Full off so the enabled rows stay covered too.
-CASES = [(1180, 760, 'en', 'black', True, True), (1180, 760, 'pt-BR', 'white', True, False),
-         (900, 600, 'en', 'white', False, False), (900, 600, 'pt-BR', 'black', False, False)]
+CASES = [(1180, 760, 'en', 'black', True, True, False), (1180, 760, 'pt-BR', 'white', True, False, False),
+         (900, 600, 'en', 'white', False, False, False),
+         (900, 600, 'pt-BR', 'black', False, False, False),
+         # Slice 6 scroll reach: the same page rendered scrolled to the
+         # very bottom (viewport-y shadowed at the ControlsPage use-site).
+         (900, 600, 'en', 'white', False, False, True)]
 # Only these two go through the annotation channel (annotation budget).
 NOTICE_CASES = {(1180, 760, 'en', 'black'), (900, 600, 'en', 'white')}
 source = (UI / 'app.slint').read_text()
 manifest, stats, thumbs = {}, [], {}
-for width, height, lang, theme, full_on, info_open in CASES:
+for width, height, lang, theme, full_on, info_open, scrolled in CASES:
     temp = UI / '.controls-capture.slint'
-    temp.write_text(source.replace('preferred-width: 1180px;', f'preferred-width: {width}px;')
-                    .replace('preferred-height: 760px;', f'preferred-height: {height}px;'))
+    src = source.replace('preferred-width: 1180px;', f'preferred-width: {width}px;') \
+                .replace('preferred-height: 760px;', f'preferred-height: {height}px;')
+    if scrolled:
+        # Shadow viewport-y at the use-site so the page renders at the
+        # bottom of its scroll range: -(viewport-height - visible-height).
+        # (slint 1.17 names; master renamed these to content-*.)
+        needle = ('if BridgeState.current-tab == 2 : ControlsPage {\n'
+                  '                    width: 100%;\n'
+                  '                    height: 100%;\n'
+                  '                }')
+        repl = ('if BridgeState.current-tab == 2 : ControlsPage {\n'
+                '                    width: 100%;\n'
+                '                    height: 100%;\n'
+                '                    viewport-y: -(self.viewport-height - self.visible-height);\n'
+                '                }')
+        assert needle in src, 'ControlsPage use-site not found for scroll-reach capture'
+        src = src.replace(needle, repl)
+    temp.write_text(src)
     mod = slint.load_file(str(temp))
     win = mod.MainWindow(); s = win.BridgeState
     s.current_tab = 2; s.language = lang; s.theme_name = theme; s.settings_status = 'ready'
@@ -46,6 +66,7 @@ for width, height, lang, theme, full_on, info_open in CASES:
         s.input_preset_options = slint.ListModel([
             {'id': 'full_hand', 'label': '', 'detail': 'builtin', 'enabled': True},
             {'id': 'gesture_controller', 'label': '', 'detail': 'builtin', 'enabled': True},
+            {'id': 'glove_index', 'label': '', 'detail': 'builtin', 'enabled': True},
             {'id': 'my preset', 'label': '', 'detail': 'custom', 'enabled': True},
         ])
         s.input_preset_index = 0
@@ -65,7 +86,7 @@ for width, height, lang, theme, full_on, info_open in CASES:
     s.target_part = lambda t: parts[t]
     s.source_kind = lambda x: int(x)
     win.show()
-    name = f'controls-{width}x{height}-{lang}-{theme}.png'
+    name = f'controls{"-scrolled" if scrolled else ""}-{width}x{height}-{lang}-{theme}.png'
 
     def capture():
         im = ImageGrab.grab().crop((0, 0, width, height))
@@ -74,7 +95,7 @@ for width, height, lang, theme, full_on, info_open in CASES:
         body = [px[x, y] for y in range(40, height, 4) for x in range(0, width, 4)]
         mean = sum(body) / max(len(body), 1)
         stats.append(f'{name} body-luminance={mean:.0f} unique={len(set(body))}')
-        if (width, height, lang, theme) in NOTICE_CASES:
+        if (width, height, lang, theme) in NOTICE_CASES and not scrolled:
             thumb = im.convert('RGB').resize((320, int(height * 320 / width)))
             buf = io.BytesIO(); thumb.save(buf, 'JPEG', quality=55)
             thumbs[name] = buf.getvalue()
@@ -95,6 +116,15 @@ for line in stats:
     if mean < (100 if light else 12):
         print(f'RENDER-EVIDENCE-ASSERTION-FAILED {line} (light={light})', flush=True)
         failed = True
+# Slice 6 scroll reach: the bottom-of-page frame must differ from the
+# top-of-page frame (otherwise viewport-y was clamped and the last Controls
+# rows are unreachable); its luminance floor is asserted above.
+top_name = 'controls-900x600-en-white.png'
+scr_name = 'controls-scrolled-900x600-en-white.png'
+if scr_name in manifest and top_name in manifest and manifest[scr_name] == manifest[top_name]:
+    print(f'RENDER-EVIDENCE-ASSERTION-FAILED {scr_name} identical to {top_name} '
+          '(scroll-to-bottom had no effect)', flush=True)
+    failed = True
 for name, data in thumbs.items():
     b = base64.b64encode(data).decode()
     total = (len(b) + 3699) // 3700
