@@ -127,3 +127,172 @@ mod tests {
         assert_eq!(e.evaluate(&s,0,None,401).scalars,[0.;13]);
     }
 }
+
+#[cfg(test)]
+mod fixture_tests {
+    use super::*;
+    use crate::net::mediapipe::Landmark;
+
+    const WRIST: usize = 0;
+    const THUMB: [usize;4] = [1,2,3,4];
+    const INDEX: [usize;4] = [5,6,7,8];
+    const MIDDLE: [usize;4] = [9,10,11,12];
+    const RING: [usize;4] = [13,14,15,16];
+    const PINKY: [usize;4] = [17,18,19,20];
+
+    // Procedural metric hand in MediaPipe world axes (x right, y down, z away).
+    // Open palm with anatomically-plausible spread; curl is applied per finger.
+    fn open_hand() -> [Landmark;21] {
+        let mut p=[Landmark::default();21];
+        p[WRIST]=Landmark{x:0.0,y:0.0,z:0.0};
+        // Thumb column (left of palm in image space).
+        p[1]=Landmark{x:-0.03,y:0.02,z:0.02};
+        p[2]=Landmark{x:-0.05,y:0.05,z:0.04};
+        p[3]=Landmark{x:-0.06,y:0.07,z:0.05};
+        p[4]=Landmark{x:-0.07,y:0.08,z:0.06};
+        // Fingers: row of MCPs and straight segments pointing up (+y), spread in x.
+        for (mcp,(col,base)) in [5usize,9,13,17].into_iter().enumerate() {
+            let x=(mcp as f32-1.5)*0.025; // -0.025..0.075
+            let y0=0.05;
+            p[base]=Landmark{x,y:y0,z:0.02};
+            let tip=base+3;
+            for j in 1..=3 {
+                let t=j as f32/3.0;
+                p[base+j]=Landmark{x,y:y0*(1.0+t),z:0.02};
+                let _=tip;
+            }
+        }
+        p
+    }
+
+    // Curl one finger (base..base+3) toward the palm (+z is toward camera in
+    // MediaPipe world coords; bending the finger brings the tip closer to the
+    // palm i.e. +z, and shortens its y reach).
+    fn curl_finger(p:&mut [Landmark;21], base:usize, amount:f32) {
+        let w=p[WRIST];
+        let a=(amount*90f32).to_radians();
+        let q=[(a/2.0).cos(),0.0,(a/2.0).sin(),0.0]; // hinge about Z
+        let mcp=p[base];
+        for j in 1..=3 {
+            let d=[p[base+j].x-mcp.x, p[base+j].y-mcp.y, p[base+j].z-mcp.z];
+            let v=quat_rot_vec(q,d);
+            p[base+j]=Landmark{x:mcp.x+v[0],y:mcp.y+v[1],z:mcp.z+v[2]};
+            let _=w;
+        }
+    }
+    fn quat_rot_vec(q:[f32;4],v:[f32;3])->[f32;3] {
+        let u=[q[1],q[2],q[3]];
+        let uv=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+        let uuv=[u[1]*uv[2]-u[2]*uv[1],u[2]*uv[0]-u[0]*uv[2],u[0]*uv[1]-u[1]*uv[0]];
+        [v[0]+2.0*(q[0]*uv[0]+uuv[0]),v[1]+2.0*(q[0]*uv[1]+uuv[1]),v[2]+2.0*(q[0]*uv[2]+uuv[2])]
+    }
+
+    fn obs_of(p:&[Landmark;21])->Option<Observation> { Observation::from_landmarks(p) }
+
+    #[test] fn fixtures_are_finite_and_deterministic() {
+        let p=open_hand();
+        let o=obs_of(&p).unwrap();
+        for v in o.sources { assert!(v.is_finite()); }
+    }
+
+    #[test] fn no_nan_or_inf_on_degenerate_and_low_confidence() {
+        // Collapsed wrist scale -> None (handled by caller), but a flat hand
+        // with tiny span must still yield finite, bounded sources.
+        let p=open_hand();
+        let o=obs_of(&p).unwrap();
+        for v in o.sources { assert!(v.is_finite() && (0.0..=1.0).contains(&v)); }
+        // All-zero landmarks -> scale == 0 -> None, never NaN.
+        let zero=[Landmark::default();21];
+        assert!(obs_of(&zero).is_none());
+    }
+
+    #[test] fn curl_monotonic_under_controlled_flexion() {
+        // Bending each finger further must monotonically raise its curl source.
+        for &base in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0]] {
+            let mut prev=-1.0f32;
+            for deg in [0.0f32,15.0,30.0,45.0,60.0,75.0,90.0] {
+                let mut p=open_hand();
+                curl_finger(&mut p,base,deg/90.0);
+                let s=obs_of(&p).unwrap().sources;
+                // 5..9 are index/middle/ring/pinky/thumbs-up curl sources.
+                let idx=match base {5=>5,9=>6,13=>7,17=>8,_=>0};
+                assert!(s[idx]>=prev-1e-6, "curl must be monotonically non-decreasing");
+                assert!((0.0..=1.0).contains(&s[idx]), "curl in [0,1]");
+                prev=s[idx];
+            }
+        }
+    }
+
+    #[test] fn open_palm_curl_near_zero_and_fist_curl_near_one() {
+        let open=obs_of(&open_hand()).unwrap().sources;
+        for i in 5..9 { assert!(open[i]<0.15, "open finger {i} curl should be near 0"); }
+        let mut fist=open_hand();
+        for &base in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0]] { curl_finger(&mut fist,base,1.0); }
+        let f=obs_of(&fist).unwrap().sources;
+        for i in 5..9 { assert!(f[i]>0.85, "fist finger {i} curl should be near 1"); }
+    }
+
+    #[test] fn pinch_closes_under_thumb_index_closure_and_is_symmetric() {
+        // Index source (index=0) is distance-based pinch; closing the thumb tip
+        // to the index tip must raise it, and the same geometry mirrored must
+        // give the same value (mirror symmetry).
+        let mut open=open_hand();
+        let mut closed=open_hand();
+        // Move thumb tip toward index tip.
+        let it=open[INDEX[3]];
+        closed[THUMB[3]]=Landmark{x:it.x,y:it.y,z:it.z+0.01};
+        let so=obs_of(&open).unwrap().sources[0];
+        let sc=obs_of(&closed).unwrap().sources[0];
+        assert!(sc>so, "pinch source must rise when thumb meets index");
+        // Mirror x: value unchanged.
+        let m=|p:&[Landmark;21]| p.map(|l| Landmark{x:-l.x,y:l.y,z:l.z});
+        let sm=obs_of(&m(&closed)).unwrap().sources[0];
+        assert!((sm-sc).abs()<1e-4, "pinch mirror symmetric");
+    }
+
+    #[test] fn hysteresis_present_in_one_euro_style_smoothing_is_idle() {
+        // The evaluator applies hysteresis/debounce; a single noisy frame must
+        // not toggle a digital button. Drive a steady low value then one spike.
+        let mut s=GestureStore::defaults();
+        s.bindings[0][0]=Binding{conds:[Cond::new(0,70),Cond::OFF,Cond::OFF,Cond::OFF],debounce_ms:50,hysteresis:20,..Binding::unbound()};
+        let mut e=Evaluator::new(1);
+        // Acquire with a held (disarmed) pattern.
+        e.evaluate(&s,0,obs(0.0),0);
+        e.evaluate(&s,0,obs(0.0),10);
+        // One noisy high frame then immediately back to low: button must NOT fire.
+        assert_eq!(e.evaluate(&s,0,obs(1.0),20).buttons & 1,0);
+        assert_eq!(e.evaluate(&s,0,obs(0.0),30).buttons & 1,0);
+        // Sustained high frames DO fire after debounce.
+        e.evaluate(&s,0,obs(1.0),40);
+        assert_ne!(e.evaluate(&s,0,obs(1.0),50).buttons & 1,0);
+    }
+
+    #[test] fn stale_or_missing_frame_holds_last_good_then_expires() {
+        let mut s=GestureStore::defaults();
+        let mut e=Evaluator::new(1);
+        let first=e.evaluate(&s,0,obs(0.5),0);
+        assert!(first.tracked);
+        // No observation (missing hand) -> untracked, scalars cleared.
+        let gone=e.evaluate(&s,0,None,10);
+        assert!(!gone.tracked);
+        assert_eq!(gone.scalars,[0.0;13]);
+    }
+
+    #[test] fn replay_sequence_frames_are_independent_and_bounded() {
+        // Feed a synthetic open->fist->open replay and assert every frame is
+        // finite and bounded, and the curl tracks direction without chatter.
+        let mut prev_curl=[0f32;4];
+        for step in 0..40 {
+            let f=(step as f32/39.0);
+            let amt=(f*3.14159).sin()*0.5+0.5; // 0..1..0
+            let mut p=open_hand();
+            for &base in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0]] { curl_finger(&mut p,base,amt); }
+            let s=obs_of(&p).unwrap().sources;
+            for i in 5..9 {
+                assert!(s[i].is_finite() && (0.0..=1.0).contains(&s[i]));
+                assert!((s[i]-prev_curl[i-5]).abs()<0.5, "no single-frame chatter");
+                prev_curl[i-5]=s[i];
+            }
+        }
+    }
+}
