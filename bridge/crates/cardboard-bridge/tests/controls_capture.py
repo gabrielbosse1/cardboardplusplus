@@ -46,6 +46,7 @@ for width, height, lang, theme, full_on, info_open in CASES:
         s.input_preset_options = slint.ListModel([
             {'id': 'full_hand', 'label': '', 'detail': 'builtin', 'enabled': True},
             {'id': 'gesture_controller', 'label': '', 'detail': 'builtin', 'enabled': True},
+            {'id': 'glove_index', 'label': '', 'detail': 'builtin', 'enabled': True},
             {'id': 'my preset', 'label': '', 'detail': 'custom', 'enabled': True},
         ])
         s.input_preset_index = 0

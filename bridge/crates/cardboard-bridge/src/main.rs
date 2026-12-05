@@ -782,15 +782,59 @@ fn seed_staged_ui(ui: &MainWindow, core: &AppCore) {
     push_input_state(core,&state);
     state.set_controls_applied(true);
 }
+/// Content equality for `ModelRc<f32>` pushes: `ModelRc`'s `PartialEq` is
+/// pointer-based, so a freshly built `VecModel` is never equal to the one
+/// already stored even when every row value is identical. `push_input_state`
+/// runs every 50 ms — without this guard each tick would re-Set the property,
+/// dirtying every indexed binding. f32 `==` means a NaN row always re-sets
+/// (same as today's unconditional set).
+fn same_floats(current: &ModelRc<f32>, next: &[f32]) -> bool {
+    current.row_count() == next.len()
+        && (0..next.len()).all(|i| current.row_data(i) == Some(next[i]))
+}
+
+/// Content equality for `ModelRc<ChoiceItem>` pushes — same pointer-vs-content
+/// rule as [`same_floats`], comparing every field the UI renders. This is the
+/// Failure B guard: re-Setting an identical model each tick is pointer-unequal,
+/// so open Dropdown popups wipe and recreate all row instances mid-click and
+/// the in-flight mouse grab dies with the old TouchArea (click never emits
+/// `picked`).
+fn same_choices(current: &ModelRc<ChoiceItem>, next: &[ChoiceItem]) -> bool {
+    current.row_count() == next.len()
+        && (0..next.len()).all(|i| {
+            current
+                .row_data(i)
+                .map(|row| {
+                    row.id == next[i].id
+                        && row.label == next[i].label
+                        && row.detail == next[i].detail
+                        && row.enabled == next[i].enabled
+                })
+                .unwrap_or(false)
+        })
+}
+
 fn push_input_state(core:&AppCore,state:&BridgeState) {
     let (store,live,error,tracked,undo)=core.input_ui();
     state.set_input_capacitive(store.capacitive);state.set_input_full(store.full);
     state.set_gesture_mirror(store.mirror);state.set_input_conflict(store.conflict());
     state.set_input_error(error.into());state.set_input_tracked(tracked);state.set_input_can_undo(undo);
-    state.set_input_live(std::rc::Rc::new(slint::VecModel::from(live)).into());
-    state.set_input_sources(std::rc::Rc::new(slint::VecModel::from((-1..12).map(|i|ChoiceItem{id:i.to_string().into(),label:"".into(),detail:"".into(),enabled:true}).collect::<Vec<_>>())).into());
+    // Models below are content-compared before set: a fresh Rc<VecModel> per
+    // tick is pointer-unequal, so an unconditional set would dirty the
+    // property every 50 ms and make open Dropdown popups destroy + rebuild
+    // their rows mid-click (INPUT_REDESIGN_FOLLOWUP.md, Failure B).
+    if !same_floats(&state.get_input_live(),&live) {
+        state.set_input_live(std::rc::Rc::new(slint::VecModel::from(live)).into());
+    }
+    let sources:Vec<ChoiceItem>=(-1..12).map(|i|ChoiceItem{id:i.to_string().into(),label:"".into(),detail:"".into(),enabled:true}).collect();
+    if !same_choices(&state.get_input_sources(),&sources) {
+        state.set_input_sources(std::rc::Rc::new(slint::VecModel::from(sources)).into());
+    }
     let (presets,current)=core.input_presets_ui();
-    state.set_input_preset_options(std::rc::Rc::new(slint::VecModel::from(presets.iter().map(|(n,builtin)|ChoiceItem{id:n.clone().into(),label:"".into(),detail:(if *builtin {"builtin"}else{"custom"}).into(),enabled:true}).collect::<Vec<_>>())).into());
+    let options:Vec<ChoiceItem>=presets.iter().map(|(n,builtin)|ChoiceItem{id:n.clone().into(),label:"".into(),detail:(if *builtin {"builtin"}else{"custom"}).into(),enabled:true}).collect();
+    if !same_choices(&state.get_input_preset_options(),&options) {
+        state.set_input_preset_options(std::rc::Rc::new(slint::VecModel::from(options)).into());
+    }
     state.set_input_preset_index(presets.iter().position(|(n,_)|*n==current).map(|i|i as i32).unwrap_or(-1));
     state.set_input_preset_current_builtin(presets.iter().find(|(n,_)|*n==current).map(|(_,b)|*b).unwrap_or(true));
     state.set_gesture_generation(state.get_gesture_generation()+1);
@@ -1255,4 +1299,52 @@ fn start_alert_popup(core: Arc<AppCore>, main_weak: slint::Weak<MainWindow>) {
     });
     Box::leak(Box::new(timer));
     Box::leak(Box::new(popup));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(id: &str, detail: &str) -> ChoiceItem {
+        ChoiceItem { id: id.into(), label: "".into(), detail: detail.into(), enabled: true }
+    }
+
+    #[test]
+    fn same_floats_detects_content_change() {
+        let rows = vec![0.0f32, 1.0, -0.5];
+        let model: ModelRc<f32> = ModelRc::new(VecModel::from(rows.clone()));
+        assert!(same_floats(&model, &rows), "identical content must compare equal");
+        let mut changed = rows.clone();
+        changed[1] = 0.25;
+        assert!(!same_floats(&model, &changed), "changed value must compare unequal");
+        let mut shorter = rows.clone();
+        shorter.pop();
+        assert!(!same_floats(&model, &shorter), "row-count change must compare unequal");
+        // Default (None) model never equals a populated one: the first push always sets.
+        assert!(!same_floats(&ModelRc::<f32>::default(), &rows));
+    }
+
+    #[test]
+    fn same_choices_detects_content_change() {
+        let rows = vec![choice("full_hand", "builtin"), choice("my preset", "custom")];
+        let model: ModelRc<ChoiceItem> = ModelRc::new(VecModel::from(rows.clone()));
+        assert!(same_choices(&model, &rows), "identical content must compare equal");
+        let mut renamed = rows.clone();
+        renamed[0] = choice("other", "builtin");
+        assert!(!same_choices(&model, &renamed), "changed id must compare unequal");
+        let mut relabeled = rows.clone();
+        relabeled[1].label = "Label".into();
+        assert!(!same_choices(&model, &relabeled), "changed label must compare unequal");
+        let mut reflagged = rows.clone();
+        reflagged[0].detail = "custom".into();
+        assert!(!same_choices(&model, &reflagged), "changed detail must compare unequal");
+        let mut disabled = rows.clone();
+        disabled[0].enabled = false;
+        assert!(!same_choices(&model, &disabled), "changed enabled must compare unequal");
+        let mut fewer = rows.clone();
+        fewer.pop();
+        assert!(!same_choices(&model, &fewer), "row-count change must compare unequal");
+        // Default (None) model never equals a populated one: the first push always sets.
+        assert!(!same_choices(&ModelRc::<ChoiceItem>::default(), &rows));
+    }
 }

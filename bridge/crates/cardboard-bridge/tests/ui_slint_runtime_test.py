@@ -21,8 +21,10 @@ Verifies:
 10. Restart-modal Slint surface (`restart-modal-open`, `settings-restart-level`,
     `dismiss-restart-modal`, `hide-restart-modal`) — rising edge is Rust.
 11. Resolution custom-string contract (`Custom — W×H` / `Personalizado —`),
-    `snap-dim` wiring, explicit gesture-editing FFI parity (9 main.rs handlers),
-    and link/unlink icons referenced by the UI.
+    `snap-dim` wiring, explicit gesture-editing FFI parity (9 main.rs
+    handlers), link/unlink icons referenced by the UI, and the preset
+    dropdown runtime drive (Failure B: ≥3 built-ins selectable, item-text /
+    picked wiring, EN+PT labels, content-compared Rust push).
 """
 
 import hashlib
@@ -327,24 +329,138 @@ def main():
                "input_preset_export", "input_preset_import"):
         check(cb in bs_attrs, f"BridgeState missing preset callback `{cb}`")
         check(re.search(rf"\.on_{cb}\s*\(", rs_src) is not None, f"main.rs missing on_{cb} handler")
-    try:
-        bs.input_preset_options = slint.ListModel([
-            {"id": "full_hand", "label": "", "detail": "builtin", "enabled": True},
-            {"id": "my preset", "label": "", "detail": "custom", "enabled": True},
-        ])
-        check(len(list(bs.input_preset_options)) == 2, "preset option roundtrip failed")
-    except Exception:
-        # Struct-model construction differs across Slint Python builds; the
-        # binding contract is asserted by the Rust preset tests instead.
-        print("NOTE: preset option model roundtrip skipped (python struct API)")
+    # Failure B regression (INPUT_REDESIGN_FOLLOWUP.md): the preset dropdown
+    # must be populated with the three built-ins + customs, wired to neutral
+    # I18n labels, apply-by-id, index-gated actions, and driven by a
+    # content-compared Rust push (a fresh Rc<VecModel> per 50 ms tick wiped
+    # open popup rows and ate in-flight clicks).
+    def row_id(v):
+        # picked args arrive as PyStruct (attribute access only); ListModel
+        # read-back rows are plain dicts.
+        return v["id"] if isinstance(v, dict) else v.id
+    preset_rows = [
+        {"id": "full_hand", "label": "", "detail": "builtin", "enabled": True},
+        {"id": "gesture_controller", "label": "", "detail": "builtin", "enabled": True},
+        {"id": "glove_index", "label": "", "detail": "builtin", "enabled": True},
+        {"id": "my preset", "label": "", "detail": "custom", "enabled": True},
+    ]
+    expected_ids = [r["id"] for r in preset_rows]
+    bs.input_preset_options = slint.ListModel([dict(r) for r in preset_rows])
+    back = list(bs.input_preset_options)
+    check(len(back) == 4, f"preset option roundtrip failed: {len(back)} rows")
+    check([row_id(r) for r in back] == expected_ids,
+          f"preset option ids roundtrip failed: {[row_id(r) for r in back]}")
+    check([r["detail"] for r in back] == ["builtin", "builtin", "builtin", "custom"],
+          "preset detail flags must mark three built-ins + one custom")
+    # The 50 ms poller re-pushes the model every tick; a second push of equal
+    # content must leave rows and selection state intact (the Rust guard
+    # skips the set — same_choices/same_floats — this pins the Slint side).
     bs.input_preset_index = 1
+    bs.input_preset_options = slint.ListModel([dict(r) for r in preset_rows])
+    check([row_id(r) for r in bs.input_preset_options] == expected_ids,
+          "equal-content re-push must preserve preset rows")
+    check(bs.input_preset_index == 1, "equal-content re-push must not reset the index")
     bs.input_preset_current_builtin = False
+    check(bs.input_preset_current_builtin is False, "current-builtin roundtrip failed")
     bs.input_preset_draft = "my preset"
+    check(bs.input_preset_draft == "my preset", "preset draft roundtrip failed")
     applied = []
     bs.input_preset_apply = lambda name: applied.append(name)
-    bs.input_preset_apply("glove_index")
-    check(applied == ["glove_index"], f"preset apply dispatch mismatch: {applied}")
-    check(bs.input_preset_draft == "my preset", "preset draft roundtrip failed")
+    for pid in ("full_hand", "gesture_controller", "glove_index"):
+        bs.input_preset_apply(pid)
+    check(applied == ["full_hand", "gesture_controller", "glove_index"],
+          f"preset apply dispatch mismatch: {applied}")
+
+    # Static wiring: item-text maps every built-in id to its neutral I18n
+    # label, picked applies by id, Apply/Delete gate on the resolved index,
+    # and the preset Dropdown binds the options model with no `enabled:`
+    # override (active = enabled && items non-empty owns the gating).
+    for wire in (
+        'it.id == "full_hand" ? I18n.input-preset-full-hand',
+        'it.id == "gesture_controller" ? I18n.input-preset-gesture',
+        'it.id == "glove_index" ? I18n.input-preset-glove',
+        "picked(it)=>{BridgeState.input-preset-apply(it.id);}",
+        "enabled:BridgeState.input-preset-index >= 0",
+        "enabled:!BridgeState.input-preset-current-builtin && BridgeState.input-preset-index >= 0",
+        "items:BridgeState.input-preset-options;",
+    ):
+        check(wire in controls, f"controls_page.slint missing preset wiring: {wire!r}")
+    check(controls.count("picked(it)=>{BridgeState.input-preset-apply(it.id);}") == 1,
+          "preset picked handler must appear exactly once")
+    if "items:BridgeState.input-preset-options;" in controls:
+        preset_seg = controls.split("items:BridgeState.input-preset-options;", 1)[1] \
+            .split("picked(it)", 1)[0]
+        check("enabled" not in preset_seg,
+              "preset Dropdown must not bind enabled: (active gating owns it)")
+    dropdown_src = (UI_DIR / "dropdown.slint").read_text(encoding="utf-8")
+    check("active: root.enabled && root.items.length > 0" in dropdown_src,
+          "Dropdown active gating must be enabled && items non-empty")
+    # The Rust push must content-compare before every model set: a fresh
+    # Rc<VecModel> per tick is pointer-unequal and wiped open popup rows.
+    check(re.search(r"if\s*!same_floats\(&state\.get_input_live\(\)", rs_src) is not None,
+          "push_input_state must content-compare input-live before set")
+    check(re.search(r"if\s*!same_choices\(&state\.get_input_sources\(\)", rs_src) is not None,
+          "push_input_state must content-compare input-sources before set")
+    check(re.search(r"if\s*!same_choices\(&state\.get_input_preset_options\(\)", rs_src) is not None,
+          "push_input_state must content-compare input-preset-options before set")
+    check(rs_src.count("set_input_preset_options(") == 1,
+          "input-preset-options must have exactly one set site (the guarded push)")
+
+    # Live i18n: the three built-in labels resolve in EN and PT on the
+    # MainWindow globals (the item-text override reads exactly these keys).
+    bs.language = "en"
+    en_labels = (i18n.input_preset_full_hand, i18n.input_preset_gesture, i18n.input_preset_glove)
+    check(en_labels == ("Full hand tracking", "Gesture controller", "Glove / Index compatible"),
+          f"EN preset labels wrong: {en_labels}")
+    bs.language = "pt-BR"
+    pt_labels = (i18n.input_preset_full_hand, i18n.input_preset_gesture, i18n.input_preset_glove)
+    check(pt_labels == ("Rastreamento manual completo", "Controle por gestos",
+                        "Compatível com luvas / Index"),
+          f"PT preset labels wrong: {pt_labels}")
+    bs.language = "en"
+
+    # Standalone Dropdown drive (CI runs it under Xvfb): >=3 built-ins load,
+    # default item-text composes, and pick-next/pick-previous (public since
+    # this slice — no input-injection API exists) dispatch `picked` with
+    # skip-one-disabled + no-wrap semantics; an equal-content model
+    # re-push (the poller's tick) must not break selection.
+    dmod = slint.load_file(str(UI_DIR / "dropdown.slint"))
+    dd = dmod.Dropdown()
+    dd.items = slint.ListModel([dict(r) for r in preset_rows])
+    check(len(list(dd.items)) == 4, "Dropdown items roundtrip failed")
+    check(dd.current_index == -1 and dd.enabled,
+          "fresh Dropdown must start unselected and enabled")
+    check(dd.item_text({"id": "x", "label": "My preset", "detail": "", "enabled": True}) == "My preset",
+          "item_text default must pass a bare label through")
+    check(dd.item_text({"id": "x", "label": "L", "detail": "d", "enabled": True}) == "L — d",
+          "item_text default must compose label + detail")
+    picks = []
+    dd.picked = lambda it: picks.append(row_id(it))
+    dd.current_index = -1
+    dd.pick_next()
+    check(picks == ["full_hand"], f"pick-next from no-selection must choose first built-in: {picks}")
+    dd.current_index = 0
+    dd.pick_next()
+    check(picks[-1] == "gesture_controller", f"pick-next must advance one row: {picks}")
+    skip_rows = [dict(r) for r in preset_rows]
+    skip_rows[1]["enabled"] = False
+    dd.items = slint.ListModel(skip_rows)
+    dd.current_index = 0
+    dd.pick_next()
+    check(picks[-1] == "glove_index", f"pick-next must skip one disabled row: {picks}")
+    dd.current_index = 3
+    npicks = len(picks)
+    dd.pick_next()
+    check(len(picks) == npicks, "pick-next must not wrap past the last row")
+    dd.current_index = 0
+    dd.pick_previous()
+    check(len(picks) == npicks, "pick-previous must not wrap before the first row")
+    dd.items = slint.ListModel([dict(r) for r in preset_rows])
+    dd.items = slint.ListModel([dict(r) for r in preset_rows])
+    dd.current_index = 1
+    dd.pick_next()
+    check(len(picks) == npicks + 1 and picks[-1] == "glove_index",
+          f"selection must survive equal-content model re-push: {picks}")
 
     # 11c'. Structural Full-ownership surface: localized explanation +
     # inactive badge (EN/PT), and the info tip state lives on BridgeState.
