@@ -830,27 +830,30 @@ fn same_choices(current: &ModelRc<ChoiceItem>, next: &[ChoiceItem]) -> bool {
 
 /// Content equality for the `[string]` bins inside a chart series — same
 /// pointer-vs-content rule as [`same_floats`], one level of the deep
-/// [`same_charts`] compare.
-fn same_strings(current: &ModelRc<slint::SharedString>, next: &[slint::SharedString]) -> bool {
-    current.row_count() == next.len()
-        && (0..next.len()).all(|i| current.row_data(i) == Some(next[i].clone()))
+/// [`same_charts`] compare. Both sides are nested `ModelRc`s (the bins
+/// already live inside a `ChartSeries` row), so they compare by row count
+/// and per-row content, never by Rc identity.
+fn same_strings(current: &ModelRc<slint::SharedString>, next: &ModelRc<slint::SharedString>) -> bool {
+    current.row_count() == next.row_count()
+        && (0..next.row_count()).all(|i| current.row_data(i) == next.row_data(i))
 }
 
 /// Content equality for one chart's `[ChartSeries]` rows (legend, path,
-/// latest value, hover bins).
-fn same_series(current: &ModelRc<ChartSeries>, next: &[ChartSeries]) -> bool {
-    current.row_count() == next.len()
-        && (0..next.len()).all(|i| {
-            current
-                .row_data(i)
-                .map(|row| {
-                    row.key == next[i].key
-                        && row.tone == next[i].tone
-                        && row.commands == next[i].commands
-                        && row.latest == next[i].latest
-                        && same_strings(&row.values, &next[i].values)
-                })
-                .unwrap_or(false)
+/// latest value, hover bins). Nested models on both sides: the current row
+/// comes from the live model, the candidate from the new `ChartData`.
+fn same_series(current: &ModelRc<ChartSeries>, next: &ModelRc<ChartSeries>) -> bool {
+    current.row_count() == next.row_count()
+        && (0..next.row_count()).all(|i| {
+            match (current.row_data(i), next.row_data(i)) {
+                (Some(a), Some(b)) => {
+                    a.key == b.key
+                        && a.tone == b.tone
+                        && a.commands == b.commands
+                        && a.latest == b.latest
+                        && same_strings(&a.values, &b.values)
+                }
+                _ => false,
+            }
         })
 }
 
@@ -944,17 +947,17 @@ fn push_audio_state(core: &AppCore, state: &BridgeState) {
     state.set_bandwidth_management(audio.bandwidth_management);
     state.set_network_monitor(audio.network_monitor);
     let (qualities, q_idx) = ui_model::quality_choices(audio.quality.as_str());
-    let quality_opts = choice_model(qualities);
+    let quality_opts = choice_items(qualities);
     if !same_choices(&state.get_audio_quality_options(), &quality_opts) {
-        state.set_audio_quality_options(quality_opts);
+        state.set_audio_quality_options(ModelRc::new(VecModel::from(quality_opts)));
     }
     state.set_audio_quality_index(q_idx);
 
     let dev = core.audio_ui();
     let (outputs, o_idx, missing) = ui_model::output_choices(&dev.outputs, &dev.capture_endpoint);
-    let output_opts = choice_model(outputs);
+    let output_opts = choice_items(outputs);
     if !same_choices(&state.get_audio_outputs(), &output_opts) {
-        state.set_audio_outputs(output_opts);
+        state.set_audio_outputs(ModelRc::new(VecModel::from(output_opts)));
     }
     state.set_audio_output_index(o_idx);
     state.set_audio_output_missing(missing);
@@ -1031,12 +1034,13 @@ fn push_audio_state(core: &AppCore, state: &BridgeState) {
     }
 }
 
-fn choice_model(list: Vec<cardboard_bridge::ui_model::Choice>) -> ModelRc<ChoiceItem> {
-    ModelRc::new(VecModel::from(
-        list.into_iter()
-            .map(|c| ChoiceItem { id: c.id.into(), label: c.label.into(), detail: c.detail.into(), enabled: c.enabled })
-            .collect::<Vec<_>>(),
-    ))
+/// Maps ui_model choices into `ChoiceItem` rows as a plain `Vec` so the
+/// content-compare can run against the candidate before any `ModelRc` is
+/// allocated (the set site wraps only when the content actually changed).
+fn choice_items(list: Vec<cardboard_bridge::ui_model::Choice>) -> Vec<ChoiceItem> {
+    list.into_iter()
+        .map(|c| ChoiceItem { id: c.id.into(), label: c.label.into(), detail: c.detail.into(), enabled: c.enabled })
+        .collect()
 }
 
 /// Copies the VB-CABLE tutorial state (vbcable_setup.rs is the truth).
