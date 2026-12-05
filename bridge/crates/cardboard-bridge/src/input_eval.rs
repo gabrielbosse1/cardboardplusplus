@@ -148,11 +148,12 @@ mod fixture_tests {
     fn open_hand() -> [Landmark;21] {
         let mut p=[Landmark::default();21];
         p[WRIST]=Landmark{x:0.0,y:0.0,z:0.0};
-        // Thumb column (left of palm in image space).
-        p[1]=Landmark{x:-0.03,y:0.02,z:0.02};
-        p[2]=Landmark{x:-0.05,y:0.05,z:0.04};
-        p[3]=Landmark{x:-0.06,y:0.07,z:0.05};
-        p[4]=Landmark{x:-0.07,y:0.08,z:0.06};
+        // Thumb column (left of palm in image space) — perfectly collinear so
+        // the open-hand thumb curl source is exactly 0.
+        p[1]=Landmark{x:-0.03,y:0.03,z:0.015};
+        p[2]=Landmark{x:-0.05,y:0.05,z:0.025};
+        p[3]=Landmark{x:-0.07,y:0.07,z:0.035};
+        p[4]=Landmark{x:-0.09,y:0.09,z:0.045};
         // Fingers: row of MCPs and straight segments pointing up (+y), spread in x.
         for (mcp,base) in [5usize,9,13,17].into_iter().enumerate() {
             let x=(mcp as f32-1.5)*0.025; // -0.025..0.075
@@ -166,18 +167,18 @@ mod fixture_tests {
         p
     }
 
-    // Curl one finger (base..base+3) by compounding the bend at each joint:
-    // each successive segment is rotated progressively further about Z (toward
-    // the camera, +z in MediaPipe world coords), so the joint angles grow and
-    // the curl source rises monotonically with `amount`.
+    // Curl one finger (base..base+3) by compounding an equal bend at each
+    // joint. Rotation is about X so a +y-pointing finger folds toward +z
+    // (palm/camera side); at amount=1 each joint bends 90 degrees, giving a
+    // detector curl of 1.0.
     fn curl_finger(p:&mut [Landmark;21], base:usize, amount:f32) {
         let mcp=p[base];
         let seg_len=0.04f32;
         let mut dir=[0.0f32,1.0,0.0]; // fingers point up (+y) when straight
         let mut prev=mcp;
         for j in 1..=3 {
-            let a=((amount*90.0)*j as f32/3.0).to_radians();
-            let q=[a.cos(),0.0,a.sin(),0.0];
+            let a=(amount*90f32).to_radians();
+            let q=[(a/2.0).cos(),(a/2.0).sin(),0.0,0.0]; // about X
             dir=quat_rot_vec(q,dir);
             let pos=[prev.x+dir[0]*seg_len, prev.y+dir[1]*seg_len, prev.z+dir[2]*seg_len];
             p[base+j]=Landmark{x:pos[0],y:pos[1],z:pos[2]};
@@ -236,7 +237,7 @@ mod fixture_tests {
         let open=obs_of(&open_hand()).unwrap().sources;
         for i in 1..=5 { assert!(open[i]<0.15, "open finger curl {i} should be near 0"); }
         let mut fist=open_hand();
-        for &base in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0]] { curl_finger(&mut fist,base,1.0); }
+        for &base in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0],THUMB[0]] { curl_finger(&mut fist,base,1.0); }
         let f=obs_of(&fist).unwrap().sources;
         for i in 1..=5 { assert!(f[i]>0.85, "fist finger curl {i} should be near 1"); }
     }
@@ -260,20 +261,20 @@ mod fixture_tests {
     }
 
     #[test] fn hysteresis_present_in_one_euro_style_smoothing_is_idle() {
-        // The evaluator applies hysteresis/debounce; a single noisy frame must
-        // not toggle a digital button. Drive a steady low value then one spike.
+        // The evaluator requires a >=debounce low period to arm, then a
+        // >=debounce high period to fire; a single noisy frame must never
+        // toggle the digital button. bindings[0][0] maps to OUTPUTS[0]=3 -> bit 4.
         let mut s=GestureStore::defaults();
         s.bindings[0][0]=Binding{conds:[Cond::new(0,70),Cond::OFF,Cond::OFF,Cond::OFF],debounce_ms:50,hysteresis:20,..Binding::unbound()};
         let mut e=Evaluator::new(1);
-        // Acquire with a held (disarmed) pattern.
         e.evaluate(&s,0,obs(0.0),0);
-        e.evaluate(&s,0,obs(0.0),10);
+        e.evaluate(&s,0,obs(0.0),60); // low for >= debounce -> armed
         // One noisy high frame then immediately back to low: button must NOT fire.
-        assert_eq!(e.evaluate(&s,0,obs(1.0),20).buttons & 1,0);
-        assert_eq!(e.evaluate(&s,0,obs(0.0),30).buttons & 1,0);
+        assert_eq!(e.evaluate(&s,0,obs(1.0),70).buttons & 4,0);
+        assert_eq!(e.evaluate(&s,0,obs(0.0),80).buttons & 4,0);
         // Sustained high frames DO fire after debounce.
-        e.evaluate(&s,0,obs(1.0),40);
-        assert_ne!(e.evaluate(&s,0,obs(1.0),50).buttons & 1,0);
+        e.evaluate(&s,0,obs(1.0),90);
+        assert_ne!(e.evaluate(&s,0,obs(1.0),150).buttons & 4,0);
     }
 
     #[test] fn stale_or_missing_frame_holds_last_good_then_expires() {
@@ -293,7 +294,7 @@ mod fixture_tests {
         let mut prev_curl=[0f32;4];
         for step in 0..40 {
             let f=(step as f32/39.0);
-            let amt=(f*3.14159).sin()*0.5+0.5; // 0..1..0
+            let amt=(1.0-(f*6.2831853).cos())*0.5; // 0..1..0, starts at 0
             let mut p=open_hand();
             for &base in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0]] { curl_finger(&mut p,base,amt); }
             let s=obs_of(&p).unwrap().sources;
