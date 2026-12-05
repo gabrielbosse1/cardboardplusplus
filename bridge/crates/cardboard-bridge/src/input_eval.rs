@@ -131,8 +131,10 @@ mod tests {
 #[cfg(test)]
 mod fixture_tests {
     use super::*;
-    use super::obs;
     use crate::net::mediapipe::Landmark;
+
+    // Local mirror of the parent `obs` helper (single uniform source value).
+    fn obs(x: f32) -> Option<Observation> { Some(Observation { sources: [x; 12] }) }
 
     const WRIST: usize = 0;
     const THUMB: [usize;4] = [1,2,3,4];
