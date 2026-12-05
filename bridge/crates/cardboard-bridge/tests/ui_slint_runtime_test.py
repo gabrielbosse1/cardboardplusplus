@@ -26,7 +26,9 @@ Verifies:
     dropdown runtime drive (Failure B: ≥3 built-ins selectable, item-text /
     picked wiring, EN+PT labels, content-compared Rust push) plus the
     Slice-4 CRUD contract (five handler dispatches, Ok→status-key 1..5 /
-    Err→6 mapping, EN+PT status labels, draft gate).
+    Err→6 mapping, EN+PT status labels, draft gate) and the Slice-5 1 Hz
+    push guards (audio choices / net charts content-compared, settings
+    state re-pushed inside edit/reset/preset handlers).
 """
 
 import hashlib
@@ -577,6 +579,31 @@ def main():
     # 11d. Link/unlink icons exist (section 8) AND are wired into the UI.
     check("icons/link.svg" in combined_slint, "link.svg not referenced by any .slint file")
     check("icons/unlink.svg" in combined_slint, "unlink.svg not referenced by any .slint file")
+
+    # 11e. The 1 Hz slow-path pushes content-compare their models the same
+    #      way push_input_state does (Failure B class): a fresh Rc<VecModel>
+    #      per tick is pointer-unequal, so an unconditional set dirties the
+    #      audio Dropdowns and chart views every second. Settings state must
+    #      also react inside the edit/reset/preset handlers instead of
+    #      waiting for the next poller tick.
+    for guard in (
+        r"if\s*!same_choices\(&state\.get_audio_quality_options\(",
+        r"if\s*!same_choices\(&state\.get_audio_outputs\(",
+        r"if\s*!same_charts\(&state\.get_net_charts\(",
+    ):
+        check(re.search(guard, rs_src) is not None,
+              f"1 Hz push must content-compare before set: {guard}")
+    for setter in ("set_audio_quality_options(", "set_audio_outputs(", "set_net_charts("):
+        check(rs_src.count(setter) == 1,
+              f"{setter} must have exactly one set site (the guarded push)")
+    check("fn same_charts(" in rs_src, "same_charts deep-compare helper must exist")
+    for cb in ("settings_edit", "settings_reset", "settings_preset"):
+        idx = rs_src.find(f".on_{cb}(")
+        check(idx != -1, f"main.rs missing on_{cb} handler")
+        nxt = rs_src.find(".on_", idx + 10)
+        window = rs_src[idx: nxt if nxt != -1 else len(rs_src)]
+        check("push_settings_snapshot(" in window,
+              f"on_{cb} must re-push settings state immediately (reactivity)")
 
     # 12. Audio section + microphone guide surface: backend-driven choices,
     #     charts, VB-CABLE tutorial state/actions, EN + PT-BR strings.

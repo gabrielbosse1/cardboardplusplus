@@ -436,21 +436,35 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     }
     {
         let core = std::sync::Arc::clone(core);
+        let weak = ui.as_weak();
         ui.global::<BridgeState>().on_settings_edit(move |id, value| {
             core.settings_set_text(id.as_str(), value.as_str());
+            // Settings state must react now, not on the next 1 Hz tick
+            // (pending/effective, restart level, status banner).
+            if let Some(u) = weak.upgrade() {
+                push_settings_snapshot(&core, &u.global::<BridgeState>());
+            }
         });
     }
     {
         let core = std::sync::Arc::clone(core);
+        let weak = ui.as_weak();
         ui.global::<BridgeState>().on_settings_reset(move || {
             core.settings_reset();
+            if let Some(u) = weak.upgrade() {
+                push_settings_snapshot(&core, &u.global::<BridgeState>());
+            }
         });
     }
     {
         let core = std::sync::Arc::clone(core);
+        let weak = ui.as_weak();
         ui.global::<BridgeState>()
             .on_settings_preset(move |name| {
                 core.settings_preset(name.as_str());
+                if let Some(u) = weak.upgrade() {
+                    push_settings_snapshot(&core, &u.global::<BridgeState>());
+                }
             });
     }
     {
@@ -814,6 +828,53 @@ fn same_choices(current: &ModelRc<ChoiceItem>, next: &[ChoiceItem]) -> bool {
         })
 }
 
+/// Content equality for the `[string]` bins inside a chart series — same
+/// pointer-vs-content rule as [`same_floats`], one level of the deep
+/// [`same_charts`] compare.
+fn same_strings(current: &ModelRc<slint::SharedString>, next: &[slint::SharedString]) -> bool {
+    current.row_count() == next.len()
+        && (0..next.len()).all(|i| current.row_data(i) == Some(next[i].clone()))
+}
+
+/// Content equality for one chart's `[ChartSeries]` rows (legend, path,
+/// latest value, hover bins).
+fn same_series(current: &ModelRc<ChartSeries>, next: &[ChartSeries]) -> bool {
+    current.row_count() == next.len()
+        && (0..next.len()).all(|i| {
+            current
+                .row_data(i)
+                .map(|row| {
+                    row.key == next[i].key
+                        && row.tone == next[i].tone
+                        && row.commands == next[i].commands
+                        && row.latest == next[i].latest
+                        && same_strings(&row.values, &next[i].values)
+                })
+                .unwrap_or(false)
+        })
+}
+
+/// Content equality for `ModelRc<ChartData>` pushes — the 1 Hz
+/// `push_audio_state` charts have the same pointer-vs-content problem as
+/// `push_input_state`'s models (a fresh `Rc<VecModel>` per tick is
+/// pointer-unequal, so an unconditional set dirties the property every
+/// second). Nested series and bins compare by value, not by Rc identity.
+fn same_charts(current: &ModelRc<ChartData>, next: &[ChartData]) -> bool {
+    current.row_count() == next.len()
+        && (0..next.len()).all(|i| {
+            current
+                .row_data(i)
+                .map(|row| {
+                    row.key == next[i].key
+                        && row.y_max_label == next[i].y_max_label
+                        && row.y_mid_label == next[i].y_mid_label
+                        && row.empty == next[i].empty
+                        && same_series(&row.series, &next[i].series)
+                })
+                .unwrap_or(false)
+        })
+}
+
 fn push_input_state(core:&AppCore,state:&BridgeState) {
     let (store,live,error,tracked,undo)=core.input_ui();
     state.set_input_capacitive(store.capacitive);state.set_input_full(store.full);
@@ -871,7 +932,9 @@ fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
 /// Copies audio subsystem state into the hub at 1 Hz: switch positions (the
 /// single source of truth is the persisted settings), device choices,
 /// capture/backend status, the VB-CABLE tutorial state and the network
-/// charts. Models are rebuilt each tick; all are small and bounded.
+/// charts. Models below are content-compared before set (Failure B class:
+/// a fresh Rc<VecModel> per tick is pointer-unequal, so an unconditional
+/// set would dirty the property every second); scalars re-set free.
 fn push_audio_state(core: &AppCore, state: &BridgeState) {
     use cardboard_bridge::ui_model;
     let audio = core.audio_settings();
@@ -881,12 +944,18 @@ fn push_audio_state(core: &AppCore, state: &BridgeState) {
     state.set_bandwidth_management(audio.bandwidth_management);
     state.set_network_monitor(audio.network_monitor);
     let (qualities, q_idx) = ui_model::quality_choices(audio.quality.as_str());
-    state.set_audio_quality_options(choice_model(qualities));
+    let quality_opts = choice_model(qualities);
+    if !same_choices(&state.get_audio_quality_options(), &quality_opts) {
+        state.set_audio_quality_options(quality_opts);
+    }
     state.set_audio_quality_index(q_idx);
 
     let dev = core.audio_ui();
     let (outputs, o_idx, missing) = ui_model::output_choices(&dev.outputs, &dev.capture_endpoint);
-    state.set_audio_outputs(choice_model(outputs));
+    let output_opts = choice_model(outputs);
+    if !same_choices(&state.get_audio_outputs(), &output_opts) {
+        state.set_audio_outputs(output_opts);
+    }
     state.set_audio_output_index(o_idx);
     state.set_audio_output_missing(missing);
     state.set_audio_outputs_error(dev.outputs_error.clone().into());
@@ -957,7 +1026,9 @@ fn push_audio_state(core: &AppCore, state: &BridgeState) {
             )),
         })
         .collect();
-    state.set_net_charts(ModelRc::new(VecModel::from(charts)));
+    if !same_charts(&state.get_net_charts(), &charts) {
+        state.set_net_charts(ModelRc::new(VecModel::from(charts)));
+    }
 }
 
 fn choice_model(list: Vec<cardboard_bridge::ui_model::Choice>) -> ModelRc<ChoiceItem> {
@@ -1346,5 +1417,63 @@ mod tests {
         assert!(!same_choices(&model, &fewer), "row-count change must compare unequal");
         // Default (None) model never equals a populated one: the first push always sets.
         assert!(!same_choices(&ModelRc::<ChoiceItem>::default(), &rows));
+    }
+
+    fn chart(key: &str) -> ChartData {
+        ChartData {
+            key: key.into(),
+            y_max_label: "100 kbps".into(),
+            y_mid_label: "50 kbps".into(),
+            empty: false,
+            series: ModelRc::new(VecModel::from(vec![ChartSeries {
+                key: "tx".into(),
+                tone: 1,
+                commands: "M0,0".into(),
+                latest: "1.2".into(),
+                values: ModelRc::new(VecModel::from(vec!["0.1".into(), "1.2".into()])),
+            }])),
+        }
+    }
+
+    #[test]
+    fn same_charts_detects_content_change() {
+        let rows = vec![chart("tx"), chart("rx")];
+        let model: ModelRc<ChartData> = ModelRc::new(VecModel::from(rows.clone()));
+        assert!(same_charts(&model, &rows), "identical content must compare equal");
+
+        // Nested series bin change (the hover read-out values).
+        let mut bumped = rows.clone();
+        let mut s = bumped[0].series.row_data(0).expect("series row");
+        s.values = ModelRc::new(VecModel::from(vec!["9.9".into(), "1.2".into()]));
+        bumped[0].series = ModelRc::new(VecModel::from(vec![s]));
+        assert!(!same_charts(&model, &bumped), "nested bin change must compare unequal");
+
+        // Axis label change on the chart itself.
+        let mut relabeled = rows.clone();
+        relabeled[0].y_max_label = "200 kbps".into();
+        assert!(!same_charts(&model, &relabeled), "axis label change must compare unequal");
+
+        // Legend/series metadata changes.
+        let mut retone = rows.clone();
+        let mut s = retone[1].series.row_data(0).expect("series row");
+        s.tone = 2;
+        retone[1].series = ModelRc::new(VecModel::from(vec![s]));
+        assert!(!same_charts(&model, &retone), "tone change must compare unequal");
+        let mut relatest = rows.clone();
+        let mut s = relatest[1].series.row_data(0).expect("series row");
+        s.latest = "7.7".into();
+        relatest[1].series = ModelRc::new(VecModel::from(vec![s]));
+        assert!(!same_charts(&model, &relatest), "latest-value change must compare unequal");
+
+        // Empty-window flag flips when the series drains.
+        let mut emptied = rows.clone();
+        emptied[1].empty = true;
+        assert!(!same_charts(&model, &emptied), "empty flag change must compare unequal");
+
+        // Row-count change and the default (None) model never compare equal.
+        let mut fewer = rows.clone();
+        fewer.pop();
+        assert!(!same_charts(&model, &fewer), "row-count change must compare unequal");
+        assert!(!same_charts(&ModelRc::<ChartData>::default(), &rows));
     }
 }
