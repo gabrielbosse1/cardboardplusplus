@@ -28,7 +28,10 @@ Verifies:
     Slice-4 CRUD contract (five handler dispatches, Ok→status-key 1..5 /
     Err→6 mapping, EN+PT status labels, draft gate) and the Slice-5 1 Hz
     push guards (audio choices / net charts content-compared, settings
-    state re-pushed inside edit/reset/preset handlers).
+    state re-pushed inside edit/reset/preset handlers) and the Slice-6
+    scroll-reach + Preview/Camera style-parity contract (content-bound
+    viewports, no horizontal page scroll, shared heading/badge/frame/
+    toggle chrome across the headset and phone-camera previews).
 """
 
 import hashlib
@@ -604,6 +607,88 @@ def main():
         window = rs_src[idx: nxt if nxt != -1 else len(rs_src)]
         check("push_settings_snapshot(" in window,
               f"on_{cb} must re-push settings state immediately (reactivity)")
+
+    # 11f. Slice 6 — full scroll reach + Preview/Camera style parity.
+    # Every scroll viewport binds its height to the content's preferred
+    # height (a fixed viewport would make the bottom of the page
+    # unreachable), the page-level surfaces never scroll horizontally,
+    # and the headset preview (Stream) speaks the same visual language
+    # as the phone camera preview (Hand): 13px/600 primary heading,
+    # LIVE StateTag with tone ok, switch + 12px secondary label, and a
+    # letterboxed radius-lg frame on the shared viewport chrome.
+    for frag in (
+        ("controls_page.slint", "viewport-height: body.preferred-height;"),
+        ("controls_page.slint", "viewport-height: content.preferred-height;"),
+        ("general_page.slint", "viewport-height: outer.preferred-height;"),
+        ("general_page.slint", "viewport-height: log-body.preferred-height + 16px;"),
+        ("hand_page.slint", "viewport-height: settings-bar.preferred-height;"),
+        ("stream_page.slint", "viewport-height: settings-col.preferred-height;"),
+        ("stream_page.slint", "viewport-height: stacked-col.preferred-height;"),
+        ("dropdown.slint", "viewport-height: list.preferred-height + 8px;"),
+    ):
+        fname, binding = frag
+        text = (UI_DIR / fname).read_text(encoding="utf-8")
+        check(text.count(binding) == 1, f"{fname} must bind {binding}")
+    # The invariant behind the list: no scroll viewport anywhere in the
+    # UI is sized by a constant or by the visible area itself.
+    for ui_file in sorted(UI_DIR.glob("*.slint")):
+        for line in ui_file.read_text(encoding="utf-8").splitlines():
+            if "viewport-height:" in line:
+                check("preferred-height" in line,
+                      f"{ui_file.name}: viewport must bind content height: {line.strip()}")
+    # Each page's ScrollView count matches its viewport bindings, and the
+    # page-level surfaces turn horizontal scrolling off outright.
+    for fname, n_scroll, n_off in (
+        ("controls_page.slint", 2, 2),
+        ("hand_page.slint", 1, 1),
+        ("stream_page.slint", 2, 2),
+    ):
+        text = (UI_DIR / fname).read_text(encoding="utf-8")
+        check(text.count("ScrollView {") == n_scroll,
+              f"{fname}: expected {n_scroll} ScrollView surfaces")
+        check(text.count("viewport-height:") == n_scroll,
+              f"{fname}: every ScrollView needs a viewport-height binding")
+        check(text.count("horizontal-scrollbar-policy: always-off;") == n_off,
+              f"{fname}: page surfaces must not scroll horizontally")
+    general = (UI_DIR / "general_page.slint").read_text(encoding="utf-8")
+    check(general.count("ScrollView {") == 2 and general.count("viewport-height:") == 2,
+          "GeneralPage and its log view both need viewport bindings")
+
+    stream_text = (UI_DIR / "stream_page.slint").read_text(encoding="utf-8")
+    hand_text = (UI_DIR / "hand_page.slint").read_text(encoding="utf-8")
+    for text, heading in ((stream_text, "I18n.preview-heading"),
+                          (hand_text, "I18n.cam-preview-heading")):
+        m = re.search(r"Text\s*{\s*text:\s*" + re.escape(heading) + r";[^}]*}", text)
+        check(m is not None, f"heading {heading} must be a Text block")
+        if m:
+            check("color: Theme.text-primary;" in m.group(0)
+                  and "font-size: 13px;" in m.group(0)
+                  and "font-weight: 600;" in m.group(0),
+                  f"{heading} heading style drifted: {m.group(0)!r}")
+    for text, fps in ((stream_text, "BridgeState.preview-driver-fps"),
+                      (hand_text, "BridgeState.camera-fps")):
+        live = re.search(
+            r"if\s+[\w.-]+\s*:\s*StateTag\s*{\s*text:\s*I18n\.preview-live-badge\s*"
+            r"\+\s*\" · \"\s*\+\s*" + re.escape(fps) + r"\s*\+\s*\" fps\";\s*tone:\s*\"ok\";",
+            text)
+        check(live is not None, f"LIVE StateTag must pair {fps} with tone ok")
+    for text in (stream_text, hand_text):
+        check("background: Theme.viewport-bg;" in text
+              and "border-color: Theme.viewport-border;" in text
+              and "border-radius: Theme.radius-lg;" in text,
+              "both previews must share the viewport chrome (radius-lg, viewport bg/border)")
+    check("width: Math.min(parent.width, parent.height * 16 / 9);" in stream_text,
+          "headset preview must letterbox its 16:9 frame")
+    check("width: Math.min(parent.width, parent.height * root.cam-w / root.cam-h);" in hand_text,
+          "camera preview must letterbox to the camera aspect")
+    check(re.search(r"Text\s*{\s*text:\s*I18n\.preview-toggle-label;[^}]*font-size:\s*12px;",
+                    stream_text) is not None,
+          "Stream preview toggle label must be 12px secondary")
+    check(re.search(r"Text\s*{\s*text:\s*I18n\.cam-overlay-toggle;[^}]*font-size:\s*12px;",
+                    hand_text) is not None,
+          "Hand camera toggle label must be 12px secondary")
+    check("SwitchControl {" in stream_text and "SwitchControl {" in hand_text,
+          "both previews toggle through the same SwitchControl")
 
     # 12. Audio section + microphone guide surface: backend-driven choices,
     #     charts, VB-CABLE tutorial state/actions, EN + PT-BR strings.
