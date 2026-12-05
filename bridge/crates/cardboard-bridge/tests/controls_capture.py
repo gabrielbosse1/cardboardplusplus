@@ -31,7 +31,7 @@ CASES = [(1180, 760, 'en', 'black', True, True, False), (1180, 760, 'pt-BR', 'wh
          (900, 600, 'en', 'white', False, False, False),
          (900, 600, 'pt-BR', 'black', False, False, False),
          # Slice 6 scroll reach: the same page rendered scrolled to the
-         # very bottom (content-y shadowed at the ControlsPage use-site).
+         # very bottom (viewport-y shadowed at the ControlsPage use-site).
          (900, 600, 'en', 'white', False, False, True)]
 # Only these two go through the annotation channel (annotation budget).
 NOTICE_CASES = {(1180, 760, 'en', 'black'), (900, 600, 'en', 'white')}
@@ -42,8 +42,9 @@ for width, height, lang, theme, full_on, info_open, scrolled in CASES:
     src = source.replace('preferred-width: 1180px;', f'preferred-width: {width}px;') \
                 .replace('preferred-height: 760px;', f'preferred-height: {height}px;')
     if scrolled:
-        # Shadow content-y at the use-site so the page renders at the
-        # bottom of its scroll range: -(content-height - visible-height).
+        # Shadow viewport-y at the use-site so the page renders at the
+        # bottom of its scroll range: -(viewport-height - visible-height).
+        # (slint 1.17 names; master renamed these to content-*.)
         needle = ('if BridgeState.current-tab == 2 : ControlsPage {\n'
                   '                    width: 100%;\n'
                   '                    height: 100%;\n'
@@ -51,7 +52,7 @@ for width, height, lang, theme, full_on, info_open, scrolled in CASES:
         repl = ('if BridgeState.current-tab == 2 : ControlsPage {\n'
                 '                    width: 100%;\n'
                 '                    height: 100%;\n'
-                '                    content-y: -(self.content-height - self.visible-height);\n'
+                '                    viewport-y: -(self.viewport-height - self.visible-height);\n'
                 '                }')
         assert needle in src, 'ControlsPage use-site not found for scroll-reach capture'
         src = src.replace(needle, repl)
@@ -116,7 +117,7 @@ for line in stats:
         print(f'RENDER-EVIDENCE-ASSERTION-FAILED {line} (light={light})', flush=True)
         failed = True
 # Slice 6 scroll reach: the bottom-of-page frame must differ from the
-# top-of-page frame (otherwise content-y was clamped and the last Controls
+# top-of-page frame (otherwise viewport-y was clamped and the last Controls
 # rows are unreachable); its luminance floor is asserted above.
 top_name = 'controls-900x600-en-white.png'
 scr_name = 'controls-scrolled-900x600-en-white.png'
