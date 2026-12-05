@@ -288,6 +288,64 @@ mod fixture_tests {
         assert_eq!(gone.scalars,[0.0;13]);
     }
 
+    #[test] fn thumbs_up_and_point_pose_are_discriminated() {
+        // Thumbs up: thumb straight, four fingers curled.
+        let mut up=open_hand();
+        for &base in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0]] { curl_finger(&mut up,base,1.0); }
+        let u=obs_of(&up).unwrap().sources;
+        assert!(u[5]<0.15, "thumb straight in thumbs-up");
+        for i in 1..=4 { assert!(u[i]>0.85, "fingers curled in thumbs-up"); }
+        // Point: index extended, middle/ring/pinky curled.
+        let mut pt=open_hand();
+        for &base in &[MIDDLE[0],RING[0],PINKY[0]] { curl_finger(&mut pt,base,1.0); }
+        let q=obs_of(&pt).unwrap().sources;
+        assert!(q[1]<0.15, "index extended in point");
+        for i in 2..=4 { assert!(q[i]>0.85, "other fingers curled in point"); }
+    }
+
+    #[test] fn each_thumb_pinch_pair_is_independent() {
+        // Closing the thumb tip onto each fingertip raises exactly that
+        // fingertip's pinch source (0/6/7/8) and leaves the others low.
+        for (tip,src) in [(INDEX[3],0),(MIDDLE[3],6),(RING[3],7),(PINKY[3],8)] {
+            let mut closed=open_hand();
+            let t=open_hand()[tip];
+            closed[THUMB[3]]=Landmark{x:t.x,y:t.y,z:t.z+0.01};
+            let s=obs_of(&closed).unwrap().sources;
+            assert!(s[src]>0.5, "pinch source {src} rises on its own pair");
+            for (other,_) in [(0usize,0),(6,0),(7,0),(8,0)] {
+                if other!=src { assert!(s[other]<0.5, "other pinch {other} stays low"); }
+            }
+        }
+    }
+
+    #[test] fn curl_and_pinch_are_invariant_to_palm_orientation() {
+        // Rotating the whole hand (palm/dorsal/edge-on) must not change the
+        // angle- and distance-based sources — only signed axes (9,10) may move.
+        let base=open_hand();
+        let mut fist=open_hand();
+        for &b in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0]] { curl_finger(&mut fist,b,1.0); }
+        for (label,hand) in [("open",&base),("fist",&fist)] {
+            let s0=obs_of(hand).unwrap().sources;
+            for axis in 0..3 {
+                for &deg in &[45.0f32,90.0,135.0,180.0] {
+                    let a=deg.to_radians();
+                    let ha=a/2.0;
+                    let axis_v=[if axis==0 {1.0} else {0.0},if axis==1 {1.0} else {0.0},if axis==2 {1.0} else {0.0}];
+                    let q=[ha.cos(),axis_v[0]*ha.sin(),axis_v[1]*ha.sin(),axis_v[2]*ha.sin()];
+                    let rot=hand.map(|l| {
+                        let v=quat_rot_vec(q,[l.x,l.y,l.z]);
+                        Landmark{x:v[0],y:v[1],z:v[2]}
+                    });
+                    let s=obs_of(&rot).unwrap().sources;
+                    for i in 0..=8 { // curls + pinches are rotation invariant
+                        assert!((s[i]-s0[i]).abs()<1e-4,
+                            "{label} source {i} must not change under rotation {deg} about axis {axis}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test] fn replay_sequence_frames_are_independent_and_bounded() {
         // Feed a synthetic open->fist->open replay and assert every frame is
         // finite and bounded, and the curl tracks direction without chatter.
