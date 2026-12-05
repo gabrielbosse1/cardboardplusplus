@@ -24,7 +24,9 @@ Verifies:
     `snap-dim` wiring, explicit gesture-editing FFI parity (9 main.rs
     handlers), link/unlink icons referenced by the UI, and the preset
     dropdown runtime drive (Failure B: ≥3 built-ins selectable, item-text /
-    picked wiring, EN+PT labels, content-compared Rust push).
+    picked wiring, EN+PT labels, content-compared Rust push) plus the
+    Slice-4 CRUD contract (five handler dispatches, Ok→status-key 1..5 /
+    Err→6 mapping, EN+PT status labels, draft gate).
 """
 
 import hashlib
@@ -370,6 +372,20 @@ def main():
         bs.input_preset_apply(pid)
     check(applied == ["full_hand", "gesture_controller", "glove_index"],
           f"preset apply dispatch mismatch: {applied}")
+    # CRUD dispatch (Slice 4): the other four actions must reach their
+    # main.rs handlers with the staged draft / no-arg contracts intact.
+    crud_log = {"save_as": [], "delete": [], "export": [], "import": []}
+    bs.input_preset_save_as = lambda name: crud_log["save_as"].append(name)
+    bs.input_preset_delete = lambda: crud_log["delete"].append("delete")
+    bs.input_preset_export = lambda: crud_log["export"].append("export")
+    bs.input_preset_import = lambda: crud_log["import"].append("import")
+    bs.input_preset_save_as("  my preset  ")
+    bs.input_preset_delete()
+    bs.input_preset_export()
+    bs.input_preset_import()
+    check(crud_log["save_as"] == ["  my preset  "] and crud_log["delete"] == ["delete"]
+          and crud_log["export"] == ["export"] and crud_log["import"] == ["import"],
+          f"CRUD callback dispatch mismatch: {crud_log}")
 
     # Static wiring: item-text maps every built-in id to its neutral I18n
     # label, picked applies by id, Apply/Delete gate on the resolved index,
@@ -405,6 +421,49 @@ def main():
           "push_input_state must content-compare input-preset-options before set")
     check(rs_src.count("set_input_preset_options(") == 1,
           "input-preset-options must have exactly one set site (the guarded push)")
+
+    # CRUD status contract (Slice 4): each handler maps Ok to its own status
+    # key (apply=1, save=2, delete=3, export=4, import=5) and every Err to
+    # 6; the banner renders 1/2/3 with localized labels (6 = error tone),
+    # the row-selector message exists in EN+PT, and Save gates on a
+    # non-empty draft.
+    ok_wires = {
+        "apply": "Ok(())=>(1,",
+        "save_as": "Ok(())=>(2,",
+        "delete": "Ok(true)=>(3,",
+        "export": "Ok((_,path))=>(4,",
+        "import": "Ok((imported,skipped))=>(5,",
+    }
+    for cb, ok_wire in ok_wires.items():
+        idx = rs_src.find(f".on_input_preset_{cb}(")
+        check(idx != -1, f"main.rs missing on_input_preset_{cb} handler")
+        nxt = rs_src.find(".on_", idx + 10)
+        window = rs_src[idx: nxt if nxt != -1 else len(rs_src)]
+        check(ok_wire in window,
+              f"on_input_preset_{cb} must map Ok to its status key: {ok_wire!r}")
+        check("=>(6,e)" in window,
+              f"on_input_preset_{cb} must map Err to status key 6")
+    for msg in ("Select a preset first.", "Selecione uma predefinição primeiro.",
+                "Presets exported to", "Predefinições exportadas para",
+                "presets imported · ", "predefinições importadas · "):
+        check(msg in rs_src, f"main.rs missing CRUD status message: {msg!r}")
+    for wire in (
+        "input-preset-status-key == 1 ? I18n.input-preset-applied",
+        "input-preset-status-key == 2 ? I18n.input-preset-saved",
+        "input-preset-status-key == 3 ? I18n.input-preset-deleted",
+        'input-preset-status-key == 6 ? "err" : "ok"',
+        'enabled:BridgeState.input-preset-draft != ""',
+    ):
+        check(wire in controls, f"controls_page.slint missing status wiring: {wire!r}")
+    bs.language = "en"
+    en_status = (i18n.input_preset_applied, i18n.input_preset_saved, i18n.input_preset_deleted)
+    check(en_status == ("Preset applied", "Preset saved", "Preset deleted"),
+          f"EN preset status labels wrong: {en_status}")
+    bs.language = "pt-BR"
+    pt_status = (i18n.input_preset_applied, i18n.input_preset_saved, i18n.input_preset_deleted)
+    check(pt_status == ("Predefinição aplicada", "Predefinição salva", "Predefinição excluída"),
+          f"PT preset status labels wrong: {pt_status}")
+    bs.language = "en"
 
     # Live i18n: the three built-in labels resolve in EN and PT on the
     # MainWindow globals (the item-text override reads exactly these keys).

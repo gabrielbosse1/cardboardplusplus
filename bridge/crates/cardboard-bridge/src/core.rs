@@ -2383,8 +2383,48 @@ mod tests {
     // Core contract tests: snapshot mirrors state 1:1 with stable JSON field
     // order (hub bindings depend on it), tasklist parsing finds SteamVR
     // processes case-insensitively, defaults merge, logs read newest-first,
-    // and preview stats flow through. Test names read as the spec.
+    // preview stats flow through, and the preset CRUD lifecycle
+    // (apply/save-as/delete/export/import + migration) runs end-to-end
+    // against a redirected user dir. Test names read as the spec.
     use super::*;
+    use crate::gestures::{builtin_preset, CustomPreset, GestureStore, PresetLibrary};
+
+    /// Redirects LOCALAPPDATA / XDG_DATA_HOME / HOME to a fresh temp dir so
+    /// `AppCore::new()` and every preset path it touches (gesture bindings,
+    /// input_presets.json, the VB-CABLE record) never read or write the real
+    /// user profile. Previous values restore on drop, even under panic. The
+    /// suite is serialized by CI's `--test-threads=1`; the flatpak HOME tests
+    /// already rely on that for their own env mutation.
+    struct UserDirRedirect {
+        tmp: std::path::PathBuf,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl UserDirRedirect {
+        fn new(tag: &str) -> Self {
+            let tmp = std::env::temp_dir().join(format!("cbpp-preset-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp);
+            std::fs::create_dir_all(&tmp).expect("temp user dir");
+            let mut saved = Vec::new();
+            for key in ["LOCALAPPDATA", "XDG_DATA_HOME", "HOME"] {
+                saved.push((key, std::env::var_os(key)));
+                std::env::set_var(key, &tmp);
+            }
+            Self { tmp, saved }
+        }
+    }
+
+    impl Drop for UserDirRedirect {
+        fn drop(&mut self) {
+            for (key, val) in self.saved.drain(..) {
+                match val {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.tmp);
+        }
+    }
     #[test]
     fn status_snapshot_reflects_state() {
         let state: SharedState = Arc::new(Mutex::new(AppState::default()));
@@ -2923,5 +2963,160 @@ mod tests {
         assert_eq!(snap_dim("12a", "1", "1", 320.0, 4096.0, 16.0), None);
         // Zero denominator is invalid.
         assert_eq!(snap_dim("100", "1", "0", 320.0, 4096.0, 16.0), None);
+    }
+
+    /// Slice 4 (INPUT_REDESIGN_FOLLOWUP.md, Failure B): the whole preset
+    /// CRUD lifecycle through AppCore — apply (builtin, idempotent,
+    /// unknown), save-as validation + persistence, delete (protected
+    /// builtin, current -> custom), dropdown row shape, restart parity from
+    /// the redirected user dir, and undo restoring the pre-apply identity.
+    #[test]
+    fn preset_crud_lifecycle_apply_save_delete() {
+        let _dir = UserDirRedirect::new("crud");
+        let core = AppCore::new();
+
+        // Fresh install: three built-ins in order, shipped default current.
+        let (names, current) = core.input_presets_ui();
+        assert_eq!(
+            names,
+            vec![
+                ("full_hand".to_string(), true),
+                ("gesture_controller".to_string(), true),
+                ("glove_index".to_string(), true),
+            ]
+        );
+        assert_eq!(current, "full_hand");
+        assert!(!core.input_ui().4, "fresh state must have no undo");
+
+        // Apply a built-in: identity switches, the store persists where a
+        // restart reads it back, and undo becomes available.
+        core.input_preset_apply("gesture_controller").expect("apply builtin");
+        assert_eq!(core.input_presets_ui().1, "gesture_controller");
+        assert_eq!(GestureStore::load(), core.input_ui().0, "restart parity");
+        assert!(core.input_ui().4, "apply must push undo");
+
+        // Idempotent re-apply: same content, no second undo entry.
+        let undo_len = core.state.lock().unwrap().input_undo.len();
+        core.input_preset_apply("gesture_controller").expect("re-apply");
+        assert_eq!(core.state.lock().unwrap().input_undo.len(), undo_len);
+
+        // Unknown preset: error, state untouched.
+        assert_eq!(core.input_preset_apply("nope"), Err("unknown preset".to_string()));
+        assert_eq!(core.input_presets_ui().1, "gesture_controller");
+
+        // Save-as trims, becomes the current identity, and lands on disk.
+        core.input_preset_save_as("  my gloves  ").expect("save-as");
+        let (names, current) = core.input_presets_ui();
+        assert_eq!(current, "my gloves");
+        assert_eq!(names.len(), 4);
+        assert_eq!(names[3], ("my gloves".to_string(), false));
+        assert!(
+            PresetLibrary::load().get("my gloves").is_some(),
+            "library must persist save-as"
+        );
+
+        // Name contract: built-ins protected, empty and oversized rejected —
+        // and a rejected save changes nothing.
+        assert!(core.input_preset_save_as("full_hand").is_err());
+        assert!(core.input_preset_save_as("   ").is_err());
+        assert!(core.input_preset_save_as(&"x".repeat(65)).is_err());
+        assert_eq!(core.input_presets_ui().1, "my gloves");
+
+        // Delete: built-ins protected; deleting the current custom keeps its
+        // content applied but releases the identity to `custom`.
+        assert!(core.input_preset_delete("glove_index").is_err());
+        assert_eq!(core.input_preset_delete("my gloves"), Ok(true));
+        let (names, current) = core.input_presets_ui();
+        assert_eq!(names.len(), 3, "custom must leave the dropdown");
+        assert_eq!(current, "custom");
+        assert_eq!(core.input_ui().0.preset, "custom");
+        assert_eq!(
+            GestureStore::load().preset,
+            "custom",
+            "delete must persist the identity release"
+        );
+        assert!(
+            PresetLibrary::load().get("my gloves").is_none(),
+            "delete must persist"
+        );
+        assert_eq!(
+            core.input_preset_delete("my gloves"),
+            Ok(false),
+            "second delete reports unknown"
+        );
+
+        // Undo restores the pre-apply store and its identity.
+        assert!(core.input_ui().4);
+        core.input_undo();
+        assert_eq!(core.input_presets_ui().1, "full_hand");
+        assert_eq!(GestureStore::load(), core.input_ui().0);
+        assert!(!core.input_ui().4, "undo stack drains");
+    }
+
+    /// Slice 4: export/import through the shared transfer file plus
+    /// migration of a pre-v3 library at the real (redirected) path —
+    /// customs travel, built-in-named entries are skipped by the importer,
+    /// missing exchange files error without touching the library, and
+    /// legacy identities migrate without data loss.
+    #[test]
+    fn preset_export_import_and_legacy_migration_on_real_paths() {
+        let _dir = UserDirRedirect::new("transfer");
+        // Exchange files live in the shared temp dir: drop stale ones from
+        // earlier runs before asserting on their absence.
+        let _ = std::fs::remove_file(input_presets_transfer_path());
+        let core = AppCore::new();
+
+        core.input_preset_save_as("traveler").expect("save-as");
+        assert!(PresetLibrary::load().get("traveler").is_some());
+
+        // Custom applied: only the library entry travels.
+        let (n, path) = core.input_preset_export().expect("export");
+        assert_eq!(n, 1);
+        assert!(std::path::Path::new(&path).is_file(), "exchange file must exist");
+
+        // Drop it locally, then import it back; the library persists.
+        assert_eq!(core.input_preset_delete("traveler"), Ok(true));
+        assert_eq!(core.input_preset_import(), Ok((1, 0)));
+        assert!(PresetLibrary::load().get("traveler").is_some());
+
+        // Built-in applied: it travels under its own name and the importer
+        // skips it (code wins over a stale file copy).
+        core.input_preset_apply("glove_index").expect("apply builtin");
+        let (n, _) = core.input_preset_export().expect("export builtin");
+        assert_eq!(n, 2, "customs + applied built-in");
+        assert_eq!(
+            core.input_preset_import(),
+            Ok((1, 1)),
+            "traveler upserted, glove_index skipped"
+        );
+
+        // Missing exchange file: error, library untouched.
+        std::fs::remove_file(input_presets_transfer_path()).expect("remove exchange");
+        assert!(core.input_preset_import().is_err());
+        assert!(PresetLibrary::load().get("traveler").is_some());
+
+        // Migration at the real path: a pre-v3 library keeps the custom
+        // entry (identity rewritten) and drops the legacy built-in-named
+        // entry (its content lives in the code-defined presets).
+        let mut legacy = PresetLibrary::default();
+        legacy.version = 2;
+        legacy.presets.push(CustomPreset {
+            name: "my old gloves".into(),
+            store: builtin_preset("gesture_controller").unwrap(),
+        });
+        legacy.presets.push(CustomPreset {
+            name: "vrchat".into(),
+            store: builtin_preset("full_hand").unwrap(),
+        });
+        std::fs::write(
+            paths::input_presets_path(),
+            serde_json::to_vec(&legacy).expect("serialize legacy library"),
+        )
+        .expect("write legacy library");
+        let loaded = PresetLibrary::load();
+        assert_eq!(loaded.version, 3);
+        assert_eq!(loaded.presets.len(), 1, "legacy built-in-named entry collapses");
+        assert_eq!(loaded.presets[0].name, "my old gloves");
+        assert_eq!(loaded.presets[0].store.preset, "my old gloves");
     }
 }
