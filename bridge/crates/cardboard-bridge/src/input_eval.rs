@@ -166,21 +166,26 @@ mod fixture_tests {
         p
     }
 
-    // Curl one finger (base..base+3) toward the palm (+z is toward camera in
-    // MediaPipe world coords; bending the finger brings the tip closer to the
-    // palm i.e. +z, and shortens its y reach).
+    // Curl one finger (base..base+3) by compounding the bend at each joint:
+    // each successive segment is rotated progressively further about Z (toward
+    // the camera, +z in MediaPipe world coords), so the joint angles grow and
+    // the curl source rises monotonically with `amount`.
     fn curl_finger(p:&mut [Landmark;21], base:usize, amount:f32) {
-        let w=p[WRIST];
-        let a=(amount*90f32).to_radians();
-        let q=[(a/2.0).cos(),0.0,(a/2.0).sin(),0.0]; // hinge about Z
         let mcp=p[base];
+        let seg_len=0.04f32;
+        let mut dir=[0.0f32,1.0,0.0]; // fingers point up (+y) when straight
+        let mut prev=mcp;
         for j in 1..=3 {
-            let d=[p[base+j].x-mcp.x, p[base+j].y-mcp.y, p[base+j].z-mcp.z];
-            let v=quat_rot_vec(q,d);
-            p[base+j]=Landmark{x:mcp.x+v[0],y:mcp.y+v[1],z:mcp.z+v[2]};
-            let _=w;
+            let a=((amount*90.0)*j as f32/3.0).to_radians();
+            let q=[a.cos(),0.0,a.sin(),0.0];
+            dir=quat_rot_vec(q,dir);
+            let pos=[prev.x+dir[0]*seg_len, prev.y+dir[1]*seg_len, prev.z+dir[2]*seg_len];
+            p[base+j]=Landmark{x:pos[0],y:pos[1],z:pos[2]};
+            prev=p[base+j];
         }
     }
+    // Curl source index for each finger's MCP base (see Observation::from_landmarks).
+    fn curl_idx(base:usize)->usize { match base {5=>1,9=>2,13=>3,17=>4,_=>0} }
     fn quat_rot_vec(q:[f32;4],v:[f32;3])->[f32;3] {
         let u=[q[1],q[2],q[3]];
         let uv=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
@@ -197,11 +202,15 @@ mod fixture_tests {
     }
 
     #[test] fn no_nan_or_inf_on_degenerate_and_low_confidence() {
-        // Collapsed wrist scale -> None (handled by caller), but a flat hand
-        // with tiny span must still yield finite, bounded sources.
+        // Collapsed wrist scale -> None (handled by caller); a flat hand must
+        // still yield finite, bounded sources (curls in [0,1], signed axes in
+        // [-1,1], pinches finite).
         let p=open_hand();
         let o=obs_of(&p).unwrap();
-        for v in o.sources { assert!(v.is_finite() && (0.0..=1.0).contains(&v)); }
+        for v in o.sources { assert!(v.is_finite()); }
+        for i in 1..=5 { assert!((0.0..=1.0).contains(&o.sources[i]), "curl source {i} in [0,1]"); }
+        assert!((-1.0..=1.0).contains(&o.sources[9]));
+        assert!((-1.0..=1.0).contains(&o.sources[10]));
         // All-zero landmarks -> scale == 0 -> None, never NaN.
         let zero=[Landmark::default();21];
         assert!(obs_of(&zero).is_none());
@@ -210,13 +219,12 @@ mod fixture_tests {
     #[test] fn curl_monotonic_under_controlled_flexion() {
         // Bending each finger further must monotonically raise its curl source.
         for &base in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0]] {
+            let idx=curl_idx(base);
             let mut prev=-1.0f32;
             for deg in [0.0f32,15.0,30.0,45.0,60.0,75.0,90.0] {
                 let mut p=open_hand();
                 curl_finger(&mut p,base,deg/90.0);
                 let s=obs_of(&p).unwrap().sources;
-                // 5..9 are index/middle/ring/pinky/thumbs-up curl sources.
-                let idx=match base {5=>5,9=>6,13=>7,17=>8,_=>0};
                 assert!(s[idx]>=prev-1e-6, "curl must be monotonically non-decreasing");
                 assert!((0.0..=1.0).contains(&s[idx]), "curl in [0,1]");
                 prev=s[idx];
@@ -226,11 +234,11 @@ mod fixture_tests {
 
     #[test] fn open_palm_curl_near_zero_and_fist_curl_near_one() {
         let open=obs_of(&open_hand()).unwrap().sources;
-        for i in 5..9 { assert!(open[i]<0.15, "open finger {i} curl should be near 0"); }
+        for i in 1..=5 { assert!(open[i]<0.15, "open finger curl {i} should be near 0"); }
         let mut fist=open_hand();
         for &base in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0]] { curl_finger(&mut fist,base,1.0); }
         let f=obs_of(&fist).unwrap().sources;
-        for i in 5..9 { assert!(f[i]>0.85, "fist finger {i} curl should be near 1"); }
+        for i in 1..=5 { assert!(f[i]>0.85, "fist finger curl {i} should be near 1"); }
     }
 
     #[test] fn pinch_closes_under_thumb_index_closure_and_is_symmetric() {
@@ -289,10 +297,11 @@ mod fixture_tests {
             let mut p=open_hand();
             for &base in &[INDEX[0],MIDDLE[0],RING[0],PINKY[0]] { curl_finger(&mut p,base,amt); }
             let s=obs_of(&p).unwrap().sources;
-            for i in 5..9 {
+            for (k,&base) in [INDEX[0],MIDDLE[0],RING[0],PINKY[0]].iter().enumerate() {
+                let i=curl_idx(base);
                 assert!(s[i].is_finite() && (0.0..=1.0).contains(&s[i]));
-                assert!((s[i]-prev_curl[i-5]).abs()<0.5, "no single-frame chatter");
-                prev_curl[i-5]=s[i];
+                assert!((s[i]-prev_curl[k]).abs()<0.5, "no single-frame chatter");
+                prev_curl[k]=s[i];
             }
         }
     }
