@@ -131,6 +131,7 @@ mod tests {
 #[cfg(test)]
 mod fixture_tests {
     use super::*;
+    use super::obs;
     use crate::net::mediapipe::Landmark;
 
     const WRIST: usize = 0;
@@ -151,15 +152,13 @@ mod fixture_tests {
         p[3]=Landmark{x:-0.06,y:0.07,z:0.05};
         p[4]=Landmark{x:-0.07,y:0.08,z:0.06};
         // Fingers: row of MCPs and straight segments pointing up (+y), spread in x.
-        for (mcp,(col,base)) in [5usize,9,13,17].into_iter().enumerate() {
+        for (mcp,base) in [5usize,9,13,17].into_iter().enumerate() {
             let x=(mcp as f32-1.5)*0.025; // -0.025..0.075
             let y0=0.05;
             p[base]=Landmark{x,y:y0,z:0.02};
-            let tip=base+3;
             for j in 1..=3 {
                 let t=j as f32/3.0;
                 p[base+j]=Landmark{x,y:y0*(1.0+t),z:0.02};
-                let _=tip;
             }
         }
         p
