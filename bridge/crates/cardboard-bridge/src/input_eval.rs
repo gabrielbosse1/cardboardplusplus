@@ -338,7 +338,10 @@ mod fixture_tests {
                     });
                     let s=obs_of(&rot).unwrap().sources;
                     for i in 0..=8 { // curls + pinches are rotation invariant
-                        assert!((s[i]-s0[i]).abs()<1e-4,
+                        // Tolerance 1e-3: acos is ill-conditioned near 1 in f32
+                        // (straight fingers), giving ~5e-4 rad noise; a real
+                        // orientation-dependence bug would be O(0.05+).
+                        assert!((s[i]-s0[i]).abs()<1e-3,
                             "{label} source {i} must not change under rotation {deg} about axis {axis}");
                     }
                 }
