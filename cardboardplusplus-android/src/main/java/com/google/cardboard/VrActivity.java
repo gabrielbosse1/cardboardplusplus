@@ -256,7 +256,6 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
         micCoordinator.onPause();
         audioReceiver.stop();
         discoveryManager.stopDiscovery();
-        cameraStreamer.stop();
         telemetrySender.stop();
 
         if (sensorManager != null && proximitySensor != null) {
@@ -269,7 +268,11 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
             wifiLock.release();
         }
 
+        // Tear down CameraController before the standalone CameraStreamer.stop()
+        // call so ImageReader listener detach and callback/sender thread joins
+        // complete in the ordered 7-step shutdown before ImageReader.close().
         cameraController.onPause();
+        cameraStreamer.stop();
         videoManager.onPause();
     }
 
@@ -389,10 +392,10 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
         unregisterDiagnosticsSections();
         micCoordinator.shutdown();
         audioReceiver.stop();
-        cameraStreamer.stop();
         telemetrySender.stop();
         discoveryManager.stopDiscovery();
         cameraController.release();
+        cameraStreamer.stop();
         long handle = nativeApp;
         nativeApp = 0;
         if (handle != 0) {

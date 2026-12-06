@@ -49,7 +49,10 @@ def generate(src: str) -> str:
         return [[float(x) for x in m.group(1).split(",")] for m in re.finditer(r"\[([^\[\]]+)\]", block)]
 
     def vec_const(name):
-        raw = re.search(rf"const {name}:\s*\[f32;\s*\d+\]\s*=\s*\[([^\[\]]+)\];", src).group(1)
+        raw = re.search(
+            rf"(?:pub(?:\([^)]*\))?\s+)?const {name}:\s*\[f32;\s*\d+\]\s*=\s*\[([^\[\]]+)\];",
+            src,
+        ).group(1)
         return [float(x) for x in raw.split(",") if x.strip()]
 
     def emit(side, pos, quat, raw_pos, raw_quat):
@@ -105,4 +108,5 @@ def generate(src: str) -> str:
 if __name__ == "__main__":
     rust_in = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "bridge/crates/cardboard-bridge/src/ovr_bones.rs"
     hdr_out = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "driver_cardboardplusplus/include/OpenHandPose.h"
-    hdr_out.write_text(generate(rust_in.read_text(encoding="utf-8")), encoding="utf-8")
+    with hdr_out.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(generate(rust_in.read_text(encoding="utf-8")))

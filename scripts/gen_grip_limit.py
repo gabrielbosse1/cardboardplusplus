@@ -16,11 +16,13 @@ Dependencies: Python 3 standard library. OS: any. Working directory: any
 (paths are arguments). Idempotent: yes (deterministic output).
 """
 import math
+import pathlib
 import re
 import sys
 
-RUST = sys.argv[1]
-OUT_C = sys.argv[2]
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RUST = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "bridge/crates/cardboard-bridge/src/ovr_bones.rs")
+OUT_C = sys.argv[2] if len(sys.argv) > 2 else str(ROOT / "driver_cardboardplusplus/include/GripLimit.h")
 
 src = open(RUST, encoding="utf-8").read()
 
@@ -40,7 +42,10 @@ def quats(name):
 
 
 def vec_const(name):
-    raw = re.search(rf"const {name}:\s*\[f32;\s*\d+\]\s*=\s*\[([^\[\]]+)\];", src).group(1)
+    raw = re.search(
+        rf"(?:pub(?:\([^)]*\))?\s+)?const {name}:\s*\[f32;\s*\d+\]\s*=\s*\[([^\[\]]+)\];",
+        src,
+    ).group(1)
     return [float(x) for x in raw.split(",") if x.strip()]
 
 
@@ -324,5 +329,6 @@ for side, data in (("LEFT", L), ("RIGHT", R)):
         )
     lines.append("};")
     lines.append("")
-open(OUT_C, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+with open(OUT_C, "w", encoding="utf-8", newline="\n") as f:
+    f.write("\n".join(lines) + "\n")
 print(f"wrote {OUT_C}", file=sys.stderr)

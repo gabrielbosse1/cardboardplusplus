@@ -748,10 +748,10 @@ const BIND_QUAT_RIGHT: [[f32; 4]; NUM_BONES] = [
 /// Maps the glTF vr_glove wrist frame (+Z fingers, +Y thumb, -X/+X palm) into
 /// OpenVR's -Z-forward /pose/raw frame so the Knuckles render model, /pose/grip,
 /// /pose/tip, and 31-bone skeleton share one consistent coordinate system.
-pub const RAW_WRIST_POS_LEFT: [f32; 3] = [-0.034038, 0.036503, 0.164722];
-pub const RAW_WRIST_POS_RIGHT: [f32; 3] = [0.034038, 0.036503, 0.164722];
-pub const RAW_WRIST_QUAT_LEFT: [f32; 4] = [0.0551466, 0.0786082, 0.9202793, -0.3792963];
-pub const RAW_WRIST_QUAT_RIGHT: [f32; 4] = [0.0551466, 0.0786082, -0.9202793, 0.3792963];
+const RAW_WRIST_POS_LEFT: [f32; 3] = [-0.034038, 0.036503, 0.164722];
+const RAW_WRIST_POS_RIGHT: [f32; 3] = [0.034038, 0.036503, 0.164722];
+const RAW_WRIST_QUAT_LEFT: [f32; 4] = [0.0551466, 0.0786082, 0.9202793, -0.3792963];
+const RAW_WRIST_QUAT_RIGHT: [f32; 4] = [0.0551466, 0.0786082, -0.9202793, 0.3792963];
 
 /// Compute OpenVR bones from MediaPipe landmarks.
 ///
@@ -3245,6 +3245,283 @@ let (_, wrot) = compose_chain(&bones);
                     }
                 }
                 prev_sent = Some(bones);
+            }
+        }
+    }
+
+    fn parse_cpp_pose_table(header: &str, symbol: &str) -> [BoneTransform; NUM_BONES] {
+        let start = header
+            .find(symbol)
+            .unwrap_or_else(|| panic!("missing C++ symbol {symbol}"));
+        let after_sym = &header[start + symbol.len()..];
+        let body_open = after_sym.find('{').expect("opening table brace");
+        let body_rest = &after_sym[body_open + 1..];
+        let body_close = body_rest.find("};").expect("closing table brace");
+        let body = &body_rest[..body_close];
+
+        let nums: Vec<f32> = body
+            .split(|c: char| matches!(c, '{' | '}' | ',' | '\n' | '\r' | ' ' | '\t'))
+            .filter(|tok| !tok.is_empty() && !tok.starts_with('/'))
+            .map(|tok| {
+                tok.trim_end_matches('f')
+                    .parse::<f32>()
+                    .unwrap_or_else(|e| panic!("bad float '{tok}' in {symbol}: {e}"))
+            })
+            .collect();
+        assert_eq!(
+            nums.len(),
+            NUM_BONES * 7,
+            "{symbol} expected {} floats, got {}",
+            NUM_BONES * 7,
+            nums.len()
+        );
+        std::array::from_fn(|i| {
+            let b = i * 7;
+            BoneTransform {
+                position: [nums[b], nums[b + 1], nums[b + 2]],
+                orientation: [nums[b + 3], nums[b + 4], nums[b + 5], nums[b + 6]],
+            }
+        })
+    }
+
+    fn compose_steamvr_world(
+        driver_pos: [f32; 3],
+        driver_rot: [f32; 4],
+        wire_bones: &[BoneTransform; NUM_BONES],
+    ) -> ([[f32; 3]; NUM_BONES], [[f32; 4]; NUM_BONES]) {
+        let mut world_pos = [[0.0f32; 3]; NUM_BONES];
+        let mut world_rot = [[1.0f32, 0.0, 0.0, 0.0]; NUM_BONES];
+        world_pos[BONE_ROOT] = driver_pos;
+        world_rot[BONE_ROOT] = unit_quat(driver_rot);
+        for i in 1..NUM_BONES {
+            let p = PARENT[i] as usize;
+            let local_pos = wire_bones[i].position;
+            let local_rot = wire_bones[i].orientation;
+            world_pos[i] = add3(world_pos[p], quat_rot_vec(world_rot[p], local_pos));
+            world_rot[i] = unit_quat(quat_mul(world_rot[p], local_rot));
+        }
+        (world_pos, world_rot)
+    }
+
+    #[test]
+    fn bind_and_raw_wrist_tables_satisfy_left_right_mirror_parity() {
+        assert!((RAW_WRIST_POS_LEFT[0] + RAW_WRIST_POS_RIGHT[0]).abs() < 1e-7);
+        assert!((RAW_WRIST_POS_LEFT[1] - RAW_WRIST_POS_RIGHT[1]).abs() < 1e-7);
+        assert!((RAW_WRIST_POS_LEFT[2] - RAW_WRIST_POS_RIGHT[2]).abs() < 1e-7);
+        assert!((quat_len(RAW_WRIST_QUAT_LEFT) - 1.0).abs() < 1e-6);
+        assert!((quat_len(RAW_WRIST_QUAT_RIGHT) - 1.0).abs() < 1e-6);
+        assert!((RAW_WRIST_QUAT_LEFT[0] - RAW_WRIST_QUAT_RIGHT[0]).abs() < 1e-7);
+        assert!((RAW_WRIST_QUAT_LEFT[1] - RAW_WRIST_QUAT_RIGHT[1]).abs() < 1e-7);
+        assert!((RAW_WRIST_QUAT_LEFT[2] + RAW_WRIST_QUAT_RIGHT[2]).abs() < 1e-7);
+        assert!((RAW_WRIST_QUAT_LEFT[3] + RAW_WRIST_QUAT_RIGHT[3]).abs() < 1e-7);
+
+        for i in 0..NUM_BONES {
+            assert!(
+                (BIND_POS_LEFT[i][0] + BIND_POS_RIGHT[i][0]).abs() <= 2e-6
+                    && (BIND_POS_LEFT[i][1] - BIND_POS_RIGHT[i][1]).abs() <= 2e-6
+                    && (BIND_POS_LEFT[i][2] - BIND_POS_RIGHT[i][2]).abs() <= 2e-6,
+                "BIND_POS mirror mismatch at bone {i}"
+            );
+            assert!((quat_len(BIND_QUAT_LEFT[i]) - 1.0).abs() < 2e-6);
+            assert!((quat_len(BIND_QUAT_RIGHT[i]) - 1.0).abs() < 2e-6);
+            let q_mirror = [
+                BIND_QUAT_LEFT[i][0],
+                BIND_QUAT_LEFT[i][1],
+                -BIND_QUAT_LEFT[i][2],
+                -BIND_QUAT_LEFT[i][3],
+            ];
+            let want_r = if i <= 1 {
+                q_mirror
+            } else {
+                quat_mul(q_mirror, [0.0, 1.0, 0.0, 0.0])
+            };
+            let dot = want_r
+                .iter()
+                .zip(BIND_QUAT_RIGHT[i])
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+                .abs();
+            assert!(dot > 0.999999, "BIND_QUAT mirror mismatch at bone {i}: dot={dot}");
+        }
+
+        for (aux, k) in [
+            (BONE_AUX_THUMB, BONE_THUMB2),
+            (BONE_AUX_INDEX, BONE_INDEX3),
+            (BONE_AUX_MIDDLE, BONE_MIDDLE3),
+            (BONE_AUX_RING, BONE_RING3),
+            (BONE_AUX_PINKY, BONE_PINKY3),
+        ] {
+            assert!(vnorm(sub3(BIND_POS_LEFT[aux], BIND_POS_LEFT[k])) < 1e-6);
+            assert!(vnorm(sub3(BIND_POS_RIGHT[aux], BIND_POS_RIGHT[k])) < 1e-6);
+            let dl: f32 = BIND_QUAT_LEFT[aux]
+                .iter()
+                .zip(BIND_QUAT_LEFT[k])
+                .map(|(a, b)| a * b)
+                .sum();
+            let dr: f32 = BIND_QUAT_RIGHT[aux]
+                .iter()
+                .zip(BIND_QUAT_RIGHT[k])
+                .map(|(a, b)| a * b)
+                .sum();
+            assert!(dl.abs() > 0.999999 && dr.abs() > 0.999999);
+        }
+    }
+
+    #[test]
+    fn rust_bridge_matches_checked_in_cpp_open_hand_and_grip_limit_headers() {
+        let open_hdr = include_str!("../../../../driver_cardboardplusplus/include/OpenHandPose.h");
+        let grip_hdr = include_str!("../../../../driver_cardboardplusplus/include/GripLimit.h");
+        let open_l = parse_cpp_pose_table(open_hdr, "kOpenHandLeft");
+        let open_r = parse_cpp_pose_table(open_hdr, "kOpenHandRight");
+        let grip_l = parse_cpp_pose_table(grip_hdr, "kGripLimitLeft");
+        let grip_r = parse_cpp_pose_table(grip_hdr, "kGripLimitRight");
+
+        let img = [fake_landmark(0.5, 0.55, 0.0); 21];
+        let id_prev = [[1.0f32, 0.0, 0.0, 0.0]; NUM_BONES];
+
+        for (is_right, cpp_open, cpp_grip) in [(false, &open_l, &grip_l), (true, &open_r, &grip_r)] {
+            let lm = bind_pose_landmarks_for(is_right);
+            let mut live = compute_world_bones_tracked(&img, &lm, is_right, None, &id_prev);
+            apply_head_pose(&mut live, [1.0, 0.0, 0.0, 0.0], is_right);
+
+            let pkt = serialize_bones_udp(is_right as u8, 42, &live);
+            let (_, _, decoded) = deserialize_bones_udp(&pkt[1..]).expect("0x13 roundtrip");
+
+            assert_eq!(cpp_open[BONE_ROOT].position, [0.0, 0.0, 0.0]);
+            assert_eq!(cpp_open[BONE_ROOT].orientation, [1.0, 0.0, 0.0, 0.0]);
+            assert_eq!(cpp_grip[BONE_ROOT].position, [0.0, 0.0, 0.0]);
+            assert_eq!(cpp_grip[BONE_ROOT].orientation, [1.0, 0.0, 0.0, 0.0]);
+
+            for i in 1..NUM_BONES {
+                let pos_err = vnorm(sub3(decoded[i].position, cpp_open[i].position));
+                let dot = decoded[i]
+                    .orientation
+                    .iter()
+                    .zip(cpp_open[i].orientation)
+                    .map(|(a, b)| a * b)
+                    .sum::<f32>()
+                    .abs();
+                assert!(
+                    pos_err < 2e-5,
+                    "right={is_right} bone {i} Rust vs OpenHandPose.h pos err={pos_err}"
+                );
+                assert!(
+                    dot > 0.9999,
+                    "right={is_right} bone {i} Rust vs OpenHandPose.h rot dot={dot}"
+                );
+            }
+
+            // OpenHandPose.h and GripLimit.h share the exact /pose/raw -> wrist bind
+            // transform on bone 1 and identical local segment offsets on bones 2..25.
+            for i in 1..26 {
+                assert!(
+                    vnorm(sub3(cpp_open[i].position, cpp_grip[i].position)) < 2e-6,
+                    "right={is_right} bone {i} OpenHandPose vs GripLimit local pos mismatch"
+                );
+            }
+            let wrist_dot = cpp_open[BONE_WRIST]
+                .orientation
+                .iter()
+                .zip(cpp_grip[BONE_WRIST].orientation)
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+                .abs();
+            assert!(wrist_dot > 0.999999);
+        }
+    }
+
+    #[test]
+    fn non_identity_tracking_roots_keep_aux_bones_raw_relative_and_equal_to_distal_knuckles() {
+        let head_quats = [
+            [1.0f32, 0.0, 0.0, 0.0],
+            unit_quat([0.82, 0.24, -0.47, 0.21]),
+            unit_quat([0.31, -0.63, 0.52, -0.49]),
+        ];
+        let screen_offsets = [(0.31f32, 0.42f32), (0.68f32, 0.67f32)];
+        let id_prev = [[1.0f32, 0.0, 0.0, 0.0]; NUM_BONES];
+
+        for is_right in [false, true] {
+            for pose in [0usize, 1, 3, 6] {
+                let lm = orientation_fixture(pose);
+                let mut ref_img = image_hand();
+                ref_img[0] = fake_landmark(0.5, 0.55, 0.0);
+                let mut ref_bones =
+                    compute_world_bones_tracked(&ref_img, &lm, is_right, None, &id_prev);
+                apply_head_pose(&mut ref_bones, head_quats[0], is_right);
+
+                for &hq in &head_quats[1..] {
+                    for &(sx, sy) in &screen_offsets {
+                        let mut img = image_hand();
+                        img[0] = fake_landmark(sx, sy, 0.0);
+                        let mut bones =
+                            compute_world_bones_tracked(&img, &lm, is_right, None, &id_prev);
+                        apply_head_pose(&mut bones, hq, is_right);
+
+                        // Tracking-space root has non-zero translation and rotates
+                        // away from the identity-head root by exactly head_quat.
+                        assert!(vnorm(bones[BONE_ROOT].position) > 0.1);
+                        let root_vs_ref = bones[BONE_ROOT]
+                            .orientation
+                            .iter()
+                            .zip(ref_bones[BONE_ROOT].orientation)
+                            .map(|(a, b)| a * b)
+                            .sum::<f32>()
+                            .abs();
+                        assert!(root_vs_ref < 0.90, "tracking root must rotate under head_quat");
+
+                        // Bones 1..30 (including root-parented aux 26..30) live in /pose/raw
+                        // space, so head rotation and camera translation never alter them.
+                        for i in 1..NUM_BONES {
+                            assert!(
+                                vnorm(sub3(bones[i].position, ref_bones[i].position)) < 1e-5,
+                                "right={is_right} pose={pose} bone={i} /pose/raw pos drifted under head_quat"
+                            );
+                            let dot = bones[i]
+                                .orientation
+                                .iter()
+                                .zip(ref_bones[i].orientation)
+                                .map(|(a, b)| a * b)
+                                .sum::<f32>()
+                                .abs();
+                            assert!(
+                                dot > 0.99999,
+                                "right={is_right} pose={pose} bone={i} /pose/raw rot drifted under head_quat"
+                            );
+                        }
+
+                        // Under SteamVR runtime composition (world[0] = DriverPose_t,
+                        // skeleton[0] = identity), aux bones 26..30 land identically on
+                        // distal knuckles {4, 9, 14, 19, 24} in world space.
+                        let (world_pos, world_rot) = compose_steamvr_world(
+                            bones[BONE_ROOT].position,
+                            bones[BONE_ROOT].orientation,
+                            &bones,
+                        );
+                        for (aux, k) in [
+                            (BONE_AUX_THUMB, BONE_THUMB2),
+                            (BONE_AUX_INDEX, BONE_INDEX3),
+                            (BONE_AUX_MIDDLE, BONE_MIDDLE3),
+                            (BONE_AUX_RING, BONE_RING3),
+                            (BONE_AUX_PINKY, BONE_PINKY3),
+                        ] {
+                            let err = vnorm(sub3(world_pos[aux], world_pos[k]));
+                            let dot = world_rot[aux]
+                                .iter()
+                                .zip(world_rot[k])
+                                .map(|(a, b)| a * b)
+                                .sum::<f32>()
+                                .abs();
+                            assert!(
+                                err < 1e-5,
+                                "right={is_right} pose={pose} SteamVR world aux {aux} vs knuckle {k} err={err}"
+                            );
+                            assert!(
+                                dot > 0.99999,
+                                "right={is_right} pose={pose} SteamVR world aux {aux} vs knuckle {k} dot={dot}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }

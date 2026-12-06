@@ -22,6 +22,7 @@ import com.google.cardboard.core.AppConstants;
 import com.google.cardboard.core.DebugLog;
 import com.google.cardboard.diagnostics.DiagnosticsCollector;
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -36,14 +37,38 @@ public class CameraController {
     private static final DebugLog DBG = new DebugLog(TAG);
     private static final int TARGET_TRACKING_FPS = 30;
     private static final int IMAGE_READER_MAX_IMAGES = 3;
+    private static final long CALLBACK_JOIN_TIMEOUT_MS = 3_000L;
 
     public interface FrameCallback {
         boolean onFrame(Image image);
+
+        /** Step 1 notification invoked before listener detach so new frames exit early. */
+        default void onCaptureStopping() {}
+
+        /**
+         * Steps 3-6 hook: cancels queued work, joins consumer threads, finishes
+         * in-flight {@code Plane}/DirectByteBuffer reads, and closes pending
+         * {@code Image} objects.
+         *
+         * @return {@code true} only when all consumer threads and buffer reads are
+         *     idle so {@link ImageReader#close()} may execute safely.
+         */
+        default boolean stopAndAwaitIdle() {
+            return true;
+        }
     }
 
     private final Context context;
     private final NativeBridge bridge;
+    /**
+     * Lock ordering (outer to inner): {@code lifecycleLock -> cameraLock}, and
+     * {@code lifecycleLock -> FrameCallback (CameraStreamer)}. {@code cameraLock}
+     * is a leaf lock never held across thread joins or close calls.
+     */
+    private final Object lifecycleLock = new Object();
     private final Object cameraLock = new Object();
+    private final CameraTeardownCoordinator teardownCoordinator = new CameraTeardownCoordinator();
+    private final AtomicBoolean stoppingCapture = new AtomicBoolean(false);
 
     private CameraManager cameraManager;
     private CameraDevice cameraDevice;
@@ -188,56 +213,60 @@ public class CameraController {
 
     @SuppressLint("MissingPermission")
     public void openCamera() {
-        synchronized (cameraLock) {
-            if (cameraInitialized || cameraThread != null) {
-                return;
-            }
-        }
-        cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
-        if (cameraManager == null) {
-            Log.w(TAG, "CameraManager not available");
-            return;
-        }
-        try {
-            String backCameraId = CameraUtils.findBackCameraId(cameraManager);
-            if (backCameraId == null) {
-                Log.w(TAG, "No back camera found");
-                return;
-            }
-            CameraCharacteristics characteristics =
-                    cameraManager.getCameraCharacteristics(backCameraId);
-            android.hardware.camera2.params.StreamConfigurationMap map =
-                    characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-            Size chosen = CameraUtils.chooseOutputSize(
-                    map, AppConstants.MIN_CAMERA_WIDTH, AppConstants.MIN_CAMERA_HEIGHT);
-            cameraWidth = chosen.getWidth();
-            cameraHeight = chosen.getHeight();
-            Size yuvChosen = CameraUtils.chooseYuvOutputSize(
-                    map, AppConstants.CAMERA_STREAM_WIDTH, AppConstants.CAMERA_STREAM_HEIGHT);
-            streamWidth = yuvChosen.getWidth();
-            streamHeight = yuvChosen.getHeight();
-
-            SurfaceTexture st = cameraSurfaceTexture;
-            if (st != null) {
-                st.setDefaultBufferSize(cameraWidth, cameraHeight);
-            }
-
-            Handler handler;
+        synchronized (lifecycleLock) {
+            teardownCoordinator.retryDeferred(CALLBACK_JOIN_TIMEOUT_MS);
             synchronized (cameraLock) {
                 if (cameraInitialized || cameraThread != null) {
                     return;
                 }
-                cameraThread = new HandlerThread("CameraThread");
-                cameraThread.start();
-                cameraHandler = new Handler(cameraThread.getLooper());
-                handler = cameraHandler;
             }
-            cameraManager.openCamera(backCameraId, new CameraDeviceCallback(), handler);
-            Log.i(TAG, "Camera opening, preview=" + cameraWidth + "x" + cameraHeight
-                    + " yuv=" + streamWidth + "x" + streamHeight);
-        } catch (Exception e) {
-            Log.w(TAG, "Could not open camera: " + e.getMessage());
-            stopCameraThreadLocked();
+            cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+            if (cameraManager == null) {
+                Log.w(TAG, "CameraManager not available");
+                return;
+            }
+            try {
+                String backCameraId = CameraUtils.findBackCameraId(cameraManager);
+                if (backCameraId == null) {
+                    Log.w(TAG, "No back camera found");
+                    return;
+                }
+                CameraCharacteristics characteristics =
+                        cameraManager.getCameraCharacteristics(backCameraId);
+                android.hardware.camera2.params.StreamConfigurationMap map =
+                        characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                Size chosen = CameraUtils.chooseOutputSize(
+                        map, AppConstants.MIN_CAMERA_WIDTH, AppConstants.MIN_CAMERA_HEIGHT);
+                cameraWidth = chosen.getWidth();
+                cameraHeight = chosen.getHeight();
+                Size yuvChosen = CameraUtils.chooseYuvOutputSize(
+                        map, AppConstants.CAMERA_STREAM_WIDTH, AppConstants.CAMERA_STREAM_HEIGHT);
+                streamWidth = yuvChosen.getWidth();
+                streamHeight = yuvChosen.getHeight();
+
+                SurfaceTexture st = cameraSurfaceTexture;
+                if (st != null) {
+                    st.setDefaultBufferSize(cameraWidth, cameraHeight);
+                }
+
+                Handler handler;
+                synchronized (cameraLock) {
+                    if (cameraInitialized || cameraThread != null) {
+                        return;
+                    }
+                    stoppingCapture.set(false);
+                    cameraThread = new HandlerThread("CameraThread");
+                    cameraThread.start();
+                    cameraHandler = new Handler(cameraThread.getLooper());
+                    handler = cameraHandler;
+                }
+                cameraManager.openCamera(backCameraId, new CameraDeviceCallback(), handler);
+                Log.i(TAG, "Camera opening, preview=" + cameraWidth + "x" + cameraHeight
+                        + " yuv=" + streamWidth + "x" + streamHeight);
+            } catch (Exception e) {
+                Log.w(TAG, "Could not open camera: " + e.getMessage());
+                stopCameraThreadLocked();
+            }
         }
     }
 
@@ -275,10 +304,18 @@ public class CameraController {
             return;
         }
         try {
-            imageReader = ImageReader.newInstance(
+            final ImageReader sessionReader = ImageReader.newInstance(
                     streamWidth, streamHeight, ImageFormat.YUV_420_888, IMAGE_READER_MAX_IMAGES);
-            imageReader.setOnImageAvailableListener(
+            imageReader = sessionReader;
+            sessionReader.setOnImageAvailableListener(
                     reader -> {
+                        FrameCallback cb;
+                        synchronized (cameraLock) {
+                            if (stoppingCapture.get() || reader != imageReader) {
+                                return;
+                            }
+                            cb = frameCallback;
+                        }
                         Image image = null;
                         boolean taken = false;
                         try {
@@ -286,7 +323,11 @@ public class CameraController {
                             if (image == null) {
                                 return;
                             }
-                            FrameCallback cb = frameCallback;
+                            synchronized (cameraLock) {
+                                if (stoppingCapture.get() || reader != imageReader) {
+                                    return;
+                                }
+                            }
                             if (cb != null) {
                                 taken = cb.onFrame(image);
                             }
@@ -341,81 +382,216 @@ public class CameraController {
         teardownInternal();
     }
 
+    /**
+     * Executes the 7-step {@link ImageReader} shutdown protocol for callers that
+     * manage an {@link ImageReader} and callback {@link HandlerThread} directly.
+     *
+     * @return {@code true} if all threads and in-flight buffer reads exited and
+     *     {@code reader} was closed; {@code false} if a timeout deferred
+     *     {@link ImageReader#close()}.
+     */
+    public static boolean shutdownImageReaderPipeline(
+            ImageReader reader,
+            Handler callbackHandler,
+            HandlerThread callbackThread,
+            FrameCallback consumer,
+            AtomicBoolean stoppingGate) {
+        CameraTeardownCoordinator oneShot = new CameraTeardownCoordinator();
+        return runAndroidTeardown(
+                oneShot, stoppingGate, null, null, reader, callbackHandler, callbackThread, consumer);
+    }
+
+    private static boolean runAndroidTeardown(
+            CameraTeardownCoordinator coordinator,
+            AtomicBoolean stoppingGate,
+            CameraCaptureSession sessionToClose,
+            CameraDevice deviceToClose,
+            ImageReader readerToClose,
+            Handler handlerToCancel,
+            HandlerThread threadToJoin,
+            FrameCallback consumer) {
+        CameraTeardownCoordinator.ProducerHandle producer =
+                (sessionToClose == null && deviceToClose == null)
+                        ? null
+                        : () -> {
+                            if (sessionToClose != null) {
+                                try {
+                                    sessionToClose.close();
+                                } catch (Exception ignored) {
+                                }
+                            }
+                            if (deviceToClose != null) {
+                                try {
+                                    deviceToClose.close();
+                                } catch (Exception ignored) {
+                                }
+                            }
+                        };
+        CameraTeardownCoordinator.ReaderHandle readerHandle =
+                readerToClose == null
+                        ? null
+                        : new CameraTeardownCoordinator.ReaderHandle() {
+                            @Override
+                            public void detachListener() {
+                                try {
+                                    readerToClose.setOnImageAvailableListener(null, null);
+                                } catch (Exception ignored) {
+                                }
+                            }
+
+                            @Override
+                            public void closeReader() {
+                                try {
+                                    readerToClose.close();
+                                } catch (Exception ignored) {
+                                }
+                            }
+                        };
+        CameraTeardownCoordinator.CallbackThreadHandle threadHandle =
+                threadToJoin == null
+                        ? null
+                        : new CameraTeardownCoordinator.CallbackThreadHandle() {
+                            @Override
+                            public void cancelPendingTasks() {
+                                if (handlerToCancel != null) {
+                                    handlerToCancel.removeCallbacksAndMessages(null);
+                                }
+                            }
+
+                            @Override
+                            public void requestQuitSafely() {
+                                threadToJoin.quitSafely();
+                            }
+
+                            @Override
+                            public void requestQuitImmediate() {
+                                threadToJoin.quit();
+                            }
+
+                            @Override
+                            public boolean joinBounded(long timeoutMs) throws InterruptedException {
+                                threadToJoin.join(timeoutMs);
+                                return !threadToJoin.isAlive();
+                            }
+
+                            @Override
+                            public boolean isAlive() {
+                                return threadToJoin.isAlive();
+                            }
+
+                            @Override
+                            public boolean isCurrentThread() {
+                                return Thread.currentThread() == threadToJoin;
+                            }
+                        };
+        CameraTeardownCoordinator.ConsumerHandle consumerHandle =
+                consumer == null
+                        ? null
+                        : new CameraTeardownCoordinator.ConsumerHandle() {
+                            @Override
+                            public void onCaptureStopping() {
+                                consumer.onCaptureStopping();
+                            }
+
+                            @Override
+                            public boolean stopAndAwaitIdle() {
+                                return consumer.stopAndAwaitIdle();
+                            }
+                        };
+        return coordinator.teardown(
+                stoppingGate,
+                producer,
+                readerHandle,
+                threadHandle,
+                consumerHandle,
+                CALLBACK_JOIN_TIMEOUT_MS);
+    }
+
     private void teardownInternal() {
-        HandlerThread threadToJoin;
-        ImageReader readerToClose;
-        synchronized (cameraLock) {
-            cameraInitialized = false;
-            if (captureSession != null) {
-                try {
-                    captureSession.close();
-                } catch (Exception ignored) {
-                }
+        synchronized (lifecycleLock) {
+            final CameraCaptureSession sessionToClose;
+            final CameraDevice deviceToClose;
+            final ImageReader readerToClose;
+            final HandlerThread threadToJoin;
+            final Handler handlerToCancel;
+            final FrameCallback cb;
+            synchronized (cameraLock) {
+                stoppingCapture.set(true);
+                cameraInitialized = false;
+                sessionToClose = captureSession;
                 captureSession = null;
+                deviceToClose = cameraDevice;
+                cameraDevice = null;
+                readerToClose = imageReader;
+                imageReader = null;
+                threadToJoin = cameraThread;
+                cameraThread = null;
+                handlerToCancel = cameraHandler;
+                cameraHandler = null;
+                cb = frameCallback;
             }
-            if (cameraDevice != null) {
+
+            boolean closedCleanly =
+                    runAndroidTeardown(
+                            teardownCoordinator,
+                            stoppingCapture,
+                            sessionToClose,
+                            deviceToClose,
+                            readerToClose,
+                            handlerToCancel,
+                            threadToJoin,
+                            cb);
+            if (!closedCleanly) {
+                Log.w(TAG, "Camera teardown timed out waiting for callback/sender idle;"
+                        + " ImageReader close deferred until retry");
+            }
+
+            Surface surf = cameraSurface;
+            cameraSurface = null;
+            if (surf != null) {
                 try {
-                    cameraDevice.close();
+                    surf.release();
                 } catch (Exception ignored) {
                 }
-                cameraDevice = null;
             }
-            readerToClose = imageReader;
-            imageReader = null;
-            threadToJoin = cameraThread;
-            cameraThread = null;
-            cameraHandler = null;
-        }
-        if (readerToClose != null) {
-            try {
-                readerToClose.setOnImageAvailableListener(null, null);
-            } catch (Exception ignored) {
+            SurfaceTexture st = cameraSurfaceTexture;
+            cameraSurfaceTexture = null;
+            if (st != null) {
+                try {
+                    st.setOnFrameAvailableListener(null);
+                    st.release();
+                } catch (Exception ignored) {
+                }
             }
+            previewFramesAvailable.set(0);
+            activeCameraTextureId = 0;
+            cameraTexturePassed = false;
         }
-        if (threadToJoin != null) {
-            threadToJoin.quitSafely();
-            try {
-                threadToJoin.join(3000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-        if (readerToClose != null) {
-            try {
-                readerToClose.close();
-            } catch (Exception ignored) {
-            }
-        }
-        Surface surf = cameraSurface;
-        cameraSurface = null;
-        if (surf != null) {
-            try {
-                surf.release();
-            } catch (Exception ignored) {
-            }
-        }
-        SurfaceTexture st = cameraSurfaceTexture;
-        cameraSurfaceTexture = null;
-        if (st != null) {
-            try {
-                st.setOnFrameAvailableListener(null);
-                st.release();
-            } catch (Exception ignored) {
-            }
-        }
-        previewFramesAvailable.set(0);
-        activeCameraTextureId = 0;
-        cameraTexturePassed = false;
     }
 
     private void stopCameraThreadLocked() {
+        final HandlerThread threadToStop;
+        final Handler handlerToCancel;
         synchronized (cameraLock) {
-            if (cameraThread != null) {
-                cameraThread.quitSafely();
-                cameraThread = null;
-            }
+            stoppingCapture.set(true);
+            threadToStop = cameraThread;
+            cameraThread = null;
+            handlerToCancel = cameraHandler;
             cameraHandler = null;
             cameraInitialized = false;
+        }
+        if (handlerToCancel != null) {
+            handlerToCancel.removeCallbacksAndMessages(null);
+        }
+        if (threadToStop != null) {
+            threadToStop.quitSafely();
+            if (Thread.currentThread() != threadToStop) {
+                try {
+                    threadToStop.join(CALLBACK_JOIN_TIMEOUT_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         }
     }
 
@@ -423,7 +599,7 @@ public class CameraController {
         @Override
         public void onOpened(CameraDevice camera) {
             synchronized (cameraLock) {
-                if (!cameraInitialized && cameraThread != null) {
+                if (!stoppingCapture.get() && !cameraInitialized && cameraThread != null) {
                     cameraDevice = camera;
                     try {
                         createCaptureSession();

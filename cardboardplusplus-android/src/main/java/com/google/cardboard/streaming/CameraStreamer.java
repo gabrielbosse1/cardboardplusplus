@@ -21,14 +21,16 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Downscales Camera2 YUV_420_888 frames to 256x192 NV21, releases the Camera2
  * Image buffer immediately prior to JPEG compression, and transmits framed
  * [u16 BE seq][JPEG] datagrams on UDP 42072 with latest-frame-wins scheduling.
+ *
+ * <p>Lock ordering (outer to inner, delegated to {@link ImageStreamLifecycle}):
+ * {@code lifecycleLock -> inFlightImageLock -> stateLock}, with {@code transportLock}
+ * as an independent leaf lock guarding socket/target publication.
  */
 public class CameraStreamer implements CameraController.FrameCallback {
 
@@ -38,6 +40,9 @@ public class CameraStreamer implements CameraController.FrameCallback {
     private static final int TARGET_W = AppConstants.CAMERA_STREAM_WIDTH;
     private static final int TARGET_H = AppConstants.CAMERA_STREAM_HEIGHT;
     private static final long RETARGET_POLL_MS = 250L;
+    private static final long WORKER_JOIN_TIMEOUT_MS = 3_000L;
+    private static final long IN_FLIGHT_LOCK_TIMEOUT_MS = 3_000L;
+    private static final long NET_JOIN_TIMEOUT_MS = 500L;
 
     /** Reusable output buffer with 2-byte big-endian sequence prefix reserved. */
     static final class FramedJpegBuffer extends ByteArrayOutputStream {
@@ -72,18 +77,15 @@ public class CameraStreamer implements CameraController.FrameCallback {
     private volatile PeerAddressResolver peerResolver;
     private volatile int destinationPort = AppConstants.CAMERA_PORT;
 
+    private final Object transportLock = new Object();
     private volatile boolean streaming = false;
-    private volatile boolean shouldStream = false;
     private volatile DatagramSocket socket;
     private volatile InetAddress pcAddress;
-
-    private HandlerThread senderThread;
-    private Handler senderHandler;
+    private long netGeneration = 0L;
+    private boolean netActive = false;
     private Thread netLoopThread;
 
-    private final AtomicReference<Image> pendingLatestImage = new AtomicReference<>(null);
-    private final AtomicBoolean drainScheduled = new AtomicBoolean(false);
-    private final Object inFlightImageLock = new Object();
+    private final ImageStreamLifecycle<Image> streamLifecycle;
 
     private byte[] nv21Scratch;
     private byte[] yRowScratch;
@@ -96,14 +98,22 @@ public class CameraStreamer implements CameraController.FrameCallback {
     private byte[] yuvImageBacking;
     private int yuvImageWidth = 0;
     private int yuvImageHeight = 0;
-    private final Rect jpegRect = new Rect(0, 0, 1, 1);
+    private Rect jpegRect;
     private final FramedJpegBuffer framedBuffer = new FramedJpegBuffer(16384);
     private final DatagramPacket reusablePacket = new DatagramPacket(new byte[4], 4);
     private int seq = 0;
 
-    private final AtomicLong framesCaptured = new AtomicLong();
+    // Worker-confined handoff fields populated inside extractUnderImageLock and
+    // consumed immediately on the same worker thread in sendOutsideImageLock.
+    private int extractedOutW = 0;
+    private int extractedOutH = 0;
+    private long extractedStartNs = 0L;
+    private long extractedAfterYuvNs = 0L;
+    private long extractedSensorTsNs = 0L;
+    private DatagramSocket extractedSocket;
+    private InetAddress extractedTarget;
+
     private final AtomicLong framesSent = new AtomicLong();
-    private final AtomicLong staleFramesReplaced = new AtomicLong();
     private final AtomicLong oversizeDrops = new AtomicLong();
     private final AtomicLong sendErrors = new AtomicLong();
 
@@ -113,8 +123,78 @@ public class CameraStreamer implements CameraController.FrameCallback {
     private final RollingLatencyTracker udpSendLatencyUs = new RollingLatencyTracker(128);
     private final RollingLatencyTracker totalPhonePipelineUs = new RollingLatencyTracker(128);
 
+    private static final class HandlerThreadWorker implements ImageStreamLifecycle.WorkerHandle {
+        private final HandlerThread thread;
+        private final Handler handler;
+
+        HandlerThreadWorker() {
+            this.thread = new HandlerThread("CameraSender");
+            this.thread.start();
+            this.handler = new Handler(this.thread.getLooper());
+        }
+
+        @Override
+        public boolean post(Runnable task) {
+            return handler.post(task);
+        }
+
+        @Override
+        public void cancelPendingTasks() {
+            handler.removeCallbacksAndMessages(null);
+        }
+
+        @Override
+        public void requestQuitSafely() {
+            thread.quitSafely();
+        }
+
+        @Override
+        public void requestQuitImmediate() {
+            thread.quit();
+        }
+
+        @Override
+        public boolean joinBounded(long timeoutMs) throws InterruptedException {
+            if (Thread.currentThread() == thread) {
+                return false;
+            }
+            thread.join(timeoutMs);
+            return !thread.isAlive();
+        }
+
+        @Override
+        public boolean isAlive() {
+            return thread.isAlive();
+        }
+    }
+
     public CameraStreamer(AppSettings appSettings) {
         this.appSettings = appSettings;
+        this.streamLifecycle =
+                new ImageStreamLifecycle<>(
+                        HandlerThreadWorker::new,
+                        CameraStreamer::closeImageQuietly,
+                        new ImageStreamLifecycle.FrameProcessor<Image>() {
+                            @Override
+                            public boolean extractUnderImageLock(Image image, long generation) {
+                                return extractPlanesLocked(image);
+                            }
+
+                            @Override
+                            public void sendOutsideImageLock(long generation) {
+                                encodeAndSendExtracted();
+                            }
+                        });
+    }
+
+    private static void closeImageQuietly(Image image) {
+        if (image == null) {
+            return;
+        }
+        try {
+            image.close();
+        } catch (RuntimeException ignored) {
+        }
     }
 
     public void setPeerAddressResolver(PeerAddressResolver resolver) {
@@ -127,75 +207,88 @@ public class CameraStreamer implements CameraController.FrameCallback {
         }
     }
 
-    public synchronized void start() {
-        if (shouldStream) {
-            return;
+    public void start() {
+        long gen = streamLifecycle.start(WORKER_JOIN_TIMEOUT_MS, this::startTransportThread);
+        if (gen < 0L && streamLifecycle.deferredWorkerCount() > 0) {
+            Log.w(TAG, "Camera streamer start deferred: prior sender thread still winding down");
         }
-        shouldStream = true;
-
-        senderThread = new HandlerThread("CameraSender");
-        senderThread.start();
-        senderHandler = new Handler(senderThread.getLooper());
-
-        Thread t = new Thread(this::socketLoop, "CbppCameraNet");
-        t.setDaemon(true);
-        netLoopThread = t;
-        t.start();
     }
 
-    public synchronized void stop() {
-        shouldStream = false;
-        streaming = false;
-
-        Image pending = pendingLatestImage.getAndSet(null);
-        if (pending != null) {
-            try {
-                pending.close();
-            } catch (RuntimeException ignored) {
-            }
+    private void startTransportThread() {
+        final long myNetGen;
+        final Thread netThread;
+        synchronized (transportLock) {
+            netGeneration++;
+            myNetGen = netGeneration;
+            netActive = true;
+            netThread = new Thread(() -> socketLoop(myNetGen), "CbppCameraNet");
+            netThread.setDaemon(true);
+            netLoopThread = netThread;
         }
-        drainScheduled.set(false);
+        netThread.start();
+    }
 
-        DatagramSocket s = socket;
-        socket = null;
+    @Override
+    public void onCaptureStopping() {
+        streamLifecycle.markStoppingAndCancelTasks();
+    }
+
+    @Override
+    public boolean stopAndAwaitIdle() {
+        boolean idle =
+                streamLifecycle.stopAndAwaitIdle(
+                        WORKER_JOIN_TIMEOUT_MS, IN_FLIGHT_LOCK_TIMEOUT_MS, this::stopTransportThread);
+        if (!idle) {
+            Log.w(TAG, "Camera streamer stop timed out waiting for worker or in-flight buffer lock;"
+                    + " upstream ImageReader must remain open until retry succeeds");
+        } else {
+            Log.i(TAG, "Camera streamer stopped, sent=" + framesSent.get()
+                    + " staleReplaced=" + streamLifecycle.getStaleFramesReplaced()
+                    + " oversize=" + oversizeDrops.get());
+        }
+        return idle;
+    }
+
+    public void stop() {
+        stopAndAwaitIdle();
+    }
+
+    private void stopTransportThread() {
+        DatagramSocket s;
+        Thread nt;
+        synchronized (transportLock) {
+            netGeneration++;
+            netActive = false;
+            streaming = false;
+            s = socket;
+            socket = null;
+            pcAddress = null;
+            nt = netLoopThread;
+            netLoopThread = null;
+        }
         if (s != null && !s.isClosed()) {
             s.close();
         }
-        Thread nt = netLoopThread;
-        netLoopThread = null;
         if (nt != null) {
             nt.interrupt();
-        }
-        HandlerThread st = senderThread;
-        senderThread = null;
-        senderHandler = null;
-        if (st != null) {
-            st.quitSafely();
-            try {
-                st.join(3000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-        // Synchronize with any in-flight YUV plane read so callers can safely
-        // close ImageReader immediately after stop() returns without unmapping
-        // an active GraphicBuffer.
-        synchronized (inFlightImageLock) {
-            Image leftover = pendingLatestImage.getAndSet(null);
-            if (leftover != null) {
+            if (Thread.currentThread() != nt) {
                 try {
-                    leftover.close();
-                } catch (RuntimeException ignored) {
+                    nt.join(NET_JOIN_TIMEOUT_MS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
                 }
             }
         }
-        Log.i(TAG, "Camera streamer stopped, sent=" + framesSent.get()
-                + " staleReplaced=" + staleFramesReplaced.get()
-                + " oversize=" + oversizeDrops.get());
     }
 
     public boolean isStreaming() {
         return streaming;
+    }
+
+    private boolean isNetGenerationActive(long expectedNetGen) {
+        synchronized (transportLock) {
+            return netActive && netGeneration == expectedNetGen;
+        }
     }
 
     private InetAddress resolveCurrentTarget() throws Exception {
@@ -209,41 +302,62 @@ public class CameraStreamer implements CameraController.FrameCallback {
         return NetworkUtils.getPcOrBroadcastAddress(appSettings.getPcIp());
     }
 
-    private void socketLoop() {
-        while (shouldStream) {
+    private void socketLoop(long myNetGen) {
+        while (isNetGenerationActive(myNetGen)) {
+            DatagramSocket created = null;
             try {
-                DatagramSocket s = new DatagramSocket();
-                s.setBroadcast(true);
+                created = new DatagramSocket();
+                created.setBroadcast(true);
                 try {
-                    s.setSendBufferSize(256 * 1024);
+                    created.setSendBufferSize(256 * 1024);
                 } catch (Exception ignored) {
                 }
                 InetAddress addr = resolveCurrentTarget();
-                socket = s;
-                pcAddress = addr;
-                streaming = true;
+                synchronized (transportLock) {
+                    if (!netActive || netGeneration != myNetGen) {
+                        created.close();
+                        return;
+                    }
+                    socket = created;
+                    pcAddress = addr;
+                    streaming = true;
+                }
 
-                while (shouldStream && !s.isClosed()) {
+                while (isNetGenerationActive(myNetGen) && !created.isClosed()) {
                     Thread.sleep(RETARGET_POLL_MS);
                     try {
                         InetAddress fresh = resolveCurrentTarget();
-                        if (fresh != null && !fresh.equals(pcAddress)) {
-                            pcAddress = fresh;
+                        if (fresh != null) {
+                            synchronized (transportLock) {
+                                if (netActive && netGeneration == myNetGen && !fresh.equals(pcAddress)) {
+                                    pcAddress = fresh;
+                                }
+                            }
                         }
                     } catch (Exception e) {
                         DBG.w("Camera streamer retarget failed: " + e.getClass().getSimpleName());
                     }
                 }
             } catch (InterruptedException ie) {
+                if (created != null && !created.isClosed()) {
+                    created.close();
+                }
                 Thread.currentThread().interrupt();
                 break;
             } catch (Exception e) {
-                if (shouldStream) {
+                if (created != null && !created.isClosed()) {
+                    created.close();
+                }
+                if (isNetGenerationActive(myNetGen)) {
                     Log.w(TAG, "Camera socket setup failed: " + e.getMessage());
                 }
             }
-            streaming = false;
-            if (!shouldStream) {
+            synchronized (transportLock) {
+                if (netGeneration == myNetGen) {
+                    streaming = false;
+                }
+            }
+            if (!isNetGenerationActive(myNetGen)) {
                 break;
             }
             try {
@@ -257,133 +371,86 @@ public class CameraStreamer implements CameraController.FrameCallback {
 
     @Override
     public boolean onFrame(Image image) {
-        Handler handler = senderHandler;
-        if (!shouldStream || !streaming || socket == null || pcAddress == null
-                || handler == null || image == null) {
-            return false;
-        }
-        framesCaptured.incrementAndGet();
-
-        // Replace any unencoded frame so the worker always encodes the newest pose.
-        Image displaced = pendingLatestImage.getAndSet(image);
-        if (displaced != null) {
-            staleFramesReplaced.incrementAndGet();
-            try {
-                displaced.close();
-            } catch (RuntimeException ignored) {
-            }
-        }
-
-        if (drainScheduled.compareAndSet(false, true)) {
-            if (!handler.post(this::drainLatestLoop)) {
-                drainScheduled.set(false);
-                Image orphaned = pendingLatestImage.getAndSet(null);
-                if (orphaned != null) {
-                    try {
-                        orphaned.close();
-                    } catch (RuntimeException ignored) {
-                    }
-                }
-            }
-        }
-        return true;
+        boolean gateOpen = streaming && socket != null && pcAddress != null;
+        return streamLifecycle.offerFrame(image, gateOpen);
     }
 
-    private void drainLatestLoop() {
-        try {
-            while (shouldStream) {
-                Image img = pendingLatestImage.getAndSet(null);
-                if (img == null) {
-                    break;
-                }
-                processAndSend(img);
-            }
-        } finally {
-            drainScheduled.set(false);
-            if (shouldStream && pendingLatestImage.get() != null
-                    && drainScheduled.compareAndSet(false, true)) {
-                Handler h = senderHandler;
-                if (h == null || !h.post(this::drainLatestLoop)) {
-                    drainScheduled.set(false);
-                    Image rem = pendingLatestImage.getAndSet(null);
-                    if (rem != null) {
-                        try {
-                            rem.close();
-                        } catch (RuntimeException ignored) {
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private void processAndSend(Image image) {
+    private boolean extractPlanesLocked(Image image) {
         DatagramSocket sock = socket;
         InetAddress addr = pcAddress;
-        long tStartNs = SystemClock.elapsedRealtimeNanos();
-        long sensorTsNs = 0L;
-        int outW = 0;
-        int outH = 0;
-        byte[] nv21 = null;
-
-        // Extract and downscale to 256x192 immediately, then close the Camera2
-        // Image before JPEG encoding and network I/O so ImageReader never starves.
-        // Guarded by inFlightImageLock so stop() never returns while plane
-        // DirectByteBuffers backed by ImageReader GraphicBuffers are being read.
-        synchronized (inFlightImageLock) {
-            try {
-                if (!shouldStream || sock == null || sock.isClosed() || addr == null) {
-                    return;
-                }
-                int srcW = image.getWidth();
-                int srcH = image.getHeight();
-                if (srcW <= 0 || srcH <= 0) {
-                    return;
-                }
-                sensorTsNs = image.getTimestamp();
-                if (sensorTsNs > 0L && tStartNs >= sensorTsNs) {
-                    acquireLatencyUs.recordNs(tStartNs - sensorTsNs);
-                }
-                outW = (srcW > TARGET_W) ? TARGET_W : (srcW & ~1);
-                outH = (srcH > TARGET_H) ? TARGET_H : (srcH & ~1);
-                if (outW < 2 || outH < 2) {
-                    return;
-                }
-                Image.Plane[] planes = image.getPlanes();
-                nv21 = ensureNv21(outW * outH * 3 / 2);
-                ensureScaleScratch(
-                        srcW, outW, planes[0].getPixelStride(),
-                        planes[1].getPixelStride(), planes[2].getPixelStride());
-                scalePlanesToNv21(
-                        planes[0].getBuffer(), planes[0].getRowStride(), planes[0].getPixelStride(),
-                        planes[1].getBuffer(), planes[1].getRowStride(), planes[1].getPixelStride(),
-                        planes[2].getBuffer(), planes[2].getRowStride(), planes[2].getPixelStride(),
-                        srcW, srcH, outW, outH, nv21,
-                        yRowScratch, uRowScratch, vRowScratch, xTableY, xTableU, xTableV);
-            } catch (RuntimeException ex) {
-                DBG.w("Camera YUV extraction failed: " + ex.getMessage());
-                return;
-            } finally {
-                try {
-                    image.close();
-                } catch (RuntimeException ignored) {
-                }
-            }
+        if (!streaming || sock == null || sock.isClosed() || addr == null) {
+            return false;
         }
+        long tStartNs = SystemClock.elapsedRealtimeNanos();
+        try {
+            int srcW = image.getWidth();
+            int srcH = image.getHeight();
+            if (srcW <= 0 || srcH <= 0) {
+                return false;
+            }
+            long sensorTsNs = image.getTimestamp();
+            if (sensorTsNs > 0L && tStartNs >= sensorTsNs) {
+                acquireLatencyUs.recordNs(tStartNs - sensorTsNs);
+            }
+            int outW = (srcW > TARGET_W) ? TARGET_W : (srcW & ~1);
+            int outH = (srcH > TARGET_H) ? TARGET_H : (srcH & ~1);
+            if (outW < 2 || outH < 2) {
+                return false;
+            }
+            Image.Plane[] planes = image.getPlanes();
+            byte[] nv21 = ensureNv21(outW * outH * 3 / 2);
+            ensureScaleScratch(
+                    srcW, outW, planes[0].getPixelStride(),
+                    planes[1].getPixelStride(), planes[2].getPixelStride());
+            scalePlanesToNv21(
+                    planes[0].getBuffer(), planes[0].getRowStride(), planes[0].getPixelStride(),
+                    planes[1].getBuffer(), planes[1].getRowStride(), planes[1].getPixelStride(),
+                    planes[2].getBuffer(), planes[2].getRowStride(), planes[2].getPixelStride(),
+                    srcW, srcH, outW, outH, nv21,
+                    yRowScratch, uRowScratch, vRowScratch, xTableY, xTableU, xTableV);
+            extractedOutW = outW;
+            extractedOutH = outH;
+            extractedStartNs = tStartNs;
+            extractedAfterYuvNs = SystemClock.elapsedRealtimeNanos();
+            extractedSensorTsNs = sensorTsNs;
+            extractedSocket = sock;
+            extractedTarget = addr;
+            return true;
+        } catch (RuntimeException ex) {
+            DBG.w("Camera YUV extraction failed: " + ex.getMessage());
+            return false;
+        }
+    }
 
-        long tAfterYuvNs = SystemClock.elapsedRealtimeNanos();
+    private void encodeAndSendExtracted() {
+        int outW = extractedOutW;
+        int outH = extractedOutH;
+        long tStartNs = extractedStartNs;
+        long tAfterYuvNs = extractedAfterYuvNs;
+        long sensorTsNs = extractedSensorTsNs;
+        DatagramSocket sock = extractedSocket;
+        InetAddress addr = extractedTarget;
+        extractedSocket = null;
+        extractedTarget = null;
+
+        if (!streaming || sock == null || sock.isClosed() || addr == null || nv21Scratch == null) {
+            return;
+        }
         yuvScaleLatencyUs.recordNs(tAfterYuvNs - tStartNs);
 
         try {
             int curSeq = seq & 0xFFFF;
             framedBuffer.resetForFrame(curSeq);
+            if (jpegRect == null) {
+                jpegRect = new Rect(0, 0, outW, outH);
+            }
             // The encoder reads the scratch array contents at compress time, so
             // one instance is reused while the backing buffer and dimensions
             // are stable; only a scratch reallocation (size change) rebuilds it.
-            if (reusableYuvImage == null || yuvImageBacking != nv21
+            if (reusableYuvImage == null || yuvImageBacking != nv21Scratch
                     || yuvImageWidth != outW || yuvImageHeight != outH) {
-                reusableYuvImage = new YuvImage(nv21, ImageFormat.NV21, outW, outH, null);
-                yuvImageBacking = nv21;
+                reusableYuvImage = new YuvImage(nv21Scratch, ImageFormat.NV21, outW, outH, null);
+                yuvImageBacking = nv21Scratch;
                 yuvImageWidth = outW;
                 yuvImageHeight = outH;
                 jpegRect.set(0, 0, outW, outH);
@@ -416,7 +483,8 @@ public class CameraStreamer implements CameraController.FrameCallback {
             long sent = framesSent.incrementAndGet();
             if (sent % 60 == 1) {
                 DBG.i("Camera uplink sent=%d (%dx%d, %dB) stale=%d oversize=%d",
-                        sent, outW, outH, totalLen, staleFramesReplaced.get(), oversizeDrops.get());
+                        sent, outW, outH, totalLen,
+                        streamLifecycle.getStaleFramesReplaced(), oversizeDrops.get());
             }
         } catch (Exception e) {
             sendErrors.incrementAndGet();
@@ -603,7 +671,7 @@ public class CameraStreamer implements CameraController.FrameCallback {
     }
 
     public long getStaleFramesReplaced() {
-        return staleFramesReplaced.get();
+        return streamLifecycle.getStaleFramesReplaced();
     }
 
     public long getOversizeDrops() {
@@ -613,9 +681,9 @@ public class CameraStreamer implements CameraController.FrameCallback {
     public String toDiagnosticsJson() {
         return "{\"streaming\":" + streaming
                 + ",\"targetClass\":\"" + DiagnosticsRedactor.classifyAddress(pcAddress) + "\""
-                + ",\"framesCaptured\":" + framesCaptured.get()
+                + ",\"framesCaptured\":" + streamLifecycle.getFramesAccepted()
                 + ",\"framesSent\":" + framesSent.get()
-                + ",\"staleFramesReplaced\":" + staleFramesReplaced.get()
+                + ",\"staleFramesReplaced\":" + streamLifecycle.getStaleFramesReplaced()
                 + ",\"oversizeDrops\":" + oversizeDrops.get()
                 + ",\"sendErrors\":" + sendErrors.get()
                 + ",\"acquireUs\":" + acquireLatencyUs.snapshot().toJson()
