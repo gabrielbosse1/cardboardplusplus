@@ -107,10 +107,10 @@ export global BridgeState {
     in-out property <int> hand-det: 50;
     in-out property <int> hand-pres: 50;
     in-out property <int> hand-track: 50;
-    // Max hands MediaPipe tracks (1-2). 1 halves per-frame inference when
-    // only one hand is up: the model otherwise re-runs the palm detector
-    // every frame hunting for a second hand that never appears.
-    in-out property <int> hand-max-hands: 1;
+    // Frames between full palm re-scans (0 = every frame). Between scans the
+    // sidecar tracks with one cheap slot; the expensive palm detector only
+    // runs on schedule to find or drop a second hand.
+    in-out property <int> hand-palm-every: 15;
 
     // Controls tab: independent capabilities + per-hand gesture slots & anchored editor state.
     in-out property <bool> input-capacitive: false;

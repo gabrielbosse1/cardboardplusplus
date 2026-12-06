@@ -297,9 +297,9 @@ fn inference_loop(
                     s.hand_min_detection as f32 / 100.0,
                     s.hand_min_presence as f32 / 100.0,
                     s.hand_min_tracking as f32 / 100.0,
-                    s.hand_max_hands as f32,
+                    s.hand_palm_every as f32,
                 ),
-                Err(_) => (0.5, 0.5, 0.5, 1.0),
+                Err(_) => (0.5, 0.5, 0.5, 15.0),
             };
             if let Some(cli) = MediapipeClient::connect_healthy(MEDIAPIPE_PORT, d, p, t, mh) {
                 client = Some(cli);

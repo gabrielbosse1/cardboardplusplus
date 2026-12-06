@@ -115,7 +115,7 @@ pub struct StatusSnapshot {
     pub hand_min_detection: i32,
     pub hand_min_presence: i32,
     pub hand_min_tracking: i32,
-    pub hand_max_hands: i32,
+    pub hand_palm_every: i32,
     pub install_busy: bool,
     pub install_note: String,
     pub driver_present: bool,
@@ -278,7 +278,7 @@ impl From<&AppState> for StatusSnapshot {
             hand_min_detection: s.hand_min_detection,
             hand_min_presence: s.hand_min_presence,
             hand_min_tracking: s.hand_min_tracking,
-            hand_max_hands: s.hand_max_hands,
+            hand_palm_every: s.hand_palm_every,
             install_busy: s.install_busy,
             install_note: s.install_note.clone(),
             driver_present: s.driver_present,
@@ -359,9 +359,9 @@ pub(crate) fn spawn_mediapipe_server(state: &SharedState) -> (Option<MediapipeCl
             s.hand_min_detection as f32 / 100.0,
             s.hand_min_presence as f32 / 100.0,
             s.hand_min_tracking as f32 / 100.0,
-            s.hand_max_hands as f32,
+            s.hand_palm_every as f32,
         ),
-        Err(_) => (0.5, 0.5, 0.5, 1.0),
+        Err(_) => (0.5, 0.5, 0.5, 15.0),
     };
     if let Some(client) = MediapipeClient::connect_healthy(MEDIAPIPE_PORT, d, p, t, mh) {
         if let Ok(mut s) = state.lock() {
@@ -1321,27 +1321,28 @@ impl AppCore {
             s.hand_overlay = enabled;
         }
     }
-    /// Retunes detection/presence/tracking thresholds (1-100) and the max
-    /// hands count (1-2) from the Hand Tracking tab: stores them, then pushes
-    /// to the live sidecar without a restart. Max hands 1 halves per-frame
-    /// inference while only one hand is up. When the sidecar is down the
-    /// values wait for the next bridge start.
-    pub fn apply_hand_model(&self, det: i32, pres: i32, track: i32, max_hands: i32) {
+    /// Retunes detection/presence/tracking thresholds (1-100) and the palm
+    /// re-scan interval (0-120 frames) from the Hand Tracking tab: stores
+    /// them, then pushes to the live sidecar without a restart. The interval
+    /// decides how often the expensive palm detector runs to find or drop a
+    /// second hand (0 = every frame). When the sidecar is down the values
+    /// wait for the next bridge start.
+    pub fn apply_hand_model(&self, det: i32, pres: i32, track: i32, palm_every: i32) {
         let (d, p, t, mh) = {
             let mut s = self.state.lock().expect("state lock");
             s.hand_min_detection = det.clamp(1, 100);
             s.hand_min_presence = pres.clamp(1, 100);
             s.hand_min_tracking = track.clamp(1, 100);
-            s.hand_max_hands = max_hands.clamp(1, 2);
-            let (di, pi, ti, mhi) = (s.hand_min_detection, s.hand_min_presence, s.hand_min_tracking, s.hand_max_hands);
+            s.hand_palm_every = palm_every.clamp(0, 120);
+            let (di, pi, ti, pe) = (s.hand_min_detection, s.hand_min_presence, s.hand_min_tracking, s.hand_palm_every);
             s.push_log(format!(
-                "hand model: detection {di}%, presence {pi}%, tracking {ti}%, max hands {mhi}"
+                "hand model: detection {di}%, presence {pi}%, tracking {ti}%, palm scan every {pe} frame(s)"
             ));
             (
                 di as f32 / 100.0,
                 pi as f32 / 100.0,
                 ti as f32 / 100.0,
-                mhi as f32,
+                pe as f32,
             )
         };
         let live = self

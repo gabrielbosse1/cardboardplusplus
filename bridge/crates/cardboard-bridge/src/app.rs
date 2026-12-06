@@ -212,10 +212,10 @@ pub struct AppState {
     pub hand_min_detection: i32,
     pub hand_min_presence: i32,
     pub hand_min_tracking: i32,
-    /// Max hands MediaPipe tracks per frame (1-2). 1 halves per-frame
-    /// inference when only one hand is up: MediaPipe otherwise re-runs the
-    /// palm detector every frame hunting a second hand that never appears.
-    pub hand_max_hands: i32,
+    /// Frames between full palm re-scans (0 = re-scan every frame). Between
+    /// scans the sidecar keeps a cheap one-slot tracker; the expensive palm
+    /// detector only runs on schedule to find or drop a second hand.
+    pub hand_palm_every: i32,
     pub install_busy: bool,
     pub install_note: String,
     pub install_progress: f32,
@@ -303,7 +303,7 @@ impl Default for AppState {
             hand_min_detection: 50,
             hand_min_presence: 50,
             hand_min_tracking: 50,
-            hand_max_hands: 1,
+            hand_palm_every: 15,
             install_busy: false,
             install_note: String::new(),
             install_progress: 0.0,
