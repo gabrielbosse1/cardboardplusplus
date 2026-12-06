@@ -25,8 +25,10 @@ struct HandDeviceTransform {
     float rotation[4];
 };
 
-// Full keeps the wire root envelope. Controller variants carry the measured
-// wrist transform in their base pose, relative to the fixed Partial bind wrist.
+// Full keeps the wire root envelope. Controller variants map the live wrist
+// transform into /pose/raw relative to the Partial bind wrist, which is
+// idempotent when the wire root already carries /pose/raw and bone 1 carries
+// the /pose/raw -> BONE_WRIST bind transform.
 inline HandDeviceTransform ComposeHandDeviceTransform(int hand, HandDeviceKind kind,
     const float* root_pos, const float* root_q, const float* wrist_pos, const float* wrist_q) {
     HandDeviceTransform out{};
@@ -38,6 +40,14 @@ inline HandDeviceTransform ComposeHandDeviceTransform(int hand, HandDeviceKind k
     float model_q[4], live_offset[3], bind_offset[3];
     MultiplyHandQuat(root_q, wrist_q, model_q);
     MultiplyHandQuat(model_q, inverse, out.rotation);
+    const float norm = std::sqrt(out.rotation[0]*out.rotation[0] + out.rotation[1]*out.rotation[1] +
+                                 out.rotation[2]*out.rotation[2] + out.rotation[3]*out.rotation[3]);
+    if (std::isfinite(norm) && norm > 1e-6f) {
+        for (float& v : out.rotation) v /= norm;
+    } else {
+        out.rotation[0] = 1.f;
+        out.rotation[1] = out.rotation[2] = out.rotation[3] = 0.f;
+    }
     RotateHandPoint(root_q, wrist_pos, live_offset);
     RotateHandPoint(out.rotation, bind.pos, bind_offset);
     for (int j = 0; j < 3; ++j) out.position[j] += live_offset[j] - bind_offset[j];

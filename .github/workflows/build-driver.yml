@@ -25,6 +25,10 @@ jobs:
       run: ./scripts/bake-driver-version.ps1
       shell: pwsh
 
+    - name: Verify generated /pose/raw hand headers match generators
+      shell: pwsh
+      run: python scripts/check_hand_pose_headers.py
+
     - name: Compile SPIR-V shaders (dxc)
       # Generates include/shaders/spirv/*.spv.h with the same dxc flags as the
       # Linux build; VulkanCompose embeds these. Runtime DXBC translation

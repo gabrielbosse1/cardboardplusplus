@@ -53,20 +53,25 @@ quaternion, not the *wrist*. The skeleton itself is correct (grip ∘ wrist-delt
 but the render model ignores the wrist delta and therefore points along the head
 axis — i.e. down while the hand points up.
 
-**Fix** — the grip/device pose must be the **wrist orientation in tracking space**
-(`head_quat * wrist_delta`), not the head alone. Fold the wrist delta into bone 0's
-orientation and zero bone 1's relative orientation so the skeleton is not
-double-rotated. The composed skeleton is mathematically identical; only the device
-pose now carries the wrist roll, which is exactly what the render model needs.
+**Fix**: `DriverPose_t` is the Index controller's `/pose/raw` frame (`-Z` forward,
+`+Y` up, `+X` right), whereas the glTF `vr_glove` bind tables in `ovr_bones.rs`
+have `BONE_WRIST` pointing along `+Z`. In OpenVR, `/pose/raw` places `BONE_WRIST`
+at Valve's bind transform `T_raw_wrist = (RAW_WRIST_POS_*, RAW_WRIST_QUAT_*)`
+(`[-/+0.034038, 0.036503, 0.164722]`, `[0.0551466, 0.0786082, +/-0.9202793, -/+0.3792963]`).
+Compose `/pose/raw` from the tracking-space wrist transform and keep `bone[1]` at
+`T_raw_wrist`, while recomposing root-parented `bones[26..30]` (`BONE_AUX_*`) in
+`/pose/raw` space:
 
 ```
-device_pose = head_quat * bone1_quat      // was: head_quat
-bone1_quat  = identity                     // was: wrist delta
+T_world_wrist = T_head_pitch * T_cam_wrist
+T_world_raw   = T_world_wrist * T_raw_wrist^-1   // stored in wire bone 0
+bone1         = T_raw_wrist                      // matches OpenHandPose.h / GripLimit.h
+bones[26..30] = FK_raw(bones[1..25])[distal_knuckles]
 ```
 
-Locked by an orientation fixture matrix (left/right × palm/dorsal/edge-on ×
-0/45/90/135/180° about each axis) asserting the grip pose's up/forward vectors and
-NAN/Inf/sign/continuity invariants, plus a golden "points-up" case.
+Locked by canonical neutral-grip, flat-forward, pronation/supination, left/right
+YZ-mirror, curl-invariance, and `Buttons`/`Curl`/`Full` parity tests across Rust
+and C++.
 
 ## B. Presets missing / unusable
 

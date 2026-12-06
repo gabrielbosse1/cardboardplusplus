@@ -75,7 +75,10 @@ The shared golden bytes are in
 by Rust and C++ tests. The driver wire test includes a v1 dispatch mirror
 replaying gyro/rotation/skeleton interleaved with unknown 0x14 packets.
 Existing 0x10/0x12/0x13 layouts and SHM are unchanged. The 0x13 wire root
-remains a device-pose envelope; the SteamVR skeleton root is identity.
+carries the tracking-space `/pose/raw` device transform, bone 1 carries Valve's
+`/pose/raw` -> `BONE_WRIST` bind transform, bones 2..25 carry parent-relative
+`vr_glove` transforms, and bones 26..30 carry `/pose/raw`-relative
+distal-knuckle auxiliary transforms; the SteamVR skeleton root is identity.
 
 Input settings use existing TCP 42075 set/state/changed/profile flows:
 `input.capacitive_sensing` (default false), `input.full_tracking` (true), and

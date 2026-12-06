@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.LongSupplier;
 
 /**
  * Hardware H.264 MediaCodec wrapper backed by an external OES SurfaceTexture.
@@ -35,16 +36,154 @@ public class VideoDecoder {
         void onOutputVMaxChanged(float vMax);
     }
 
+    /**
+     * Package-private codec seam allowing deterministic unit tests to exercise
+     * {@link VideoDecoder}'s dequeue timeout, backpressure accounting, and EOS
+     * state machine without unmocked Android framework stubs.
+     */
+    interface CodecBackend {
+        boolean isTargetReady(Surface currentSurface);
+
+        void configureAndStart(
+                byte[] sps, byte[] pps, int width, int height, Surface targetSurface)
+                throws IOException;
+
+        void setOutputSurface(Surface newSurface);
+
+        int dequeueInputBuffer(long timeoutUs);
+
+        ByteBuffer getInputBuffer(int index);
+
+        void queueInputBuffer(
+                int index, int offset, int size, long presentationTimeUs, int flags);
+
+        /** Writes {@code sizeOutFlagsOut[0] = size} and {@code sizeOutFlagsOut[1] = flags}. */
+        int dequeueOutputBuffer(long timeoutUs, int[] sizeOutFlagsOut);
+
+        float computeOutputVMax(int fallbackHeight);
+
+        void releaseOutputBuffer(int index, boolean render);
+
+        void stopAndRelease();
+    }
+
+    private static final class AndroidMediaCodecBackend implements CodecBackend {
+        private MediaCodec codec;
+        private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+
+        @Override
+        public boolean isTargetReady(Surface currentSurface) {
+            return currentSurface != null && currentSurface.isValid();
+        }
+
+        @Override
+        public void configureAndStart(
+                byte[] sps, byte[] pps, int width, int height, Surface targetSurface)
+                throws IOException {
+            MediaFormat format = MediaFormat.createVideoFormat(MIME_AVC, width, height);
+            format.setByteBuffer("csd-0", ByteBuffer.wrap(sps));
+            format.setByteBuffer("csd-1", ByteBuffer.wrap(pps));
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+            }
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+
+            MediaCodec created = MediaCodec.createDecoderByType(MIME_AVC);
+            created.configure(format, targetSurface, null, 0);
+            created.start();
+            this.codec = created;
+        }
+
+        @Override
+        public void setOutputSurface(Surface newSurface) {
+            codec.setOutputSurface(newSurface);
+        }
+
+        @Override
+        public int dequeueInputBuffer(long timeoutUs) {
+            return codec.dequeueInputBuffer(timeoutUs);
+        }
+
+        @Override
+        public ByteBuffer getInputBuffer(int index) {
+            return codec.getInputBuffer(index);
+        }
+
+        @Override
+        public void queueInputBuffer(
+                int index, int offset, int size, long presentationTimeUs, int flags) {
+            codec.queueInputBuffer(index, offset, size, presentationTimeUs, flags);
+        }
+
+        @Override
+        public int dequeueOutputBuffer(long timeoutUs, int[] sizeOutFlagsOut) {
+            int idx = codec.dequeueOutputBuffer(bufferInfo, timeoutUs);
+            if (idx >= 0) {
+                sizeOutFlagsOut[0] = bufferInfo.size;
+                sizeOutFlagsOut[1] = bufferInfo.flags;
+            }
+            return idx;
+        }
+
+        @Override
+        public float computeOutputVMax(int fallbackHeight) {
+            MediaFormat fmt = codec.getOutputFormat();
+            if (fmt == null) {
+                return -1.0f;
+            }
+            int visibleHeight = fallbackHeight;
+            if (fmt.containsKey("crop-bottom") && fmt.containsKey("crop-top")) {
+                visibleHeight = fmt.getInteger("crop-bottom") - fmt.getInteger("crop-top") + 1;
+            } else if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) {
+                visibleHeight = fmt.getInteger(MediaFormat.KEY_HEIGHT);
+            }
+            int sliceHeight = fmt.containsKey(MediaFormat.KEY_SLICE_HEIGHT)
+                    ? fmt.getInteger(MediaFormat.KEY_SLICE_HEIGHT)
+                    : visibleHeight;
+            if (sliceHeight < visibleHeight) {
+                sliceHeight = visibleHeight;
+            }
+            if (visibleHeight > 0 && sliceHeight > 0) {
+                float computed = (float) visibleHeight / (float) sliceHeight;
+                return Math.min(1.0f, Math.max(0.1f, computed));
+            }
+            return -1.0f;
+        }
+
+        @Override
+        public void releaseOutputBuffer(int index, boolean render) {
+            codec.releaseOutputBuffer(index, render);
+        }
+
+        @Override
+        public void stopAndRelease() {
+            if (codec != null) {
+                try {
+                    codec.stop();
+                } catch (RuntimeException ignored) {
+                }
+                try {
+                    codec.release();
+                } catch (RuntimeException ignored) {
+                }
+                codec = null;
+            }
+        }
+    }
+
     private final ReentrantReadWriteLock stateLock = new ReentrantReadWriteLock();
     private final Runnable keyframeRequestCallback;
+    private final CodecBackend backend;
+    private final LongSupplier clockMs;
 
-    private MediaCodec codec;
+    private boolean codecActive = false;
     private volatile Surface outputSurface;
     private volatile SurfaceTexture surfaceTexture;
     private volatile OutputFormatListener formatListener;
 
     private volatile boolean configured = false;
     private volatile boolean released = false;
+    private volatile boolean outputEosReached = false;
     private byte[] lastSps;
     private byte[] lastPps;
     private int currentWidth = 0;
@@ -62,9 +201,9 @@ public class VideoDecoder {
     private final byte[] spsScratch = new byte[PARAM_SET_SCRATCH_LEN];
     private final byte[] ppsScratch = new byte[PARAM_SET_SCRATCH_LEN];
 
-    // Shared dequeue scratch for the GL thread, which is the only caller of
-    // updateVideoTexture and drainWithoutRender.
-    private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+    // Shared 2-int scratch [size, flags] for the GL thread, which is the only
+    // caller of updateVideoTexture and drainWithoutRender.
+    private final int[] outMetaScratch = new int[2];
 
     private long nextPtsUs = 0L;
     private volatile long lastFrameAtMs = 0L;
@@ -82,7 +221,7 @@ public class VideoDecoder {
     private final AtomicLong backgroundDrainedFrames = new AtomicLong();
 
     private volatile int fpsCounter = 0;
-    private volatile long lastFpsTickMs = SystemClock.elapsedRealtime();
+    private volatile long lastFpsTickMs;
     private volatile int measuredFps = 0;
 
     public VideoDecoder(Surface surface, SurfaceTexture surfaceTexture) {
@@ -101,8 +240,41 @@ public class VideoDecoder {
             SurfaceTexture surfaceTexture,
             Runnable keyframeRequestCallback,
             long nonKeyDequeueTimeoutUs) {
+        this(
+                new AndroidMediaCodecBackend(),
+                surface,
+                surfaceTexture,
+                keyframeRequestCallback,
+                nonKeyDequeueTimeoutUs,
+                SystemClock::elapsedRealtime);
+    }
+
+    VideoDecoder(
+            CodecBackend customBackend,
+            Runnable keyframeRequestCallback,
+            long nonKeyDequeueTimeoutUs,
+            LongSupplier clockMs) {
+        this(
+                customBackend,
+                null,
+                null,
+                keyframeRequestCallback,
+                nonKeyDequeueTimeoutUs,
+                clockMs);
+    }
+
+    private VideoDecoder(
+            CodecBackend backend,
+            Surface surface,
+            SurfaceTexture surfaceTexture,
+            Runnable keyframeRequestCallback,
+            long nonKeyDequeueTimeoutUs,
+            LongSupplier clockMs) {
+        this.backend = backend;
         this.keyframeRequestCallback = keyframeRequestCallback;
         this.nonKeyDequeueTimeoutUs = Math.max(0L, nonKeyDequeueTimeoutUs);
+        this.clockMs = clockMs;
+        this.lastFpsTickMs = clockMs.getAsLong();
         initDefaultMatrix();
         attachSurfaceInternal(surface, surfaceTexture);
     }
@@ -134,9 +306,9 @@ public class VideoDecoder {
             firstOesFrameLatched = false;
             pendingSurfaceFrames.set(0);
 
-            if (codec != null && configured && newSurface != null && newSurface.isValid()) {
+            if (codecActive && configured && newSurface != null && newSurface.isValid()) {
                 try {
-                    codec.setOutputSurface(newSurface);
+                    backend.setOutputSurface(newSurface);
                     DiagnosticsCollector.getInstance().recordEvent(
                             "video", "surface_retargeted",
                             "w=" + currentWidth + " h=" + currentHeight);
@@ -198,7 +370,7 @@ public class VideoDecoder {
             if (!configured) {
                 if (spsLen <= 0 || ppsLen <= 0) {
                     unconfiguredFramesSkipped.incrementAndGet();
-                    long now = SystemClock.elapsedRealtime();
+                    long now = clockMs.getAsLong();
                     if (now - lastUnconfiguredKfReqMs >= UNCONFIGURED_KF_REQ_GAP_MS) {
                         lastUnconfiguredKfReqMs = now;
                         requestKeyframeIfCallback();
@@ -238,11 +410,11 @@ public class VideoDecoder {
 
         stateLock.readLock().lock();
         try {
-            if (released || !configured || codec == null) {
+            if (released || !configured || !codecActive) {
                 return;
             }
             long timeoutUs = isKey ? KEYFRAME_DEQUEUE_TIMEOUT_US : nonKeyDequeueTimeoutUs;
-            int inIdx = codec.dequeueInputBuffer(timeoutUs);
+            int inIdx = backend.dequeueInputBuffer(timeoutUs);
             if (inIdx < 0) {
                 inputFramesDroppedNoBuffer.incrementAndGet();
                 if (isKey) {
@@ -251,9 +423,9 @@ public class VideoDecoder {
                 return;
             }
 
-            ByteBuffer codecIn = codec.getInputBuffer(inIdx);
+            ByteBuffer codecIn = backend.getInputBuffer(inIdx);
             if (codecIn == null || codecIn.capacity() < length) {
-                codec.queueInputBuffer(inIdx, 0, 0, 0L, 0);
+                backend.queueInputBuffer(inIdx, 0, 0, 0L, 0);
                 inputFramesDroppedNoBuffer.incrementAndGet();
                 return;
             }
@@ -272,8 +444,8 @@ public class VideoDecoder {
             long pts = nextPtsUs;
             nextPtsUs += FRAME_INTERVAL_US;
             int flags = isKey ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
-            codec.queueInputBuffer(inIdx, 0, length, pts, flags);
-            lastFrameAtMs = SystemClock.elapsedRealtime();
+            backend.queueInputBuffer(inIdx, 0, length, pts, flags);
+            lastFrameAtMs = clockMs.getAsLong();
             inputFramesQueued.incrementAndGet();
         } catch (IllegalStateException ex) {
             codecErrorCount.incrementAndGet();
@@ -284,9 +456,44 @@ public class VideoDecoder {
         }
     }
 
+    /**
+     * Enqueues a 0-byte {@link MediaCodec#BUFFER_FLAG_END_OF_STREAM} marker so
+     * tests and bounded drain callers can await deterministic codec completion
+     * instead of polling for idle output.
+     *
+     * @return {@code true} if the EOS input buffer was queued; {@code false} if
+     *     no input slot became available within {@code timeoutUs} or the codec
+     *     is not configured.
+     */
+    boolean signalEndOfStream(long timeoutUs) {
+        stateLock.readLock().lock();
+        try {
+            if (released || !configured || !codecActive) {
+                return false;
+            }
+            int inIdx = backend.dequeueInputBuffer(Math.max(0L, timeoutUs));
+            if (inIdx < 0) {
+                return false;
+            }
+            long pts = nextPtsUs;
+            backend.queueInputBuffer(
+                    inIdx, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+            return true;
+        } catch (IllegalStateException ex) {
+            codecErrorCount.incrementAndGet();
+            return false;
+        } finally {
+            stateLock.readLock().unlock();
+        }
+    }
+
+    boolean isOutputEosReached() {
+        return outputEosReached;
+    }
+
     private boolean configureLocked(byte[] sps, byte[] pps, boolean isReconfigure) {
         Surface targetSurface = this.outputSurface;
-        if (targetSurface == null || !targetSurface.isValid()) {
+        if (!backend.isTargetReady(targetSurface)) {
             return false;
         }
 
@@ -299,19 +506,9 @@ public class VideoDecoder {
         resetCodecLocked();
 
         try {
-            MediaFormat format = MediaFormat.createVideoFormat(MIME_AVC, width, height);
-            format.setByteBuffer("csd-0", ByteBuffer.wrap(sps));
-            format.setByteBuffer("csd-1", ByteBuffer.wrap(pps));
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
-            }
-            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-
-            MediaCodec created = MediaCodec.createDecoderByType(MIME_AVC);
-            created.configure(format, targetSurface, null, 0);
-            created.start();
-
-            this.codec = created;
+            backend.configureAndStart(sps, pps, width, height, targetSurface);
+            this.codecActive = true;
+            this.outputEosReached = false;
             this.lastSps = Arrays.copyOf(sps, sps.length);
             this.lastPps = Arrays.copyOf(pps, pps.length);
             this.currentWidth = width;
@@ -351,16 +548,10 @@ public class VideoDecoder {
 
     private void resetCodecLocked() {
         configured = false;
-        if (codec != null) {
-            try {
-                codec.stop();
-            } catch (RuntimeException ignored) {
-            }
-            try {
-                codec.release();
-            } catch (RuntimeException ignored) {
-            }
-            codec = null;
+        outputEosReached = false;
+        if (codecActive) {
+            backend.stopAndRelease();
+            codecActive = false;
         }
     }
 
@@ -377,28 +568,36 @@ public class VideoDecoder {
         }
         boolean renderedToSurface = false;
         try {
-            if (released || !configured || codec == null || surfaceTexture == null) {
+            if (released || !configured || !codecActive || surfaceTexture == null) {
                 return false;
             }
 
-            MediaCodec.BufferInfo info = bufferInfo;
+            int[] meta = outMetaScratch;
             int latestOutIdx = -1;
             while (true) {
-                int outIdx = codec.dequeueOutputBuffer(info, 0L);
+                int outIdx = backend.dequeueOutputBuffer(0L, meta);
                 if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                     break;
                 } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    handleOutputFormatChanged(codec.getOutputFormat());
+                    refreshOutputFormat();
                 } else if (outIdx >= 0) {
-                    decodedFramesCount.incrementAndGet();
-                    if (info.size > 0) {
+                    int size = meta[0];
+                    int flags = meta[1];
+                    boolean isEos = (flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    if (isEos) {
+                        outputEosReached = true;
+                    }
+                    if (size > 0 || !isEos) {
+                        decodedFramesCount.incrementAndGet();
+                    }
+                    if (size > 0) {
                         if (latestOutIdx >= 0) {
-                            codec.releaseOutputBuffer(latestOutIdx, false);
+                            backend.releaseOutputBuffer(latestOutIdx, false);
                             droppedLateOutputFrames.incrementAndGet();
                         }
                         latestOutIdx = outIdx;
                     } else {
-                        codec.releaseOutputBuffer(outIdx, false);
+                        backend.releaseOutputBuffer(outIdx, false);
                     }
                 } else {
                     break;
@@ -406,7 +605,7 @@ public class VideoDecoder {
             }
 
             if (latestOutIdx >= 0) {
-                codec.releaseOutputBuffer(latestOutIdx, true);
+                backend.releaseOutputBuffer(latestOutIdx, true);
                 renderedToSurface = true;
             }
 
@@ -437,20 +636,28 @@ public class VideoDecoder {
             return;
         }
         try {
-            if (released || !configured || codec == null) {
+            if (released || !configured || !codecActive) {
                 return;
             }
-            MediaCodec.BufferInfo info = bufferInfo;
+            int[] meta = outMetaScratch;
             while (true) {
-                int outIdx = codec.dequeueOutputBuffer(info, 0L);
+                int outIdx = backend.dequeueOutputBuffer(0L, meta);
                 if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                     break;
                 } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    handleOutputFormatChanged(codec.getOutputFormat());
+                    refreshOutputFormat();
                 } else if (outIdx >= 0) {
-                    decodedFramesCount.incrementAndGet();
-                    backgroundDrainedFrames.incrementAndGet();
-                    codec.releaseOutputBuffer(outIdx, false);
+                    int size = meta[0];
+                    int flags = meta[1];
+                    boolean isEos = (flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    if (isEos) {
+                        outputEosReached = true;
+                    }
+                    if (size > 0 || !isEos) {
+                        decodedFramesCount.incrementAndGet();
+                        backgroundDrainedFrames.incrementAndGet();
+                    }
+                    backend.releaseOutputBuffer(outIdx, false);
                 } else {
                     break;
                 }
@@ -463,25 +670,10 @@ public class VideoDecoder {
         }
     }
 
-    private void handleOutputFormatChanged(MediaFormat fmt) {
-        if (fmt == null) {
-            return;
-        }
-        int visibleHeight = currentHeight;
-        if (fmt.containsKey("crop-bottom") && fmt.containsKey("crop-top")) {
-            visibleHeight = fmt.getInteger("crop-bottom") - fmt.getInteger("crop-top") + 1;
-        } else if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) {
-            visibleHeight = fmt.getInteger(MediaFormat.KEY_HEIGHT);
-        }
-        int sliceHeight = fmt.containsKey(MediaFormat.KEY_SLICE_HEIGHT)
-                ? fmt.getInteger(MediaFormat.KEY_SLICE_HEIGHT)
-                : visibleHeight;
-        if (sliceHeight < visibleHeight) {
-            sliceHeight = visibleHeight;
-        }
-        if (visibleHeight > 0 && sliceHeight > 0) {
-            float computed = (float) visibleHeight / (float) sliceHeight;
-            texVMax = Math.min(1.0f, Math.max(0.1f, computed));
+    private void refreshOutputFormat() {
+        float computed = backend.computeOutputVMax(currentHeight);
+        if (computed > 0.0f) {
+            texVMax = computed;
             OutputFormatListener listener = formatListener;
             if (listener != null) {
                 listener.onOutputVMaxChanged(texVMax);
@@ -491,7 +683,7 @@ public class VideoDecoder {
 
     private void tickFps() {
         fpsCounter++;
-        long now = SystemClock.elapsedRealtime();
+        long now = clockMs.getAsLong();
         long elapsed = now - lastFpsTickMs;
         if (elapsed >= 1000L) {
             measuredFps = (int) ((fpsCounter * 1000L) / elapsed);

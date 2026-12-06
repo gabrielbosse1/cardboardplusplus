@@ -201,6 +201,7 @@ fn detect_loop(
     let mut last_respawn: Option<Instant> = None;
     // Last frame's bone orientations per hand, for quaternion sign continuity.
     let mut prev_orientations: [Option<[[f32; 4]; NUM_BONES]>; 2] = [None, None];
+    let mut prev_root_quat: [Option<[f32; 4]>; 2] = [None, None];
     loop {
         let mut job = match rx.recv() {
             Ok(j) => j,
@@ -309,6 +310,15 @@ fn detect_loop(
         // Stable sides + smoothing + swap detection. hand_id comes from the
         // slot (never the flickering per-frame label).
         let (tracked, slot_warnings) = slots.update(&hands);
+        for id in 0..2 {
+            if !tracked.iter().any(|h| {
+                h.hand_id as usize == id
+                    && crate::input_eval::Observation::from_landmarks(&h.world_landmarks).is_some()
+            }) {
+                prev_orientations[id] = None;
+                prev_root_quat[id] = None;
+            }
+        }
         for w in slot_warnings {
             if let Ok(mut s) = state.lock() {
                 s.push_log(w);
@@ -365,10 +375,14 @@ fn detect_loop(
                         prev,
                     );
                     *prev = bones.map(|b| b.orientation);
-                    // Tracking-space device pose is composed here (bridge
-                    // owns all rotation math); the driver copies bone 0
-                    // verbatim into the SteamVR pose.
-                    crate::ovr_bones::apply_head_pose(&mut bones, head_quat);
+                    // Tracking-space /pose/raw device pose is composed here so
+                    // driver variants consume a unified controller base pose.
+                    crate::ovr_bones::apply_head_pose(&mut bones, head_quat, hand_id == 1);
+                    if let Some(pr) = prev_root_quat[hand_id] {
+                        bones[0].orientation =
+                            crate::ovr_bones::match_sign_to_previous(bones[0].orientation, pr);
+                    }
+                    prev_root_quat[hand_id] = Some(bones[0].orientation);
                     {
                         use std::sync::atomic::{AtomicU64, Ordering};
                         static LOG_CNT: AtomicU64 = AtomicU64::new(0);

@@ -22,7 +22,9 @@ jobs:
       # The committed Cargo.lock must already describe the dependency graph
       # (the Linux job reports any delta); every build below runs --locked.
       shell: pwsh
-      run: cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 --locked > $null
+      run: |
+        cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 --locked > $null
+        python scripts/check_hand_pose_headers.py
 
     - name: Sidecar rebind guard
       # Own step, before the suite: cargo stops the whole invocation at the
@@ -121,7 +123,9 @@ jobs:
       # Own step, before the suite: cargo stops the whole invocation at the
       # first failing test binary, so a failing e2e would otherwise prevent
       # this guard from ever running.
-      run: cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
+      run: |
+        python3 scripts/check_hand_pose_headers.py
+        cargo test --locked --manifest-path bridge/Cargo.toml -p cardboard-bridge --test sidecar_rebind -- --test-threads=1
 
     - name: cargo check (short-format diagnostics)
       run: |

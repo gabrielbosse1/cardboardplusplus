@@ -16,11 +16,13 @@ Dependencies: Python 3 standard library. OS: any. Working directory: any
 (paths are arguments). Idempotent: yes (deterministic output).
 """
 import math
+import pathlib
 import re
 import sys
 
-RUST = sys.argv[1]
-OUT_C = sys.argv[2]
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RUST = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "bridge/crates/cardboard-bridge/src/ovr_bones.rs")
+OUT_C = sys.argv[2] if len(sys.argv) > 2 else str(ROOT / "driver_cardboardplusplus/include/GripLimit.h")
 
 src = open(RUST, encoding="utf-8").read()
 
@@ -39,8 +41,28 @@ def quats(name):
     return [[float(x) for x in r.split(",")] for r in rows]
 
 
+def vec_const(name):
+    raw = re.search(
+        rf"(?:pub(?:\([^)]*\))?\s+)?const {name}:\s*\[f32;\s*\d+\]\s*=\s*\[([^\[\]]+)\];",
+        src,
+    ).group(1)
+    return [float(x) for x in raw.split(",") if x.strip()]
+
+
+def qnorm(q):
+    l = math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
+    q = [x / l for x in q]
+    return [-x for x in q] if q[0] < 0 else q
+
+
+def clean_zero(v, digits):
+    return round(v, digits) + 0.0
+
+
 POS_L, POS_R = table("BIND_POS_LEFT"), table("BIND_POS_RIGHT")
 QUAT_L, QUAT_R = quats("BIND_QUAT_LEFT"), quats("BIND_QUAT_RIGHT")
+RAW_POS_L, RAW_POS_R = vec_const("RAW_WRIST_POS_LEFT"), vec_const("RAW_WRIST_POS_RIGHT")
+RAW_QUAT_L, RAW_QUAT_R = qnorm(vec_const("RAW_WRIST_QUAT_LEFT")), qnorm(vec_const("RAW_WRIST_QUAT_RIGHT"))
 assert len(POS_L) == len(POS_R) == len(QUAT_L) == len(QUAT_R) == 31, "table size"
 
 PARENT = [-1, 0, 1, 2, 3, 4,
@@ -91,7 +113,7 @@ def cross(a, b):
 
 
 def dot(a, b):
-    return sum(a[i] * b[i] for i in range(3))
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
 def norm(v):
@@ -193,11 +215,11 @@ def q_from_to(f, t):
         return [1.0, 0.0, 0.0, 0.0]
     v = cross(f, t)
     q = [1.0 + d, v[0], v[1], v[2]]
-    l = math.sqrt(sum(x * x for x in q))
+    l = math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
     return [x / l for x in q]
 
 
-def build(pos_bind, quat_bind):
+def build(pos_bind, quat_bind, raw_wrist_pos, raw_wrist_quat):
     palm = palm_normal(pos_bind)
     pos = curl(pos_bind, THUMB_CHAIN, THUMB_TARGET, palm)
     for meta, chain, targets in FINGERS:
@@ -231,9 +253,23 @@ def build(pos_bind, quat_bind):
         p = PARENT[i]
         if p < 0:
             out.append(([0.0] * 3, [1.0, 0.0, 0.0, 0.0]))
-            continue
-        rq = qconj(frames[p])
-        out.append((qrot(rq, sub(pos[i], pos[p])), qmul(rq, frames[i])))
+        elif i == 1:
+            out.append((list(raw_wrist_pos), list(raw_wrist_quat)))
+        elif i in AUX_TIP:
+            out.append(([0.0] * 3, [1.0, 0.0, 0.0, 0.0]))
+        else:
+            rq = qconj(frames[p])
+            out.append((qrot(rq, sub(pos[i], pos[p])), qnorm(qmul(rq, frames[i]))))
+
+    fk_pos = [[0.0, 0.0, 0.0] for _ in range(31)]
+    fk_rot = [[1.0, 0.0, 0.0, 0.0] for _ in range(31)]
+    for i in range(1, 26):
+        p = PARENT[i]
+        off = qrot(fk_rot[p], out[i][0])
+        fk_pos[i] = [fk_pos[p][j] + off[j] for j in range(3)]
+        fk_rot[i] = qnorm(qmul(fk_rot[p], out[i][1]))
+    for aux, k in AUX_TIP.items():
+        out[aux] = (fk_pos[k], fk_rot[k])
     return out, pos
 
 
@@ -264,8 +300,8 @@ def check(label, out, pos, pos_bind):
     print(f"  max |quat|-1 = {worst:.2e}", file=sys.stderr)
 
 
-L, pos_l = build(POS_L, QUAT_L)
-R, pos_r = build(POS_R, QUAT_R)
+L, pos_l = build(POS_L, QUAT_L, RAW_POS_L, RAW_QUAT_L)
+R, pos_r = build(POS_R, QUAT_R, RAW_POS_R, RAW_QUAT_R)
 check("left", L, pos_l, POS_L)
 check("right", R, pos_r, POS_R)
 
@@ -291,11 +327,14 @@ for side, data in (("LEFT", L), ("RIGHT", R)):
     lines.append(f"// {side}: 31 parent-space transforms, index 0 = root at identity.")
     lines.append(f"static const GripLimitBone kGripLimit{side.capitalize()}[31] = {{")
     for p, r in data:
+        p6 = [clean_zero(v, 6) for v in p]
+        r7 = [clean_zero(v, 7) for v in r]
         lines.append(
-            "    { { %.6ff, %.6ff, %.6ff }, { %.6ff, %.6ff, %.6ff, %.6ff } },"
-            % (p[0], p[1], p[2], r[0], r[1], r[2], r[3])
+            "    { { %.6ff, %.6ff, %.6ff }, { %.7ff, %.7ff, %.7ff, %.7ff } },"
+            % (p6[0], p6[1], p6[2], r7[0], r7[1], r7[2], r7[3])
         )
     lines.append("};")
     lines.append("")
-open(OUT_C, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+with open(OUT_C, "w", encoding="utf-8", newline="\n") as f:
+    f.write("\n".join(lines) + "\n")
 print(f"wrote {OUT_C}", file=sys.stderr)

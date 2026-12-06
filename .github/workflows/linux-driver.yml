@@ -33,6 +33,9 @@ jobs:
         for f in scripts/lib/*.sh scripts/*.sh; do bash -n "$f"; done
         bash scripts/install-linux.sh --help
 
+    - name: Verify generated /pose/raw hand headers match generators
+      run: python3 scripts/check_hand_pose_headers.py
+
     - name: Download DirectXShaderCompiler (dxc) for Linux
       run: |
         DXC_VERSION="v1.9.2609"
