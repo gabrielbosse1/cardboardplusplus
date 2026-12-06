@@ -3196,4 +3196,56 @@ let (_, wrot) = compose_chain(&bones);
             "curling index finger must move BONE_AUX_INDEX in /pose/raw space"
         );
     }
+
+    /// Sweeping head yaw and wrist roll through a full 360 deg turn keeps
+    /// consecutive /pose/raw and auxiliary quaternions in the same hemisphere
+    /// (positive dot product, no q -> -q sign flips).
+    #[test]
+    fn continuous_wrist_and_head_sweep_preserves_raw_pose_sign_continuity() {
+        let img = image_hand();
+        for is_right in [false, true] {
+            let mut prev = [[1.0f32, 0.0, 0.0, 0.0]; NUM_BONES];
+            let mut prev_root: Option<[f32; 4]> = None;
+            let mut prev_sent: Option<[BoneTransform; NUM_BONES]> = None;
+            for step in 0..=72 {
+                let deg = (step as f32) * 5.0;
+                let half_yaw = (deg * 0.5).to_radians();
+                // Simulate phone IMU quat canonicalized with w >= 0, which jumps
+                // sign when crossing 180 deg yaw unless match_sign_to_previous is applied.
+                let mut head_q = [half_yaw.cos(), 0.0, half_yaw.sin(), 0.0];
+                if head_q[0] < 0.0 {
+                    head_q = [-head_q[0], -head_q[1], -head_q[2], -head_q[3]];
+                }
+                let half_roll = (deg * 0.25).to_radians();
+                let wrist_roll = [half_roll.cos(), 0.0, 0.0, -half_roll.sin()];
+                let hand_q = unit_quat(quat_mul(wrist_roll, [0.0, 0.0, 1.0, 0.0]));
+                let lm = rotated_bind_landmarks(is_right, hand_q);
+
+                let mut bones = compute_world_bones_tracked(&img, &lm, is_right, None, &prev);
+                prev = bones.map(|b| b.orientation);
+                apply_head_pose(&mut bones, head_q, is_right);
+                if let Some(pr) = prev_root {
+                    bones[BONE_ROOT].orientation =
+                        match_sign_to_previous(bones[BONE_ROOT].orientation, pr);
+                }
+                prev_root = Some(bones[BONE_ROOT].orientation);
+
+                if let Some(last) = prev_sent {
+                    for i in 0..NUM_BONES {
+                        let dot: f32 = bones[i]
+                            .orientation
+                            .iter()
+                            .zip(last[i].orientation)
+                            .map(|(a, b)| a * b)
+                            .sum();
+                        assert!(
+                            dot > 0.95,
+                            "right={is_right} step={step} bone={i} quaternion sign flip: dot={dot}"
+                        );
+                    }
+                }
+                prev_sent = Some(bones);
+            }
+        }
+    }
 }
