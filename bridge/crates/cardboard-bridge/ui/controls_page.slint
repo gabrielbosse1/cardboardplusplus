@@ -390,7 +390,73 @@ export component InputInfoTip inherits Rectangle {
     }
 }
 
-// One condition clause inside the Gesture Editor (segmented selector + curl stepper).
+// Distance stepper for pinch conditions. Pinch thresholds are stored in
+// tenths of a centimetre (5..60 = 0.5–6.0 cm, 0.5 cm steps); this renders
+// them as "1.5 cm" style values so the editor speaks distances, like the
+// evaluator does. Curls keep the percent StepperRow.
+component CmStepper inherits HorizontalLayout {
+    in-out property <int> value; // tenths of a cm
+    callback changed(int);
+
+    spacing: 10px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: I18n.cond-max-dist;
+            color: Theme.text-primary;
+            font-size: 13px;
+            font-weight: 500;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: end;
+            IconButton {
+                icon: @image-url("icons/minus.svg");
+                label: I18n.decrease + " " + I18n.cond-max-dist;
+                enabled: root.value > 5;
+                clicked => {
+                    root.changed(Math.max(5, root.value - 5));
+                }
+            }
+            Rectangle {
+                min-width: 78px;
+                height: 28px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-subtle;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: Math.floor(root.value / 10) + "." + Math.mod(root.value, 10) + " cm";
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    font-family: Theme.font-mono;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+            IconButton {
+                icon: @image-url("icons/plus.svg");
+                label: I18n.increase + " " + I18n.cond-max-dist;
+                enabled: root.value < 60;
+                clicked => {
+                    root.changed(Math.min(60, root.value + 5));
+                }
+            }
+        }
+    }
+}
+
+// One condition clause inside the Gesture Editor (segmented selector +
+// curl percent stepper for finger kinds, cm distance stepper for pinches).
 component ConditionEditor inherits VerticalLayout {
     in-out property <int> kind;
     in-out property <int> thresh;
@@ -406,7 +472,17 @@ component ConditionEditor inherits VerticalLayout {
         picked(it) => {root.kind=BridgeState.source-kind(it.id);root.edited();}
     }
 
-    if root.kind >= 0 : StepperRow {
+    // Pinch kinds (0 index, 6 middle, 7 ring, 8 pinky) are thumb-tip
+    // distances: the clause trips while the tips are closer than the value.
+    if root.kind == 0 || root.kind == 6 || root.kind == 7 || root.kind == 8 : CmStepper {
+        value <=> root.thresh;
+        changed(v) => {
+            root.thresh = v;
+            root.edited();
+        }
+    }
+
+    if root.kind >= 1 && root.kind != 6 && root.kind != 7 && root.kind != 8 : StepperRow {
         label: I18n.cond-min-curl;
         value: root.thresh;
         min: 5;
@@ -419,8 +495,8 @@ component ConditionEditor inherits VerticalLayout {
         }
     }
 
-    if root.kind == 0 : Text {
-        text: I18n.cond-no-thresh;
+    if root.kind == 0 || root.kind == 6 || root.kind == 7 || root.kind == 8 : Text {
+        text: I18n.cond-dist-hint;
         color: Theme.text-muted;
         font-size: 11px;
     }

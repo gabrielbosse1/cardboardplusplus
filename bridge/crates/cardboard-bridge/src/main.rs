@@ -430,8 +430,8 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
     {
         let core = std::sync::Arc::clone(core);
         ui.global::<BridgeState>()
-            .on_apply_hand_model(move |det, pres, track| {
-                core.apply_hand_model(det, pres, track);
+            .on_apply_hand_model(move |det, pres, track, max_hands| {
+                core.apply_hand_model(det, pres, track, max_hands);
             });
     }
     {
@@ -790,6 +790,7 @@ fn seed_staged_ui(ui: &MainWindow, core: &AppCore) {
     state.set_hand_det(snap.hand_min_detection);
     state.set_hand_pres(snap.hand_min_presence);
     state.set_hand_track(snap.hand_min_tracking);
+    state.set_hand_max_hands(snap.hand_max_hands);
     // Audio switches are instant-apply (no staged edit): seed from the
     // persisted settings so a restart restores exactly what was saved.
     let audio = core.audio_settings();

@@ -368,7 +368,8 @@ export component HandPage inherits VerticalLayout {
                             BridgeState.apply-hand-model(
                                 BridgeState.hand-det,
                                 BridgeState.hand-pres,
-                                BridgeState.hand-track
+                                BridgeState.hand-track,
+                                BridgeState.hand-max-hands
                             );
                         }
                     }
@@ -412,6 +413,19 @@ export component HandPage inherits VerticalLayout {
                         unit: "%";
                         enabled: BridgeState.hand-enabled;
                         changed(v) => { BridgeState.hand-track = v; }
+                    }
+
+                    StepperRow {
+                        horizontal-stretch: 1;
+                        label: I18n.hand-max-label;
+                        description: I18n.hand-max-desc;
+                        value: BridgeState.hand-max-hands;
+                        min: 1;
+                        max: 2;
+                        step: 1;
+                        unit: I18n.hand-max-unit;
+                        enabled: BridgeState.hand-enabled;
+                        changed(v) => { BridgeState.hand-max-hands = v; }
                     }
                 }
             }

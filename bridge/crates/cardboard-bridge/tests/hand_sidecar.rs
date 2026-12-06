@@ -59,7 +59,7 @@ fn wait_for_server(child: &mut Child, timeout: Duration) -> Option<TcpStream> {
             let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
             let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
             let mut buf = vec![0xFFu8, 0xFF, 0xFF, 0xFF, 0x01];
-            for v in [0.5f32, 0.5, 0.5] {
+            for v in [0.5f32, 0.5, 0.5, 1.0] {
                 buf.extend_from_slice(&v.to_le_bytes());
             }
             if s.write_all(&buf).is_err() {
@@ -97,7 +97,7 @@ fn real_sidecar_detect_and_config_roundtrip() {
     let hands = client.detect(&undecodable_jpeg());
     assert!(hands.is_empty(), "garbage frame must yield zero hands");
     assert!(
-        client.set_config(0.8, 0.7, 0.6),
+        client.set_config(0.8, 0.7, 0.6, 1.0),
         "set_config must be acked by real sidecar"
     );
     let hands = client.detect(&undecodable_jpeg());

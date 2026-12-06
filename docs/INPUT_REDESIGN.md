@@ -111,6 +111,10 @@ Features contain five curls and four thumb-to-fingertip pinch strengths,
 normalized to [0,1], with confidence/validity. The evaluator retains the current
 four-AND plus one-OR condition model, extends pinch selection and thumb curl,
 and adds separate on/off thresholds, debounce and analog source mappings.
+Pinch conditions are thumb-tip-to-fingertip DISTANCES in tenths of a
+centimetre (they trip while the tips are closer than the threshold; release
+adds the hysteresis margin); curl conditions are 0-100% strengths with a
+smoothstep response that snaps noise to 0% and deliberate poses to 100%.
 Validate off <= on, finite numbers and deadzones < 1. Analog outputs use
 normalized, deadzone-remapped values, with signed ranges only for X/Y.
 A false/unbound main clause group cannot accidentally become an always-true

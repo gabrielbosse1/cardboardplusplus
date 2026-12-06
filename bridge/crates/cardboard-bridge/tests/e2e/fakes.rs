@@ -376,7 +376,7 @@ fn serve_loop(stream: &mut TcpStream, hands: &Arc<AtomicUsize>, detects: &Arc<At
         }
         let len = u32::from_le_bytes(head);
         if len == 0xFFFFFFFF {
-            let mut cfg = [0u8; 13];
+            let mut cfg = [0u8; 17];
             if fill(stream, &mut cfg, &stop) != Ok(true) {
                 return;
             }

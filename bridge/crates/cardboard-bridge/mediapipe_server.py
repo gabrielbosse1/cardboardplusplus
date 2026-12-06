@@ -20,6 +20,7 @@ Wire protocol (little-endian), one TCP connection, sequential requests:
                      [4 bytes f32 LE: min_detection]
                      [4 bytes f32 LE: min_presence]
                      [4 bytes f32 LE: min_tracking]
+                     [4 bytes f32 LE: max_hands (1 or 2)]
   Server recreates the landmarker and replies b"\\x00" as ack.
   A JPEG can never be 4 GiB, so the sentinel can't collide with a frame.
 
@@ -31,6 +32,7 @@ import os
 import socket
 import struct
 import sys
+import time
 
 import cv2
 import numpy as np
@@ -39,30 +41,40 @@ from mediapipe.tasks.python.vision import HandLandmarker, HandLandmarkerOptions,
 
 MODEL_PATH = str(__import__("pathlib").Path(__file__).parent / "models" / "hand_landmarker.task")
 PORT = 42073
+# Hard cap on simultaneously tracked hands. The bridge can lower this live
+# (see the config frame): tracking ONE hand roughly halves the per-frame cost
+# because MediaPipe otherwise re-runs the palm detector every frame while it
+# hunts for a second hand that never appears.
 MAX_HANDS = 2
 
 # Length prefix that can never be a JPEG: selects a config frame instead.
 CONFIG_SENTINEL = 0xFFFFFFFF
 CONFIG_KIND_MODEL = 0x01
-CONFIG_BODY_LEN = 1 + 3 * 4  # kind + 3× f32 LE
+CONFIG_BODY_LEN = 1 + 4 * 4  # kind + 4× f32 LE (detection/presence/tracking/max_hands)
 
 # The active landmarker. Recreated in place when a config frame arrives;
 # only one connection is served at a time, so no locking is needed.
 landmarker = None
+# Max hands the active landmarker was created with (clamped 1..=MAX_HANDS).
+max_hands = MAX_HANDS
 
 # VIDEO mode requires strictly increasing timestamps, and `landmarker` outlives
 # the connection that created it. A per-connection counter restarts at 0 and
 # hands the model a timestamp it has already consumed, which makes every
 # detect_for_video raise for the rest of the process's life.
 #
-# Advances exactly once per frame that reaches the model, so the 33 ms step
-# below is the real capture interval the motion model is told about. Frames
-# rejected before inference (undecodable JPEG, wrong channel count) consume no
-# timestamp and must not advance it.
+# Advances by the MEASURED interval between frames that reach the model
+# (clamped to a plausible 10–100 ms cadence), so the motion model is told the
+# truth about how much time passed: inference no longer runs at the camera's
+# cadence once it is decoupled from the receive loop. Frames rejected before
+# inference (undecodable JPEG, wrong channel count) consume no timestamp and
+# must not advance it.
 frame_idx = 0
+timestamp_ms = 0.0
+last_infer_time = None
 
 
-def create_landmarker(min_detection=0.5, min_presence=0.5, min_tracking=0.5):
+def create_landmarker(min_detection=0.5, min_presence=0.5, min_tracking=0.5, hands=MAX_HANDS):
     # Inference is CPU-only: MediaPipe's GPU delegate is built for Linux
     # ("GPU support is currently limited to Ubuntu platforms"), and the Windows
     # wheels disable it in build flags. Cost is ~30ms/frame with no hand and
@@ -70,7 +82,7 @@ def create_landmarker(min_detection=0.5, min_presence=0.5, min_tracking=0.5):
     opts = HandLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=MODEL_PATH),
         running_mode=RunningMode.VIDEO,
-        num_hands=MAX_HANDS,
+        num_hands=max(1, min(int(hands), MAX_HANDS)),
         min_hand_detection_confidence=min_detection,
         min_hand_presence_confidence=min_presence,
         min_tracking_confidence=min_tracking,
@@ -90,18 +102,19 @@ def recv_exact(conn, n):
 
 def handle_config(conn):
     """One sentinel-selected config frame: recreate the landmarker, ack 0x00."""
-    global landmarker
+    global landmarker, max_hands
     body = recv_exact(conn, CONFIG_BODY_LEN)
     if body is None:
         return
     if body[0] == CONFIG_KIND_MODEL:
-        det, pres, track = struct.unpack("<fff", body[1:13])
+        det, pres, track, hands = struct.unpack("<ffff", body[1:17])
         # Clamp so a corrupt frame can't wedge the model with NaNs.
         det = min(max(det, 0.01), 1.0)
         pres = min(max(pres, 0.01), 1.0)
         track = min(max(track, 0.01), 1.0)
-        landmarker = create_landmarker(det, pres, track)
-        print(f"[mediapipe] model config: detection={det:.2f} presence={pres:.2f} tracking={track:.2f}", file=sys.stderr)
+        max_hands = max(1, min(int(hands), MAX_HANDS))
+        landmarker = create_landmarker(det, pres, track, max_hands)
+        print(f"[mediapipe] model config: detection={det:.2f} presence={pres:.2f} tracking={track:.2f} max_hands={max_hands}", file=sys.stderr)
         sys.stderr.flush()
     try:
         conn.sendall(b"\x00")
@@ -110,7 +123,7 @@ def handle_config(conn):
 
 
 def handle_connection(conn):
-    global landmarker, frame_idx
+    global landmarker, frame_idx, timestamp_ms, last_infer_time
     try:
         while True:
             # Read length-prefixed JPEG frame
@@ -143,14 +156,21 @@ def handle_connection(conn):
 
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             # Monotonic per-frame timestamp (VIDEO mode requires non-decreasing
-            # timestamps; wall-clock can jump on NTP/sleep adjustments). 33 ms
-            # is the bridge camera loop's cadence, and the model's motion
-            # estimation reads the step, so it has to advance once per frame.
-            timestamp_ms = frame_idx * 33
+            # timestamps; wall-clock can jump on NTP/sleep adjustments). The
+            # step is the measured interval between frames that reach the
+            # model, clamped to a 10–100 ms cadence: the motion model reads
+            # that step, and inference runs at its own pace, not the camera's.
+            now_s = time.perf_counter()
+            if last_infer_time is None:
+                step_ms = 33.0
+            else:
+                step_ms = min(100.0, max(10.0, (now_s - last_infer_time) * 1000.0))
+            last_infer_time = now_s
+            timestamp_ms += step_ms
             mp_image = __import__("mediapipe").Image(image_format=__import__("mediapipe").ImageFormat.SRGB, data=rgb)
 
             try:
-                result = landmarker.detect_for_video(mp_image, timestamp_ms)
+                result = landmarker.detect_for_video(mp_image, int(timestamp_ms))
             except Exception as exc:
                 # Drop this frame only; report zero hands and keep serving.
                 print(f"[mediapipe] frame {frame_idx} failed: {exc!r}", file=sys.stderr)

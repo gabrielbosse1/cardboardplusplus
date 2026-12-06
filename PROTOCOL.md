@@ -23,7 +23,7 @@ sent). There are no audio messages: the project does not stream audio.
 | 13 | sensor forward 0x10/0x12 | bridge → driver | 42074 UDP (127.0.0.1) | binary LE | raw phone datagram, same layouts (`phone.rs` `relay_raw_to_driver`) | head tracking | IMPLEMENTED |
 | 14 | skeleton 0x13 (31 bones × 7 f32) | bridge → driver | 42074 UDP | binary LE | 879 bytes (11 + 31×28) | hand skeleton | IMPLEMENTED |
 | 15 | camera JPEG `[u16 seq BE][jpeg]` | phone → bridge | 42072 UDP | binary | ≤60 KB | hand pipeline | IMPLEMENTED |
-| 16 | MediaPipe `[u32 len][jpeg]` / reply landmarks / `[u32 0xFFFFFFFF][u8 kind][3×f32]` | bridge ↔ python | 42073 TCP | binary LE | — | live retune acks 0x00 | IMPLEMENTED |
+| 16 | MediaPipe `[u32 len][jpeg]` / reply landmarks / `[u32 0xFFFFFFFF][u8 kind][4×f32]` | bridge ↔ python | 42073 TCP | binary LE | — | live retune (detection/presence/tracking/max_hands) acks 0x00 | IMPLEMENTED |
 | 17 | echo probe `0x21` + nonce u64 LE | bridge → phone telemetry socket | from 42071 UDP | binary | 9 bytes, every 2 s | phone replies `0x22` + the same 8 bytes; RTT for the network monitor | IMPLEMENTED |
 | 18 | mic control `CBMC` + u8 (0/1) | bridge → phone telemetry socket | from ephemeral UDP | binary | 5 bytes | user's microphone choice; re-sent on every phone hello | IMPLEMENTED |
 | 19 | PC audio `CBA1` + stream id u64 + seq u32 + ts u64 + Opus | bridge → phone | 42076 UDP | binary BE | 24 B header + ≤1275 B, 20 ms stereo 48 kHz | `AudioReceiver` → `AudioTrack` | IMPLEMENTED |
