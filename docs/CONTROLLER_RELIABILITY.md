@@ -64,9 +64,10 @@ path and are retained.
 * Preset Apply/Save As could report success after failing to persist the applied
   store. Apply, binding edits and Undo now persist before publishing; a failed
   Undo does not consume history. Save As reports the explicit
-  partial outcome if saving the library succeeds but persisting activation
-  fails. Disk errors remain visible; they are not disguised as successful
-  selection or silently ignored.
+  partial outcome if saving/deleting the library succeeds but persisting the
+  applied store fails. Library import/delete also stage their mutation until
+  the library file is safely persisted. Disk errors remain visible; they are
+  not disguised as successful selection or silently ignored.
 
 ### Profile ownership and compatibility
 
@@ -215,8 +216,37 @@ synthesized axes. No controls were hidden to mask this policy.
   Controls evidence; Windows/Linux Bridge suites including repeated socket
   rebind runs and existing audio integrations; driver and Android workflows.
 
-Exact run results are recorded in the PR and final task report. A compilation
-pass alone is not gesture or UI validation.
+### Executed validation (2026-12-06)
+
+- Production Rust changes through `cb1b1c9`: Linux job
+  [145919582194](https://github.com/gabrielbosse1/cardboardplusplus/actions/runs/47598046494/job/145919582194)
+  **passed**, including two full back-to-back workspace suite runs, sidecar
+  rebind, Cargo check, and real PulseAudio integration. Focused results:
+  **22 evaluator tests**, **1 production pipeline replay**, and **12 settings
+  TCP regressions**, all passing. PulseAudio: **1 downlink + 2 mic-uplink +
+  6 virtual-source tests**, all passing.
+- The same Rust implementation (`cb1b1c9`): Windows job
+  [145919582414](https://github.com/gabrielbosse1/cardboardplusplus/actions/runs/47598046494/job/145919582414)
+  **passed** the sidecar rebind guard and **two full back-to-back workspace
+  suite runs**. Later implementation changes affect only UI/capture/CI code.
+- Final UI code `28e1998`: pinned Slint 1.17 job
+  [145922991659](https://github.com/gabrielbosse1/cardboardplusplus/actions/runs/47599115484/job/145922991659)
+  **passed**: runtime/design/EN/PT/contrast checks, the original popup crash
+  reproduced in a subprocess, **6 fixed real-mouse dropdown categories +
+  resolution commit + numeric bitrate typing/refresh**, and **7 Controls
+  renders**, including expanded joystick controls in EN/PT. Black/white,
+  900×600 / 1180×760, Full ownership and bottom-of-page scroll are covered.
+  Render thumbnails were inspected: collapsed controls no longer reserve a
+  large blank area, and expanded joystick settings remain reachable.
+- Local extracted-dependency harness compiling actual `input_eval.rs`, actual
+  HandSlots, codec and procedural replay: **41 passed, 0 failed**. This harness
+  is not full Cargo coverage and is not substituted for the CI result above.
+- Local full-app Slint compilation also passed with compiler **1.19.1**; pinned
+  1.17 runtime validation is the CI result, not this newer compiler.
+
+Additional platform CI status, including unfinished jobs, is recorded in the
+PR. These revision-specific passes are not a claim that every current-head
+workflow is green. A compilation pass alone is not gesture or UI validation.
 
 ## Remaining physical-device validation
 
