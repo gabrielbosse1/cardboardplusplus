@@ -82,6 +82,10 @@ pub struct SettingsView {
     /// Outcome of the most recent UI/REST operation (for the status line).
     pub last_result: Option<SettingsOpResult>,
     pub rows: Vec<SettingsRow>,
+    /// Latest UI intent per setting, separate from driver requested/effective.
+    /// Older acknowledgements may update runtime truth, never newer UI intent.
+    pub edits: std::collections::HashMap<String, (u64, serde_json::Value)>,
+    pub edit_revision: u64,
 }
 impl Default for SettingsView {
     fn default() -> Self {
@@ -95,6 +99,8 @@ impl Default for SettingsView {
             restart_level: String::new(),
             last_result: None,
             rows: Vec::new(),
+            edits: Default::default(),
+            edit_revision: 0,
         }
     }
 }
@@ -215,6 +221,8 @@ pub struct AppState {
     pub settings: SettingsView,
     /// Controls-tab gesture bindings (loaded from gesture_bindings.json).
     pub gestures: crate::gestures::GestureStore,
+    /// Explicit profile activation, even when its driver projection is equal.
+    pub input_profile_revision: u64,
     pub input_undo: Vec<crate::gestures::GestureStore>,
     pub input_error: String,
     pub input_live: [[f32;25];2],
@@ -299,7 +307,7 @@ impl Default for AppState {
             steamvr_note: String::new(),
             settings: SettingsView::default(),
             gestures: crate::gestures::GestureStore::defaults(),
-            input_undo: Vec::new(), input_error:String::new(), input_live:[[0.;25];2], input_seen:None,
+            input_profile_revision: 0, input_undo: Vec::new(), input_error:String::new(), input_live:[[0.;25];2], input_seen:None,
             input_presets: crate::gestures::PresetLibrary::default(),
             gyro_pulse_count: 0,
             hand_pulse_count: 0,

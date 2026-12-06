@@ -316,10 +316,11 @@ fn detect_loop(
         }
         // One shared set, evaluated after stable side assignment. Send loss for
         // missing slots; a stopped camera is independently expired by the driver.
+        let aspect = jpeg_aspect(&jpeg);
         if let (Some(sock), Ok(mut s)) = (&skeleton_sock, state.lock()) {
             for id in 0..2 {
                 let observation = tracked.iter().find(|h|h.hand_id as usize==id)
-                    .and_then(|h|crate::input_eval::Observation::from_landmarks(&h.world_landmarks));
+                    .and_then(|h|crate::input_eval::Observation::from_frame(&h.world_landmarks, &h.landmarks, aspect?));
                 let snapshot=inputs.evaluate(&s.gestures,id,observation,input_epoch.elapsed().as_millis() as u64);
                 for (t,&o) in crate::input_eval::OUTPUTS.iter().enumerate() {
                     let mut value=if o>0 {((snapshot.buttons>>(o-1))&1) as f32}else{snapshot.scalars[(-o-1) as usize]};
@@ -436,6 +437,14 @@ fn detect_loop(
             s.recompute_fps();
         }
     }
+}
+/// Read only the JPEG header: image x/y use different units on non-square
+/// frames. Do not decode a second RGBA image just to correct joystick axes.
+fn jpeg_aspect(jpeg: &[u8]) -> Option<f32> {
+    let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(jpeg));
+    decoder.decode_headers().ok()?;
+    let info = decoder.info()?;
+    (info.height > 0).then_some(info.width as f32 / info.height as f32)
 }
 /// Decodes a phone JPEG (256x192 q38) straight to RGBA via zune-jpeg.
 /// Returns None on corrupt data (dropped UDP tail); callers skip the frame.

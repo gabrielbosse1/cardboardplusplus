@@ -302,7 +302,14 @@ impl From<&AppState> for StatusSnapshot {
                 .map(|r| (r.id.clone(), r.ok, r.text.clone())),
             settings_rows: {
                 let ready = s.settings.status == crate::app::SettingsConnStatus::Ready;
-                s.settings.rows.iter().map(|row| settings_row_snapshot(row, ready)).collect()
+                s.settings.rows.iter().map(|row| {
+                    let mut visible = row.clone();
+                    if let Some((_, value)) = s.settings.edits.get(&row.cap.id) {
+                        visible.requested = value.clone();
+                        visible.pending = true;
+                    }
+                    settings_row_snapshot(&visible, ready)
+                }).collect()
             },
         }
     }
@@ -567,6 +574,8 @@ pub struct AppCore {
     mediapipe_proc: Arc<Mutex<Option<Child>>>,
     mediapipe_client: Arc<Mutex<Option<MediapipeClient>>>,
     settings_tx: std::sync::mpsc::Sender<crate::net::settings_service::SettingsCommand>,
+    /// Serialize partial audio read/merge/persist/publish across UI + REST.
+    audio_updates: Arc<Mutex<()>>,
     /// PC -> phone audio downlink; runs for the whole bridge lifetime and
     /// self-gates on phone connection + the user setting.
     audio_downlink: Arc<Mutex<Option<crate::audio::downlink::AudioDownlink>>>,
@@ -913,6 +922,7 @@ impl AppCore {
             mediapipe_proc,
             mediapipe_client: Arc::new(Mutex::new(mediapipe_client)),
             settings_tx,
+            audio_updates: Arc::new(Mutex::new(())),
             audio_downlink,
             mic_uplink,
             allocator,
@@ -946,6 +956,7 @@ impl AppCore {
     /// Returns the resulting settings or a user-readable error.
     pub fn update_audio_settings(&self, patch: crate::audio_settings::AudioPatch) -> Result<crate::audio_settings::AudioSettings, crate::audio_settings::UpdateError> {
         use crate::audio_settings::UpdateError;
+        let _update = self.audio_updates.lock().map_err(|_| UpdateError::Save("audio settings state unavailable".into()))?;
         let mut settings = self.audio_settings();
         let mut send_mic = None;
         if let Some(v) = patch.playback_enabled { settings.playback_enabled = v; }
@@ -1135,11 +1146,11 @@ impl AppCore {
                 self.note_settings_rejection(id, reason);
             }
             Some(Ok(value)) => {
-                let _ = self.settings_tx.send(crate::net::settings_service::SettingsCommand::Set {
-                    id: id.to_string(),
-                    value,
-                    reply: None,
-                });
+                if let Err(reason) = crate::net::settings_service::enqueue_ui_edit(
+                    &self.state, &self.settings_tx, id, value,
+                ) {
+                    self.note_settings_rejection(id, reason);
+                }
             }
         }
     }
@@ -1367,11 +1378,12 @@ impl AppCore {
     /// Writes the edited binding (called by `set-gesture-target`).
     fn input_change(&self,change:impl FnOnce(&mut crate::gestures::GestureStore)) {
         if let Ok(mut s)=self.state.lock() {
-            let before=s.gestures.clone();change(&mut s.gestures);
-            if s.gestures!=before {
+            let before=s.gestures.clone();let mut next=before.clone();change(&mut next);
+            if next!=before {
+                next.preset="custom".into();
+                if let Err(e)=next.save() {s.input_error=e.to_string();return;}
                 s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
-                s.gestures.preset="custom".into();
-                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+                s.gestures=next;s.input_error.clear();
             }
         }
     }
@@ -1381,8 +1393,10 @@ impl AppCore {
     pub fn gesture_set_mirror(&self,on:bool) {self.input_change(|s|s.set_mirror(on));}
     pub fn gesture_reset(&self) {self.input_change(|s|s.reset_defaults());}
     pub fn input_undo(&self) {
-        if let Ok(mut s)=self.state.lock() {if let Some(old)=s.input_undo.pop() {s.gestures=old;
-            s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();}}
+        if let Ok(mut s)=self.state.lock() {if let Some(old)=s.input_undo.last() {
+            if let Err(e)=old.save() {s.input_error=e.to_string();return;}
+            s.gestures=s.input_undo.pop().expect("undo entry exists");s.input_error.clear();
+        }}
     }
     pub fn input_caps(&self,capacitive:bool,full:bool) {
         self.input_change(|s| {s.capacitive=capacitive;s.full=full;});
@@ -1396,12 +1410,18 @@ impl AppCore {
             let store=crate::gestures::builtin_preset(name)
                 .map(Ok)
                 .unwrap_or_else(|| s.input_presets.get(name).ok_or_else(|| "unknown preset".to_string()))?;
-            let before=s.gestures.clone();
-            s.gestures=store;
-            if s.gestures!=before {
-                s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
-                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            // Persist before publishing the new profile. A disk failure must
+            // neither report "applied" nor replace the working in-memory one.
+            if let Err(e)=store.save() {
+                s.input_error=e.to_string(); return Err(s.input_error.clone());
             }
+            let before=s.gestures.clone();
+            if store!=before {
+                s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
+                s.gestures=store;
+            }
+            s.input_profile_revision+=1;
+            s.input_error.clear();
             return Ok(());
         }
         Err("state lock".into())
@@ -1420,11 +1440,16 @@ impl AppCore {
     pub fn input_preset_save_as(&self,name:&str)->Result<(),String> {
         let name=crate::gestures::valid_preset_name(name)?;
         if let Ok(mut s)=self.state.lock() {
-            let mut store=s.gestures.clone();store.preset=name.clone();
-            s.input_presets.upsert(store)?;
-            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
-            s.gestures.preset=name;
-            s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            let mut store=s.gestures.clone();store.preset=name;
+            let mut library=s.input_presets.clone();
+            library.upsert(store.clone())?;
+            library.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            s.input_presets=library;
+            if let Err(e)=store.save() {
+                s.input_error=format!("preset saved, but activation could not be persisted: {e}");
+                return Err(s.input_error.clone());
+            }
+            s.gestures=store;s.input_error.clear();
             return Ok(());
         }
         Err("state lock".into())
@@ -1434,11 +1459,17 @@ impl AppCore {
     /// `custom` (its content stays applied until something else is applied).
     pub fn input_preset_delete(&self,name:&str)->Result<bool,String> {
         if let Ok(mut s)=self.state.lock() {
-            let removed=s.input_presets.remove(name)?;
-            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            let mut library=s.input_presets.clone();
+            let removed=library.remove(name)?;
+            library.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            s.input_presets=library;
             if removed && s.gestures.preset==name {
-                s.gestures.preset="custom".into();
-                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+                let mut store=s.gestures.clone();store.preset="custom".into();
+                if let Err(e)=store.save() {
+                    s.input_error=format!("preset deleted, but applied draft could not be persisted: {e}");
+                    return Err(s.input_error.clone());
+                }
+                s.gestures=store;s.input_error.clear();
             }
             return Ok(removed);
         }
@@ -1459,11 +1490,28 @@ impl AppCore {
     pub fn input_preset_import(&self)->Result<(usize,usize),String> {
         let path=input_presets_transfer_path();
         if let Ok(mut s)=self.state.lock() {
-            let (imported,skipped)=s.input_presets.import_from(&path)?;
-            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            let mut library=s.input_presets.clone();
+            let (imported,skipped)=library.import_from(&path)?;
+            library.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            s.input_presets=library;
             return Ok((imported,skipped));
         }
         Err("state lock".into())
+    }
+    pub fn input_set_joystick(&self, clutch:i32, radius:i32, deadzone:i32, smoothing:i32, hold:i32) {
+        if smoothing<0 || hold<0 {
+            if let Ok(mut s)=self.state.lock() {s.input_error="invalid joystick timing".into();}
+            return;
+        }
+        let config = crate::gestures::JoystickConfig {
+            clutch, radius_pct:radius, deadzone_pct:deadzone,
+            smoothing_ms:smoothing.max(0) as u32, hold_ms:hold.max(0) as u32,
+        };
+        if let Err(e) = config.validate() {
+            if let Ok(mut s)=self.state.lock() {s.input_error=e;}
+            return;
+        }
+        self.input_change(|s|s.joystick=config);
     }
     pub fn input_options(&self,hand:i32,target:i32)->crate::gestures::Binding {
         self.state.lock().map(|s|s.gestures.bindings[hand.clamp(0,1) as usize][target.clamp(0,24) as usize]).unwrap_or_default()
@@ -2634,6 +2682,7 @@ mod tests {
             mediapipe_proc: Arc::new(Mutex::new(None)),
             mediapipe_client: Arc::new(Mutex::new(None)),
             settings_tx: std::sync::mpsc::channel().0,
+            audio_updates: Arc::new(Mutex::new(())),
             audio_downlink: Arc::new(Mutex::new(None)),
             mic_uplink: Arc::new(Mutex::new(None)),
             allocator: Arc::new(Mutex::new(crate::bandwidth::BandwidthAllocator::new())),
@@ -3119,4 +3168,87 @@ mod tests {
         assert_eq!(loaded.presets[0].name, "my old gloves");
         assert_eq!(loaded.presets[0].store.preset, "my old gloves");
     }
+    #[test]
+    fn joystick_profiles_edit_save_switch_restart_and_invalid_config() {
+        let _dir=UserDirRedirect::new("joystick");let core=AppCore::new();
+        core.input_preset_apply("glove_index").unwrap();
+        core.input_set_joystick(0,150,20,15,150);
+        core.gesture_set(0,0,[2,-1,-1,-1,-1],[60,70,70,70,70]);
+        core.input_preset_save_as("comfortable").unwrap();
+        let desired=core.input_ui().0;
+        core.input_preset_apply("gesture_controller").unwrap();
+        assert_ne!(core.input_ui().0,desired);
+        core.input_preset_apply("comfortable").unwrap();
+        assert_eq!(core.input_ui().0,desired);
+        assert_eq!(GestureStore::load(),desired,"applied store survives restart");
+        assert_eq!(PresetLibrary::load().get("comfortable"),Some(desired.clone()));
+        core.input_set_joystick(3,0,999,1000,0);
+        assert_eq!(core.input_ui().0,desired,"invalid config must not alter profile");
+        assert!(!core.input_ui().2.is_empty(),"invalid config is visible");
+        // Editing a saved preset makes an explicit draft, never mutates another
+        // library entry. Save As is the existing named-profile commit action.
+        core.gesture_set(0,0,[4,-1,-1,-1,-1],[55,70,70,70,70]);
+        assert_eq!(core.input_ui().0.preset,"custom");
+        assert_eq!(PresetLibrary::load().get("comfortable"),Some(desired));
+    }
+
+    #[test]
+    fn profile_persistence_failure_is_not_reported_as_success() {
+        let _dir=UserDirRedirect::new("profile-error");let core=AppCore::new();
+        core.input_preset_apply("glove_index").unwrap(); // creates an undo entry
+        let before=core.input_ui().0;
+        let path=bridge_core::paths::gesture_bindings_path();
+        let _=std::fs::remove_file(&path);
+        std::fs::create_dir_all(&path).unwrap(); // atomic replace cannot replace a directory
+        assert!(core.input_preset_apply("gesture_controller").is_err());
+        assert_eq!(core.input_ui().0,before);
+        core.input_set_joystick(0,150,20,15,150);
+        assert_eq!(core.input_ui().0,before,"failed edit cannot publish an unsaved draft");
+        core.input_undo();
+        assert_eq!(core.input_ui().0,before,"failed Undo must retain working profile");
+        assert!(core.input_ui().4,"failed Undo must retain its undo entry");
+        assert!(!core.input_ui().2.is_empty());
+    }
+
+    #[test]
+    fn profile_library_failures_never_publish_unpersisted_crud() {
+        let _dir=UserDirRedirect::new("library-error");let core=AppCore::new();
+        core.input_preset_save_as("kept").unwrap();
+        let before=core.input_presets_ui();let applied=core.input_ui().0;
+        let mut incoming=PresetLibrary::default();
+        let mut store=GestureStore::defaults();store.preset="incoming".into();
+        incoming.upsert(store).unwrap();
+        incoming.export_to(None,&input_presets_transfer_path()).unwrap();
+        let path=bridge_core::paths::input_presets_path();
+        std::fs::remove_file(&path).unwrap();std::fs::create_dir_all(&path).unwrap();
+        assert!(core.input_preset_delete("kept").is_err());
+        assert_eq!(core.input_presets_ui(),before);
+        assert!(core.input_preset_save_as("not saved").is_err());
+        assert_eq!(core.input_presets_ui(),before);
+        assert!(core.input_preset_import().is_err());
+        assert_eq!(core.input_presets_ui(),before);
+        assert_eq!(core.input_ui().0,applied);
+    }
+
+    #[test]
+    fn concurrent_audio_bitrate_and_unrelated_edits_merge_and_persist() {
+        use crate::audio_settings::{AudioPatch,AudioSettings};
+        let _dir=UserDirRedirect::new("audio-merge");let core=AppCore::new();
+        for _ in 0..12 {
+            core.update_audio_settings(AudioPatch{quality:Some("low".into()),playback_enabled:Some(true),..Default::default()}).unwrap();
+            let barrier=Arc::new(std::sync::Barrier::new(2));
+            let a=core.clone();let b=barrier.clone();
+            let first=std::thread::spawn(move||{b.wait();a.update_audio_settings(AudioPatch{quality:Some("high".into()),..Default::default()}).unwrap();});
+            let a=core.clone();let b=barrier.clone();
+            let second=std::thread::spawn(move||{b.wait();a.update_audio_settings(AudioPatch{playback_enabled:Some(false),..Default::default()}).unwrap();});
+            first.join().unwrap();second.join().unwrap();
+            let current=core.audio_settings();
+            assert_eq!(current.quality,"high");assert!(!current.playback_enabled);
+            assert_eq!(AudioSettings::load(&audio_settings_dir()).0,current);
+        }
+        let before=core.audio_settings();
+        assert!(core.update_audio_settings(AudioPatch{quality:Some("unsupported".into()),..Default::default()}).is_err());
+        assert_eq!(core.audio_settings(),before);
+    }
+
 }

@@ -37,7 +37,11 @@ CASES = [(1180, 760, 'en', 'black', True, True, False), (1180, 760, 'pt-BR', 'wh
 NOTICE_CASES = {(1180, 760, 'en', 'black'), (900, 600, 'en', 'white')}
 source = (UI / 'app.slint').read_text()
 manifest, stats, thumbs = {}, [], {}
-for width, height, lang, theme, full_on, info_open, scrolled in CASES:
+CAPTURE_CASES = [(*case, False) for case in CASES] + [
+    (1180, 760, 'en', 'black', False, False, False, True),
+    (1180, 760, 'pt-BR', 'white', False, False, False, True),
+]
+for width, height, lang, theme, full_on, info_open, scrolled, stick_open in CAPTURE_CASES:
     temp = UI / '.controls-capture.slint'
     src = source.replace('preferred-width: 1180px;', f'preferred-width: {width}px;') \
                 .replace('preferred-height: 760px;', f'preferred-height: {height}px;')
@@ -56,6 +60,8 @@ for width, height, lang, theme, full_on, info_open, scrolled in CASES:
                 '                }')
         assert needle in src, 'ControlsPage use-site not found for scroll-reach capture'
         src = src.replace(needle, repl)
+    if stick_open:
+        src = src.replace('ControlsPage {', 'ControlsPage { stick-settings-open: true;')
     temp.write_text(src)
     mod = slint.load_file(str(temp))
     win = mod.MainWindow(); s = win.BridgeState
@@ -86,7 +92,7 @@ for width, height, lang, theme, full_on, info_open, scrolled in CASES:
     s.target_part = lambda t: parts[t]
     s.source_kind = lambda x: int(x)
     win.show()
-    name = f'controls{"-scrolled" if scrolled else ""}-{width}x{height}-{lang}-{theme}.png'
+    name = f'controls{"-joystick" if stick_open else "-scrolled" if scrolled else ""}-{width}x{height}-{lang}-{theme}.png'
 
     def capture():
         im = ImageGrab.grab().crop((0, 0, width, height))

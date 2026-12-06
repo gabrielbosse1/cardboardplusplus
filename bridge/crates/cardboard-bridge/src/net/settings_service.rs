@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 /// Some for REST (which blocks) and None for UI (which renders the folded
 /// state instead). Commands sent while offline answer Offline immediately.
 pub enum SettingsCommand {
+    /// UI intents carry a local revision, not a wire request id.
+    SetUi { id: String, value: Json, revision: u64 },
     Set { id: String, value: Json, reply: Option<Sender<Result<SetOutcome, ClientError>>> },
     ResetDefaults { reply: Option<Sender<Result<SetOutcome, ClientError>>> },
     SetPreset { name: String, reply: Option<Sender<Result<SetOutcome, ClientError>>> },
@@ -134,6 +136,7 @@ pub fn parse_value_text(cap: &SettingCap, text: &str) -> Result<Json, String> {
         }
         crate::net::settings_client::SettingKind::Float => {
             let v: f64 = text.trim().parse().map_err(|_| format!("'{}' is not a number", text.trim()))?;
+            if !v.is_finite() { return Err("number must be finite".into()); }
             Ok(json!(v))
         }
         crate::net::settings_client::SettingKind::Enum => {
@@ -163,8 +166,8 @@ pub fn check_json_value(cap: &SettingCap, value: &Json) -> Result<Json, String> 
             None => Err(format!("{} needs an integer", cap.id)),
         },
         SettingKind::Float => match value.as_f64() {
-            Some(v) => Ok(json!(v)),
-            None => Err(format!("{} needs a number", cap.id)),
+            Some(v) if v.is_finite() => Ok(json!(v)),
+            _ => Err(format!("{} needs a finite number", cap.id)),
         },
         SettingKind::Enum => {
             let s = value
@@ -192,6 +195,9 @@ pub fn value_text(value: &Json) -> String {
 }
 
 fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u16) {
+    // Remember what Bridge has explicitly published, including across reconnects.
+    // Runtime divergence is not itself a new Controls-tab intent.
+    let mut published_input = None;
     loop {
         set_status(state, SettingsConnStatus::Connecting);
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -199,7 +205,7 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             Ok(c) => c,
             Err(e) => {
                 go_offline(state, &e);
-                answer_offline_commands(rx);
+                answer_offline_commands(state, rx);
                 std::thread::sleep(RECONNECT_DELAY);
                 continue;
             }
@@ -209,13 +215,13 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             Ok(h) => h,
             Err(ClientError::Incompatible { .. }) => {
                 note_error(state, SettingsConnStatus::Incompatible, &"driver protocol version does not match this bridge; update one of them".to_string());
-                answer_offline_commands(rx);
+                answer_offline_commands(state, rx);
                 std::thread::sleep(INCOMPATIBLE_RETRY_DELAY);
                 continue;
             }
             Err(e) => {
                 note_error(state, SettingsConnStatus::Error, &format!("handshake failed: {e}"));
-                answer_offline_commands(rx);
+                answer_offline_commands(state, rx);
                 std::thread::sleep(RECONNECT_DELAY);
                 continue;
             }
@@ -238,7 +244,7 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             Ok(c) => c,
             Err(e) => {
                 note_schema_or_transport(state, &e, "capabilities");
-                answer_offline_commands(rx);
+                answer_offline_commands(state, rx);
                 std::thread::sleep(RECONNECT_DELAY);
                 continue;
             }
@@ -248,7 +254,7 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             Ok(s) => s,
             Err(e) => {
                 note_schema_or_transport(state, &e, "state");
-                answer_offline_commands(rx);
+                answer_offline_commands(state, rx);
                 std::thread::sleep(RECONNECT_DELAY);
                 continue;
             }
@@ -268,7 +274,7 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             ));
         }
 
-        if ready_session(state, rx, &mut client).is_err() {
+        if ready_session(state, rx, &mut client, &mut published_input).is_err() {
             // Session ended with a transport failure: mark stale + offline
             // and reconnect.
             go_offline(state, &ClientError::ConnectionLost("session ended".into()));
@@ -279,19 +285,15 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
 
 /// Ready-state session: answers commands, folds broadcasts, refreshes state
 /// periodically. Returns Err when the transport dies.
-fn ready_session(state: &SharedState, rx: &Receiver<SettingsCommand>, client: &mut SettingsClient) -> Result<(), ClientError> {
+fn ready_session(state: &SharedState, rx: &Receiver<SettingsCommand>, client: &mut SettingsClient, published_input: &mut Option<(u64, Json)>) -> Result<(), ClientError> {
     let mut last_refresh = Instant::now();
     let mut input_attempt=Instant::now()-Duration::from_secs(3);
     loop {
         if input_attempt.elapsed()>=Duration::from_secs(2) {
-            let desired=state.lock().ok().and_then(|s| {
-                let profile=s.gestures.driver_profile();let settings=profile["settings"].as_object()?;
-                if settings.keys().any(|id|!s.settings.rows.iter().any(|r|&r.cap.id==id)) {return None;}
-                settings.iter().any(|(id,v)|s.settings.rows.iter().any(|r|&r.cap.id==id && &r.requested!=v)).then_some(profile)
-            });
-            if let Some(profile)=desired {
+            let desired=state.lock().ok().and_then(|s| pending_input_profile(&s, published_input.as_ref()));
+            if let Some((revision,profile))=desired {
                 match client.import_profile(&profile,REQUEST_TIMEOUT) {
-                    Ok(_)=>{refresh_full_state(state,client);if let Ok(mut s)=state.lock(){s.input_error.clear();}},
+                    Ok(_)=>{*published_input=Some((revision,profile));refresh_full_state(state,client);if let Ok(mut s)=state.lock(){s.input_error.clear();}},
                     Err(e)=>{if let Ok(mut s)=state.lock(){s.input_error=e.to_string();}},
                 }
             }
@@ -324,6 +326,16 @@ fn ready_session(state: &SharedState, rx: &Receiver<SettingsCommand>, client: &m
     }
 }
 
+/// Import only a new local profile intent, not every mismatch with runtime.
+/// Otherwise direct settings/profile imports get silently reverted every 2s.
+fn pending_input_profile(s: &crate::app::AppState, published: Option<&(u64,Json)>) -> Option<(u64,Json)> {
+    let profile=s.gestures.driver_profile();
+    if published==Some(&(s.input_profile_revision,profile.clone())) || !s.settings.edits.is_empty() {return None;}
+    let settings=profile["settings"].as_object()?;
+    if settings.keys().any(|id|!s.settings.rows.iter().any(|r|&r.cap.id==id)) {return None;}
+    Some((s.input_profile_revision,profile))
+}
+
 fn handle_command(state: &SharedState, client: &mut SettingsClient, cmd: SettingsCommand) {
     let note = |state: &SharedState, id: &str, ok: bool, text: String| {
         if let Ok(mut s) = state.lock() {
@@ -332,6 +344,10 @@ fn handle_command(state: &SharedState, client: &mut SettingsClient, cmd: Setting
         }
     };
     let outcome = match cmd {
+        SettingsCommand::SetUi { id, value, revision } => {
+            handle_command(state, client, SettingsCommand::Set { id: id.clone(), value, reply: None });
+            finish_ui_edit(state, &id, revision);
+        }
         SettingsCommand::Set { id, value, reply } => {
             let result = client.set(&id, &value, REQUEST_TIMEOUT);
             match &result {
@@ -512,12 +528,20 @@ fn go_offline(state: &SharedState, e: &ClientError) {
 /// While not Ready, every queued command is answered with the current
 /// transport failure instead of being silently dropped. UI callers ignore
 /// the reply (state shows offline); REST callers get a clean error status.
-fn answer_offline_commands(rx: &Receiver<SettingsCommand>) {
+fn answer_offline_commands(state: &SharedState, rx: &Receiver<SettingsCommand>) {
     loop {
         match rx.try_recv() {
             Ok(cmd) => {
                 let offline = || ClientError::Offline("driver settings are not connected".into());
                 match cmd {
+                    SettingsCommand::SetUi { id, revision, .. } => {
+                        finish_ui_edit(state, &id, revision);
+                        if let Ok(mut s) = state.lock() {
+                            s.settings.last_result = Some(SettingsOpResult {
+                                id, ok: false, text: offline().to_string(), at: Instant::now(),
+                            });
+                        }
+                    }
                     SettingsCommand::Set { reply, .. }
                     | SettingsCommand::ResetDefaults { reply }
                     | SettingsCommand::SetPreset { reply, .. }
@@ -545,6 +569,33 @@ fn answer_offline_commands(rx: &Receiver<SettingsCommand>) {
 // driver over real TCP: the same SettingsClient/production loop the bridge
 // runs, driven through every state-machine transition (ready, drop, stale,
 // reconnect, offline commands, unsolicited broadcasts).
+
+/// Register intent and enqueue under the SAME lock. Otherwise concurrent UI /
+/// REST callers could assign revisions A<B but send B before A, persisting the
+/// older edit last. The unbounded std channel send does not block on the worker.
+pub fn enqueue_ui_edit(state: &SharedState, tx: &Sender<SettingsCommand>, id: &str, value: Json) -> Result<(), String> {
+    let mut s=state.lock().map_err(|_|"bridge state unavailable".to_string())?;
+    if s.settings.status!=SettingsConnStatus::Ready || s.settings.stale {
+        return Err("driver settings are not connected".into());
+    }
+    s.settings.edit_revision+=1;
+    let revision=s.settings.edit_revision;
+    s.settings.edits.insert(id.to_string(),(revision,value.clone()));
+    if tx.send(SettingsCommand::SetUi{id:id.to_string(),value,revision}).is_err() {
+        s.settings.edits.remove(id);
+        return Err("settings worker unavailable".into());
+    }
+    Ok(())
+}
+
+/// Retire only this intent. An ack/error for A must not clear later edit B.
+pub fn finish_ui_edit(state: &SharedState, id: &str, revision: u64) {
+    if let Ok(mut s) = state.lock() {
+        if s.settings.edits.get(id).is_some_and(|(r, _)| *r == revision) {
+            s.settings.edits.remove(id);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -574,6 +625,30 @@ mod tests {
             options: Vec::new(),
             depends_on: None,
         }
+    }
+
+    #[test]
+    fn input_sync_does_not_reassert_old_profile_over_explicit_driver_edits() {
+        let mut s=crate::app::AppState::default();
+        let profile=s.gestures.driver_profile();
+        // No capability support means never import an unsupported projection.
+        assert!(pending_input_profile(&s,None).is_none());
+        for id in profile["settings"].as_object().unwrap().keys() {
+            s.settings.rows.extend(join_rows(&[int_cap(id,ApplyMode::Hot)],&[]));
+        }
+        let published=(s.input_profile_revision,profile.clone());
+        assert_eq!(pending_input_profile(&s,None),Some(published.clone()));
+        // An external set/import changes requested values. Reconnect also keeps
+        // the published marker: neither constitutes a new local profile edit.
+        for row in &mut s.settings.rows {row.requested=json!("external choice");}
+        assert!(pending_input_profile(&s,Some(&published)).is_none());
+        s.input_profile_revision+=1; // reapplying the same preset is explicit
+        assert!(pending_input_profile(&s,Some(&published)).is_some());
+        s.input_profile_revision-=1;
+        s.gestures.full=!s.gestures.full;
+        assert!(pending_input_profile(&s,Some(&published)).is_some());
+        s.settings.edits.insert("input.full_tracking".into(),(1,json!(false)));
+        assert!(pending_input_profile(&s,Some(&published)).is_none());
     }
 
     #[test]
