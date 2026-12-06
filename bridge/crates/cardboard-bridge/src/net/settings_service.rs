@@ -561,6 +561,33 @@ fn answer_offline_commands(state: &SharedState, rx: &Receiver<SettingsCommand>) 
 // runs, driven through every state-machine transition (ready, drop, stale,
 // reconnect, offline commands, unsolicited broadcasts).
 
+/// Register intent and enqueue under the SAME lock. Otherwise concurrent UI /
+/// REST callers could assign revisions A<B but send B before A, persisting the
+/// older edit last. The unbounded std channel send does not block on the worker.
+pub fn enqueue_ui_edit(state: &SharedState, tx: &Sender<SettingsCommand>, id: &str, value: Json) -> Result<(), String> {
+    let mut s=state.lock().map_err(|_|"bridge state unavailable".to_string())?;
+    if s.settings.status!=SettingsConnStatus::Ready || s.settings.stale {
+        return Err("driver settings are not connected".into());
+    }
+    s.settings.edit_revision+=1;
+    let revision=s.settings.edit_revision;
+    s.settings.edits.insert(id.to_string(),(revision,value.clone()));
+    if tx.send(SettingsCommand::SetUi{id:id.to_string(),value,revision}).is_err() {
+        s.settings.edits.remove(id);
+        return Err("settings worker unavailable".into());
+    }
+    Ok(())
+}
+
+/// Retire only this intent. An ack/error for A must not clear later edit B.
+pub fn finish_ui_edit(state: &SharedState, id: &str, revision: u64) {
+    if let Ok(mut s) = state.lock() {
+        if s.settings.edits.get(id).is_some_and(|(r, _)| *r == revision) {
+            s.settings.edits.remove(id);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1093,14 +1120,5 @@ mod tests {
             wait_until(|| state.lock().unwrap().settings.status == SettingsConnStatus::Ready, Duration::from_secs(20)),
             "never recovered after the driver was updated"
         );
-    }
-}
-
-/// Retire only this intent. An ack/error for A must not clear later edit B.
-pub fn finish_ui_edit(state: &SharedState, id: &str, revision: u64) {
-    if let Ok(mut s) = state.lock() {
-        if s.settings.edits.get(id).is_some_and(|(r, _)| *r == revision) {
-            s.settings.edits.remove(id);
-        }
     }
 }

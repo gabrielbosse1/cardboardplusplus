@@ -1146,23 +1146,10 @@ impl AppCore {
                 self.note_settings_rejection(id, reason);
             }
             Some(Ok(value)) => {
-                let revision = {
-                    let Ok(mut s) = self.state.lock() else { return };
-                    if s.settings.status != crate::app::SettingsConnStatus::Ready || s.settings.stale {
-                        drop(s);
-                        self.note_settings_rejection(id, "driver settings are not connected".into());
-                        return;
-                    }
-                    s.settings.edit_revision += 1;
-                    let revision = s.settings.edit_revision;
-                    s.settings.edits.insert(id.to_string(), (revision, value.clone()));
-                    revision
-                };
-                if self.settings_tx.send(crate::net::settings_service::SettingsCommand::SetUi {
-                    id: id.to_string(), value, revision,
-                }).is_err() {
-                    crate::net::settings_service::finish_ui_edit(&self.state, id, revision);
-                    self.note_settings_rejection(id, "settings worker unavailable".into());
+                if let Err(reason) = crate::net::settings_service::enqueue_ui_edit(
+                    &self.state, &self.settings_tx, id, value,
+                ) {
+                    self.note_settings_rejection(id, reason);
                 }
             }
         }

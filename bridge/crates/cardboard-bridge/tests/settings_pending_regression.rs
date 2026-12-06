@@ -396,11 +396,7 @@ fn missing_ack_is_reported_and_authoritative_state_reconciles_the_row() {
 
 
 fn ui_set(state:&SharedState, tx:&mpsc::Sender<SettingsCommand>, id:&str, value:Json) {
-    let mut s=state.lock().unwrap();
-    s.settings.edit_revision+=1;
-    let revision=s.settings.edit_revision;
-    s.settings.edits.insert(id.into(),(revision,value.clone()));
-    tx.send(SettingsCommand::SetUi{id:id.into(),value,revision}).unwrap();
+    cardboard_bridge::net::settings_service::enqueue_ui_edit(state,tx,id,value).unwrap();
 }
 fn visible(state:&SharedState,id:&str)->(String,bool) {
     let s=state.lock().unwrap();
@@ -449,4 +445,21 @@ fn old_completion_never_clears_newer_intent_even_for_same_value() {
     assert_eq!(state.lock().unwrap().settings.edits[STREAM].0,2);
     cardboard_bridge::net::settings_service::finish_ui_edit(&state,STREAM,2);
     assert!(state.lock().unwrap().settings.edits.is_empty());
+}
+
+#[test]
+fn simultaneous_ui_callers_persist_in_revision_order() {
+    let driver=scripted_driver();let (state,tx)=start(&driver);
+    driver.cfg.delay_ms.store(150,Ordering::SeqCst);
+    let barrier=Arc::new(std::sync::Barrier::new(2));
+    let mut threads=Vec::new();
+    for value in [2048,2304] {
+        let state=state.clone();let tx=tx.clone();let barrier=barrier.clone();
+        threads.push(std::thread::spawn(move||{barrier.wait();ui_set(&state,&tx,STREAM,json!(value));}));
+    }
+    for t in threads {t.join().unwrap();}
+    let latest=visible(&state,STREAM).0;
+    assert!(wait_until(||state.lock().unwrap().settings.edits.is_empty(),Duration::from_secs(6)));
+    assert_eq!(visible(&state,STREAM).0,latest);
+    assert_eq!(row(&state,STREAM).0.to_string(),latest);
 }

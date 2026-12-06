@@ -23,7 +23,7 @@ closing still traverses the destroyed parent.
 Selections now enter a function on the **surviving owner** while the popup is
 alive. That function validates/snapshots the choice, dismisses the popup, and
 emits the value from its own context. No popup-row expression runs after
- dismissal. The separate resolution popup had the same lifetime bug and uses
+dismissal. The separate resolution popup had the same lifetime bug and uses
 its surviving button owner. The keyboard helpers do not dismiss popups and did
 not exercise the failure. The existing tests only used those helpers.
 
