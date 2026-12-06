@@ -195,6 +195,9 @@ pub fn value_text(value: &Json) -> String {
 }
 
 fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u16) {
+    // Remember what Bridge has explicitly published, including across reconnects.
+    // Runtime divergence is not itself a new Controls-tab intent.
+    let mut published_input = None;
     loop {
         set_status(state, SettingsConnStatus::Connecting);
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -271,7 +274,7 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             ));
         }
 
-        if ready_session(state, rx, &mut client).is_err() {
+        if ready_session(state, rx, &mut client, &mut published_input).is_err() {
             // Session ended with a transport failure: mark stale + offline
             // and reconnect.
             go_offline(state, &ClientError::ConnectionLost("session ended".into()));
@@ -282,19 +285,15 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
 
 /// Ready-state session: answers commands, folds broadcasts, refreshes state
 /// periodically. Returns Err when the transport dies.
-fn ready_session(state: &SharedState, rx: &Receiver<SettingsCommand>, client: &mut SettingsClient) -> Result<(), ClientError> {
+fn ready_session(state: &SharedState, rx: &Receiver<SettingsCommand>, client: &mut SettingsClient, published_input: &mut Option<(u64, Json)>) -> Result<(), ClientError> {
     let mut last_refresh = Instant::now();
     let mut input_attempt=Instant::now()-Duration::from_secs(3);
     loop {
         if input_attempt.elapsed()>=Duration::from_secs(2) {
-            let desired=state.lock().ok().and_then(|s| {
-                let profile=s.gestures.driver_profile();let settings=profile["settings"].as_object()?;
-                if settings.keys().any(|id|!s.settings.rows.iter().any(|r|&r.cap.id==id)) {return None;}
-                settings.iter().any(|(id,v)|s.settings.rows.iter().any(|r|&r.cap.id==id && &r.requested!=v)).then_some(profile)
-            });
-            if let Some(profile)=desired {
+            let desired=state.lock().ok().and_then(|s| pending_input_profile(&s, published_input.as_ref()));
+            if let Some((revision,profile))=desired {
                 match client.import_profile(&profile,REQUEST_TIMEOUT) {
-                    Ok(_)=>{refresh_full_state(state,client);if let Ok(mut s)=state.lock(){s.input_error.clear();}},
+                    Ok(_)=>{*published_input=Some((revision,profile));refresh_full_state(state,client);if let Ok(mut s)=state.lock(){s.input_error.clear();}},
                     Err(e)=>{if let Ok(mut s)=state.lock(){s.input_error=e.to_string();}},
                 }
             }
@@ -325,6 +324,16 @@ fn ready_session(state: &SharedState, rx: &Receiver<SettingsCommand>, client: &m
             last_refresh = Instant::now();
         }
     }
+}
+
+/// Import only a new local profile intent, not every mismatch with runtime.
+/// Otherwise direct settings/profile imports get silently reverted every 2s.
+fn pending_input_profile(s: &crate::app::AppState, published: Option<&(u64,Json)>) -> Option<(u64,Json)> {
+    let profile=s.gestures.driver_profile();
+    if published==Some(&(s.input_profile_revision,profile.clone())) || !s.settings.edits.is_empty() {return None;}
+    let settings=profile["settings"].as_object()?;
+    if settings.keys().any(|id|!s.settings.rows.iter().any(|r|&r.cap.id==id)) {return None;}
+    Some((s.input_profile_revision,profile))
 }
 
 fn handle_command(state: &SharedState, client: &mut SettingsClient, cmd: SettingsCommand) {
@@ -616,6 +625,30 @@ mod tests {
             options: Vec::new(),
             depends_on: None,
         }
+    }
+
+    #[test]
+    fn input_sync_does_not_reassert_old_profile_over_explicit_driver_edits() {
+        let mut s=crate::app::AppState::default();
+        let profile=s.gestures.driver_profile();
+        // No capability support means never import an unsupported projection.
+        assert!(pending_input_profile(&s,None).is_none());
+        for id in profile["settings"].as_object().unwrap().keys() {
+            s.settings.rows.extend(join_rows(&[int_cap(id,ApplyMode::Hot)],&[]));
+        }
+        let published=(s.input_profile_revision,profile.clone());
+        assert_eq!(pending_input_profile(&s,None),Some(published.clone()));
+        // An external set/import changes requested values. Reconnect also keeps
+        // the published marker: neither constitutes a new local profile edit.
+        for row in &mut s.settings.rows {row.requested=json!("external choice");}
+        assert!(pending_input_profile(&s,Some(&published)).is_none());
+        s.input_profile_revision+=1; // reapplying the same preset is explicit
+        assert!(pending_input_profile(&s,Some(&published)).is_some());
+        s.input_profile_revision-=1;
+        s.gestures.full=!s.gestures.full;
+        assert!(pending_input_profile(&s,Some(&published)).is_some());
+        s.settings.edits.insert("input.full_tracking".into(),(1,json!(false)));
+        assert!(pending_input_profile(&s,Some(&published)).is_none());
     }
 
     #[test]

@@ -1417,6 +1417,7 @@ impl AppCore {
                 s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
                 s.gestures=store;
             }
+            s.input_profile_revision+=1;
             s.input_error.clear();
             return Ok(());
         }
