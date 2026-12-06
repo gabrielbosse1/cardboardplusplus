@@ -595,4 +595,32 @@ mod fixture_tests {
         let mut nan=p;nan[8].x=f32::NAN;assert!(obs_of(&nan).is_none());
     }
 
+    #[test]
+    fn selected_tip_pinches_hold_through_landmark_jitter_at_all_sizes_and_rotations() {
+        for (tip,source) in [(8,0),(12,6),(16,7),(20,8)] {
+            for size in [0.5,1.,2.] {
+                for angle in [0f32,1.2,3.1] {
+                    let pose=|distance:f32| {
+                        let mut p=open_hand();let target=p[tip];
+                        p[4]=Landmark{z:target.z+distance*0.075,..target};
+                        p.map(|v|Landmark{x:size*(angle.cos()*v.x-angle.sin()*v.y),
+                            y:size*(angle.sin()*v.x+angle.cos()*v.y),z:size*v.z})
+                    };
+                    let mut store=GestureStore::defaults();
+                    store.bindings[0][0]=Binding{conds:[Cond::new(source,70),Cond::OFF,Cond::OFF,Cond::OFF],debounce_ms:30,..Binding::unbound()};
+                    let mut e=Evaluator::new(1);
+                    e.evaluate(&store,0,obs_of(&pose(0.5)),0);
+                    e.evaluate(&store,0,obs_of(&pose(0.5)),33);
+                    e.evaluate(&store,0,obs_of(&pose(0.18)),66);
+                    assert_ne!(e.evaluate(&store,0,obs_of(&pose(0.18)),99).buttons&4,0);
+                    for (i,d) in [0.21,0.24,0.27].into_iter().enumerate() {
+                        assert_ne!(e.evaluate(&store,0,obs_of(&pose(d)),132+i as u64*33).buttons&4,0,"hysteresis must absorb tip jitter");
+                    }
+                    e.evaluate(&store,0,obs_of(&pose(0.35)),231);
+                    assert_eq!(e.evaluate(&store,0,obs_of(&pose(0.35)),264).buttons&4,0);
+                }
+            }
+        }
+    }
+
 }

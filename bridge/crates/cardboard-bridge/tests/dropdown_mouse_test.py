@@ -75,6 +75,10 @@ with tempfile.TemporaryDirectory() as tmp:
         picks.append(ident)
         # Synchronous backend push can rebuild popup models. It must get the
         # snapshotted ID, never a default struct from the closed repeater.
+        # The pre-fix popup can emit a default/empty ID. Record it, but never
+        # throw across the Python/Slint callback boundary (PyO3 aborts there).
+        if ident not in state["ids"]:
+            return
         win.index = state["ids"].index(ident)
         win.items = slint.ListModel([dict(id=v, label=v or "System default", detail="", enabled=True)
                                     for v in state["ids"]])
