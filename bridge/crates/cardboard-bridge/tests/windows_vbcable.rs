@@ -268,10 +268,14 @@ impl Verdict {
         // At most one segment in ten may miss the floor: a scheduling stall
         // longer than the jitter buffer inserts a short silence (counted as
         // an underrun), which breaks the correlation of that one segment.
-        // Any change to the waveform itself fails many segments.
+        // Any change to the waveform itself fails many segments. Short
+        // recordings still get one bad segment: `good * 10 >= len * 9`
+        // allows zero bad segments below ten segments (7/8 = 87.5% fails),
+        // rejecting the single-stall case this comment tolerates.
         let good = self.segments.iter().filter(|&&c| c >= floor).count();
+        let allowed_bad = (self.segments.len() / 10).max(1);
         assert!(
-            good * 10 >= self.segments.len() * 9,
+            good >= self.segments.len() - allowed_bad,
             "{label}: signal integrity failed: {:?}",
             self.segments
         );
