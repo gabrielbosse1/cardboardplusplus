@@ -34,9 +34,13 @@ def mul(a, b):
 
 
 def qnorm(q):
-    n = math.sqrt(sum(v * v for v in q))
+    n = math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
     q = [v / n for v in q]
     return [-v for v in q] if q[0] < 0 else q
+
+
+def clean_zero(v: float, digits: int) -> float:
+    return round(v, digits) + 0.0
 
 
 def rot_vec(q, v):
@@ -80,8 +84,8 @@ def generate(src: str) -> str:
 
         rows = []
         for i in range(31):
-            px, py, pz = rel_pos[i]
-            qw, qx, qy, qz = rel_rot[i]
+            px, py, pz = (clean_zero(v, 6) for v in rel_pos[i])
+            qw, qx, qy, qz = (clean_zero(v, 7) for v in rel_rot[i])
             rows.append(
                 f"    {{{{{px: .6f}f, {py: .6f}f, {pz: .6f}f}}, {{{qw: .7f}f, {qx: .7f}f, {qy: .7f}f, {qz: .7f}f}}}},"
             )

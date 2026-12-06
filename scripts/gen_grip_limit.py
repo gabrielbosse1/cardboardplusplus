@@ -50,9 +50,13 @@ def vec_const(name):
 
 
 def qnorm(q):
-    l = math.sqrt(sum(x * x for x in q))
+    l = math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
     q = [x / l for x in q]
     return [-x for x in q] if q[0] < 0 else q
+
+
+def clean_zero(v, digits):
+    return round(v, digits) + 0.0
 
 
 POS_L, POS_R = table("BIND_POS_LEFT"), table("BIND_POS_RIGHT")
@@ -109,7 +113,7 @@ def cross(a, b):
 
 
 def dot(a, b):
-    return sum(a[i] * b[i] for i in range(3))
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
 def norm(v):
@@ -211,7 +215,7 @@ def q_from_to(f, t):
         return [1.0, 0.0, 0.0, 0.0]
     v = cross(f, t)
     q = [1.0 + d, v[0], v[1], v[2]]
-    l = math.sqrt(sum(x * x for x in q))
+    l = math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
     return [x / l for x in q]
 
 
@@ -323,9 +327,11 @@ for side, data in (("LEFT", L), ("RIGHT", R)):
     lines.append(f"// {side}: 31 parent-space transforms, index 0 = root at identity.")
     lines.append(f"static const GripLimitBone kGripLimit{side.capitalize()}[31] = {{")
     for p, r in data:
+        p6 = [clean_zero(v, 6) for v in p]
+        r7 = [clean_zero(v, 7) for v in r]
         lines.append(
             "    { { %.6ff, %.6ff, %.6ff }, { %.7ff, %.7ff, %.7ff, %.7ff } },"
-            % (p[0], p[1], p[2], r[0], r[1], r[2], r[3])
+            % (p6[0], p6[1], p6[2], r7[0], r7[1], r7[2], r7[3])
         )
     lines.append("};")
     lines.append("")
