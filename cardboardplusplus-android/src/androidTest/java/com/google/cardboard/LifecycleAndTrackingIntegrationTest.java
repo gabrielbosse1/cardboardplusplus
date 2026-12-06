@@ -317,8 +317,17 @@ public class LifecycleAndTrackingIntegrationTest {
                 } catch (Exception ignored) {
                 }
             }
-            streamer.stop();
+            try {
+                yuvReader.setOnImageAvailableListener(null, null);
+            } catch (RuntimeException ignored) {
+            }
             readerThread.quitSafely();
+            try {
+                readerThread.join(3000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            streamer.stop();
             try {
                 yuvReader.close();
             } catch (RuntimeException ignored) {

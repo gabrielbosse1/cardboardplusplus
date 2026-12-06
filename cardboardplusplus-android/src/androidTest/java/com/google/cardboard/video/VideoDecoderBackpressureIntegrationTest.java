@@ -12,6 +12,7 @@ import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
 import android.view.Surface;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
@@ -19,11 +20,11 @@ import org.junit.runner.RunWith;
 
 /**
  * A/B-measures the non-keyframe dequeue policy on the emulator: the same
- * synthetic H.264 burst is fed to two decoders, one with the 0 us wait that
- * drops a frame whenever the input pool is momentarily empty and one with the
- * production bounded wait that retries while the codec drains. Emulator
- * software-codec timings are CI evidence only; real-device behavior still
- * needs on-device confirmation.
+ * synthetic H.264 burst is fed unpaced to two decoders, one with the 0 us wait
+ * that drops a frame whenever the input pool is momentarily empty and one with
+ * the production bounded wait that retries while the codec drains. Runs one
+ * warmup pass plus three counterbalanced paired rounds and compares medians so
+ * transient hypervisor vCPU preemptions on CI runners do not skew one arm.
  */
 @RunWith(AndroidJUnit4.class)
 public class VideoDecoderBackpressureIntegrationTest {
@@ -31,6 +32,7 @@ public class VideoDecoderBackpressureIntegrationTest {
     private static final int TEST_W = 320;
     private static final int TEST_H = 180;
     private static final int FRAMES = 40;
+    private static final int ROUNDS = 3;
     private static final long A_B_DROP_SLACK = 2;
 
     private static final class DecoderBench {
@@ -45,6 +47,12 @@ public class VideoDecoderBackpressureIntegrationTest {
         }
     }
 
+    private static long median(long[] samples) {
+        long[] copy = samples.clone();
+        Arrays.sort(copy);
+        return copy[copy.length / 2];
+    }
+
     @Test
     public void boundedNonKeyDequeueWaitDoesNotQueueFewerFramesThanZeroWait() throws Exception {
         List<byte[]> stream =
@@ -53,8 +61,12 @@ public class VideoDecoderBackpressureIntegrationTest {
         assertTrue("synthetic stream must contain the burst frames", stream.size() >= FRAMES);
 
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        final long[] zeroWaitStats = new long[3];
-        final long[] boundedWaitStats = new long[3];
+        final long[] zeroDrops = new long[ROUNDS];
+        final long[] zeroQueued = new long[ROUNDS];
+        final long[] zeroDecoded = new long[ROUNDS];
+        final long[] boundedDrops = new long[ROUNDS];
+        final long[] boundedQueued = new long[ROUNDS];
+        final long[] boundedDecoded = new long[ROUNDS];
 
         Thread glThread = new Thread(() -> {
             EGLDisplay dpy = EGL14.EGL_NO_DISPLAY;
@@ -84,24 +96,38 @@ public class VideoDecoderBackpressureIntegrationTest {
                 pbuf = EGL14.eglCreatePbufferSurface(dpy, cfgs[0], pbufAttrs, 0);
                 assertTrue(EGL14.eglMakeCurrent(dpy, pbuf, pbuf, ctx));
 
-                DecoderBench zero = runBurst(stream, 0L);
-                DecoderBench bounded = runBurst(stream, 3000L);
-                zeroWaitStats[0] = zero.drops;
-                zeroWaitStats[1] = zero.queued;
-                zeroWaitStats[2] = zero.decoded;
-                boundedWaitStats[0] = bounded.drops;
-                boundedWaitStats[1] = bounded.queued;
-                boundedWaitStats[2] = bounded.decoded;
+                // Warm up Codec2 / media.swcodec and ART JIT before timed A/B rounds.
+                runBurst(stream, 3000L);
+
+                for (int r = 0; r < ROUNDS; r++) {
+                    DecoderBench zero;
+                    DecoderBench bounded;
+                    if ((r & 1) == 0) {
+                        zero = runBurst(stream, 0L);
+                        bounded = runBurst(stream, 3000L);
+                    } else {
+                        bounded = runBurst(stream, 3000L);
+                        zero = runBurst(stream, 0L);
+                    }
+                    zeroDrops[r] = zero.drops;
+                    zeroQueued[r] = zero.queued;
+                    zeroDecoded[r] = zero.decoded;
+                    boundedDrops[r] = bounded.drops;
+                    boundedQueued[r] = bounded.queued;
+                    boundedDecoded[r] = bounded.decoded;
+                }
             } catch (Throwable t) {
                 failure.set(t);
             } finally {
-                if (pbuf != EGL14.EGL_NO_SURFACE) {
-                    EGL14.eglDestroySurface(dpy, pbuf);
-                }
-                if (ctx != EGL14.EGL_NO_CONTEXT) {
-                    EGL14.eglDestroyContext(dpy, ctx);
-                }
                 if (dpy != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglMakeCurrent(
+                            dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                    if (pbuf != EGL14.EGL_NO_SURFACE) {
+                        EGL14.eglDestroySurface(dpy, pbuf);
+                    }
+                    if (ctx != EGL14.EGL_NO_CONTEXT) {
+                        EGL14.eglDestroyContext(dpy, ctx);
+                    }
                     EGL14.eglTerminate(dpy);
                 }
             }
@@ -112,26 +138,33 @@ public class VideoDecoderBackpressureIntegrationTest {
             throw new AssertionError("backpressure A/B failed", failure.get());
         }
 
+        long medZeroDrops = median(zeroDrops);
+        long medZeroQueued = median(zeroQueued);
+        long medZeroDecoded = median(zeroDecoded);
+        long medBoundedDrops = median(boundedDrops);
+        long medBoundedQueued = median(boundedQueued);
+        long medBoundedDecoded = median(boundedDecoded);
+
         System.out.printf(
                 "dequeue A/B: zeroWait drops=%d queued=%d decoded=%d | "
                         + "boundedWait drops=%d queued=%d decoded=%d%n",
-                zeroWaitStats[0], zeroWaitStats[1], zeroWaitStats[2],
-                boundedWaitStats[0], boundedWaitStats[1], boundedWaitStats[2]);
+                medZeroDrops, medZeroQueued, medZeroDecoded,
+                medBoundedDrops, medBoundedQueued, medBoundedDecoded);
 
-        assertTrue("zero-wait decoder must decode frames", zeroWaitStats[2] > 0);
-        assertTrue("bounded-wait decoder must decode frames", boundedWaitStats[2] > 0);
+        assertTrue("zero-wait decoder must decode frames", medZeroDecoded > 0);
+        assertTrue("bounded-wait decoder must decode frames", medBoundedDecoded > 0);
         assertTrue("bounded wait must not queue fewer frames than the 0 us wait (queued zero="
-                        + zeroWaitStats[1] + " bounded=" + boundedWaitStats[1] + ")",
-                boundedWaitStats[1] + A_B_DROP_SLACK >= zeroWaitStats[1]);
+                        + medZeroQueued + " bounded=" + medBoundedQueued + ")",
+                medBoundedQueued + A_B_DROP_SLACK >= medZeroQueued);
         assertTrue("bounded wait must not drop more frames than the 0 us wait (drops zero="
-                        + zeroWaitStats[0] + " bounded=" + boundedWaitStats[0] + ")",
-                boundedWaitStats[0] <= zeroWaitStats[0] + A_B_DROP_SLACK);
+                        + medZeroDrops + " bounded=" + medBoundedDrops + ")",
+                medBoundedDrops <= medZeroDrops + A_B_DROP_SLACK);
     }
 
     /**
-     * Feeds the whole stream at a pace faster than the codec drains it,
-     * releasing one output buffer per few feeds, then drains fully and
-     * reports the drop/queue/decode counters.
+     * Feeds the whole stream back-to-back faster than the codec drains its
+     * input pool while keeping output buffers drained, then drains remaining
+     * decoded frames and reports drop/queue/decode counters.
      */
     private static DecoderBench runBurst(List<byte[]> stream, long nonKeyTimeoutUs)
             throws Exception {
@@ -154,10 +187,9 @@ public class VideoDecoderBackpressureIntegrationTest {
             for (int i = 0; i < FRAMES; i++) {
                 decoder.feedFrame(stream.get(i));
                 fed++;
-                if (i % 3 == 2) {
+                if ((i & 1) == 1) {
                     decoder.drainWithoutRender();
                 }
-                Thread.sleep(2L);
             }
             drainFully(decoder);
             long dropped = decoder.getInputFramesDroppedNoBuffer();
@@ -171,23 +203,41 @@ public class VideoDecoderBackpressureIntegrationTest {
             decoder.release();
             surface.release();
             st.release();
+            GLES20.glDeleteTextures(1, texIds, 0);
         }
     }
 
     private static void drainFully(VideoDecoder decoder) throws Exception {
-        long deadline = System.currentTimeMillis() + 5000L;
+        long queued = decoder.getInputFramesQueued();
+        if (queued <= 0) {
+            return;
+        }
+        long nowMs = System.currentTimeMillis();
+        long firstFrameDeadline = nowMs + 2000L;
+        long totalDeadline = nowMs + 5000L;
         long lastDecoded = -1;
-        while (System.currentTimeMillis() < deadline) {
+        int idlePolls = 0;
+        while (System.currentTimeMillis() < totalDeadline) {
             decoder.drainWithoutRender();
-            long now = decoder.getCodecDecodedFrames();
-            if (now == lastDecoded) {
-                Thread.sleep(20L);
-                now = decoder.getCodecDecodedFrames();
-                if (now == lastDecoded) {
+            long decoded = decoder.getCodecDecodedFrames();
+            if (decoded >= queued) {
+                return;
+            }
+            if (decoded == 0 && System.currentTimeMillis() < firstFrameDeadline) {
+                Thread.sleep(10L);
+                continue;
+            }
+            if (decoded == lastDecoded) {
+                idlePolls++;
+                if (idlePolls >= 3) {
                     return;
                 }
+                Thread.sleep(20L);
+            } else {
+                lastDecoded = decoded;
+                idlePolls = 0;
+                Thread.sleep(5L);
             }
-            lastDecoded = now;
         }
     }
 }

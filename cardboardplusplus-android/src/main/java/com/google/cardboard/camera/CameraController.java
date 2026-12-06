@@ -368,16 +368,22 @@ public class CameraController {
         }
         if (readerToClose != null) {
             try {
-                readerToClose.close();
+                readerToClose.setOnImageAvailableListener(null, null);
             } catch (Exception ignored) {
             }
         }
         if (threadToJoin != null) {
             threadToJoin.quitSafely();
             try {
-                threadToJoin.join(500);
+                threadToJoin.join(3000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            }
+        }
+        if (readerToClose != null) {
+            try {
+                readerToClose.close();
+            } catch (Exception ignored) {
             }
         }
         Surface surf = cameraSurface;

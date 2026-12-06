@@ -83,6 +83,7 @@ public class CameraStreamer implements CameraController.FrameCallback {
 
     private final AtomicReference<Image> pendingLatestImage = new AtomicReference<>(null);
     private final AtomicBoolean drainScheduled = new AtomicBoolean(false);
+    private final Object inFlightImageLock = new Object();
 
     private byte[] nv21Scratch;
     private byte[] yRowScratch;
@@ -171,9 +172,21 @@ public class CameraStreamer implements CameraController.FrameCallback {
         if (st != null) {
             st.quitSafely();
             try {
-                st.join(500);
+                st.join(3000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            }
+        }
+        // Synchronize with any in-flight YUV plane read so callers can safely
+        // close ImageReader immediately after stop() returns without unmapping
+        // an active GraphicBuffer.
+        synchronized (inFlightImageLock) {
+            Image leftover = pendingLatestImage.getAndSet(null);
+            if (leftover != null) {
+                try {
+                    leftover.close();
+                } catch (RuntimeException ignored) {
+                }
             }
         }
         Log.i(TAG, "Camera streamer stopped, sent=" + framesSent.get()
@@ -245,7 +258,8 @@ public class CameraStreamer implements CameraController.FrameCallback {
     @Override
     public boolean onFrame(Image image) {
         Handler handler = senderHandler;
-        if (!streaming || socket == null || pcAddress == null || handler == null || image == null) {
+        if (!shouldStream || !streaming || socket == null || pcAddress == null
+                || handler == null || image == null) {
             return false;
         }
         framesCaptured.incrementAndGet();
@@ -308,48 +322,52 @@ public class CameraStreamer implements CameraController.FrameCallback {
         InetAddress addr = pcAddress;
         long tStartNs = SystemClock.elapsedRealtimeNanos();
         long sensorTsNs = 0L;
-        int outW;
-        int outH;
-        byte[] nv21;
+        int outW = 0;
+        int outH = 0;
+        byte[] nv21 = null;
 
         // Extract and downscale to 256x192 immediately, then close the Camera2
         // Image before JPEG encoding and network I/O so ImageReader never starves.
-        try {
-            if (sock == null || sock.isClosed() || addr == null) {
-                return;
-            }
-            int srcW = image.getWidth();
-            int srcH = image.getHeight();
-            if (srcW <= 0 || srcH <= 0) {
-                return;
-            }
-            sensorTsNs = image.getTimestamp();
-            if (sensorTsNs > 0L && tStartNs >= sensorTsNs) {
-                acquireLatencyUs.recordNs(tStartNs - sensorTsNs);
-            }
-            outW = (srcW > TARGET_W) ? TARGET_W : (srcW & ~1);
-            outH = (srcH > TARGET_H) ? TARGET_H : (srcH & ~1);
-            if (outW < 2 || outH < 2) {
-                return;
-            }
-            Image.Plane[] planes = image.getPlanes();
-            nv21 = ensureNv21(outW * outH * 3 / 2);
-            ensureScaleScratch(
-                    srcW, outW, planes[0].getPixelStride(),
-                    planes[1].getPixelStride(), planes[2].getPixelStride());
-            scalePlanesToNv21(
-                    planes[0].getBuffer(), planes[0].getRowStride(), planes[0].getPixelStride(),
-                    planes[1].getBuffer(), planes[1].getRowStride(), planes[1].getPixelStride(),
-                    planes[2].getBuffer(), planes[2].getRowStride(), planes[2].getPixelStride(),
-                    srcW, srcH, outW, outH, nv21,
-                    yRowScratch, uRowScratch, vRowScratch, xTableY, xTableU, xTableV);
-        } catch (RuntimeException ex) {
-            DBG.w("Camera YUV extraction failed: " + ex.getMessage());
-            return;
-        } finally {
+        // Guarded by inFlightImageLock so stop() never returns while plane
+        // DirectByteBuffers backed by ImageReader GraphicBuffers are being read.
+        synchronized (inFlightImageLock) {
             try {
-                image.close();
-            } catch (RuntimeException ignored) {
+                if (!shouldStream || sock == null || sock.isClosed() || addr == null) {
+                    return;
+                }
+                int srcW = image.getWidth();
+                int srcH = image.getHeight();
+                if (srcW <= 0 || srcH <= 0) {
+                    return;
+                }
+                sensorTsNs = image.getTimestamp();
+                if (sensorTsNs > 0L && tStartNs >= sensorTsNs) {
+                    acquireLatencyUs.recordNs(tStartNs - sensorTsNs);
+                }
+                outW = (srcW > TARGET_W) ? TARGET_W : (srcW & ~1);
+                outH = (srcH > TARGET_H) ? TARGET_H : (srcH & ~1);
+                if (outW < 2 || outH < 2) {
+                    return;
+                }
+                Image.Plane[] planes = image.getPlanes();
+                nv21 = ensureNv21(outW * outH * 3 / 2);
+                ensureScaleScratch(
+                        srcW, outW, planes[0].getPixelStride(),
+                        planes[1].getPixelStride(), planes[2].getPixelStride());
+                scalePlanesToNv21(
+                        planes[0].getBuffer(), planes[0].getRowStride(), planes[0].getPixelStride(),
+                        planes[1].getBuffer(), planes[1].getRowStride(), planes[1].getPixelStride(),
+                        planes[2].getBuffer(), planes[2].getRowStride(), planes[2].getPixelStride(),
+                        srcW, srcH, outW, outH, nv21,
+                        yRowScratch, uRowScratch, vRowScratch, xTableY, xTableU, xTableV);
+            } catch (RuntimeException ex) {
+                DBG.w("Camera YUV extraction failed: " + ex.getMessage());
+                return;
+            } finally {
+                try {
+                    image.close();
+                } catch (RuntimeException ignored) {
+                }
             }
         }
 
