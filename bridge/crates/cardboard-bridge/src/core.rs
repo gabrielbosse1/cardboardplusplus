@@ -1378,11 +1378,12 @@ impl AppCore {
     /// Writes the edited binding (called by `set-gesture-target`).
     fn input_change(&self,change:impl FnOnce(&mut crate::gestures::GestureStore)) {
         if let Ok(mut s)=self.state.lock() {
-            let before=s.gestures.clone();change(&mut s.gestures);
-            if s.gestures!=before {
+            let before=s.gestures.clone();let mut next=before.clone();change(&mut next);
+            if next!=before {
+                next.preset="custom".into();
+                if let Err(e)=next.save() {s.input_error=e.to_string();return;}
                 s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
-                s.gestures.preset="custom".into();
-                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+                s.gestures=next;s.input_error.clear();
             }
         }
     }
@@ -1392,8 +1393,10 @@ impl AppCore {
     pub fn gesture_set_mirror(&self,on:bool) {self.input_change(|s|s.set_mirror(on));}
     pub fn gesture_reset(&self) {self.input_change(|s|s.reset_defaults());}
     pub fn input_undo(&self) {
-        if let Ok(mut s)=self.state.lock() {if let Some(old)=s.input_undo.pop() {s.gestures=old;
-            s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();}}
+        if let Ok(mut s)=self.state.lock() {if let Some(old)=s.input_undo.last() {
+            if let Err(e)=old.save() {s.input_error=e.to_string();return;}
+            s.gestures=s.input_undo.pop().expect("undo entry exists");s.input_error.clear();
+        }}
     }
     pub fn input_caps(&self,capacitive:bool,full:bool) {
         self.input_change(|s| {s.capacitive=capacitive;s.full=full;});
@@ -3184,12 +3187,18 @@ mod tests {
     #[test]
     fn profile_persistence_failure_is_not_reported_as_success() {
         let _dir=UserDirRedirect::new("profile-error");let core=AppCore::new();
+        core.input_preset_apply("glove_index").unwrap(); // creates an undo entry
         let before=core.input_ui().0;
         let path=bridge_core::paths::gesture_bindings_path();
         let _=std::fs::remove_file(&path);
         std::fs::create_dir_all(&path).unwrap(); // atomic replace cannot replace a directory
-        assert!(core.input_preset_apply("glove_index").is_err());
+        assert!(core.input_preset_apply("gesture_controller").is_err());
         assert_eq!(core.input_ui().0,before);
+        core.input_set_joystick(0,150,20,15,150);
+        assert_eq!(core.input_ui().0,before,"failed edit cannot publish an unsaved draft");
+        core.input_undo();
+        assert_eq!(core.input_ui().0,before,"failed Undo must retain working profile");
+        assert!(core.input_ui().4,"failed Undo must retain its undo entry");
         assert!(!core.input_ui().2.is_empty());
     }
 

@@ -54,8 +54,16 @@ path and are retained.
   Concurrent partial updates could each overwrite the other's fields. A shared
   transaction mutex now serializes that whole sequence (including AppCore
   clones), without holding the main state lock during disk IO.
+* The periodic input-profile sync imported the local projection every time
+  runtime differed, silently undoing direct settings/profile imports. It now
+  publishes new local intent only, retaining its publication marker across
+  reconnects. An explicit Apply revision still allows reapplying the same preset.
+  Pending UI edits postpone that sync rather than racing it.
+* Intent revision assignment and channel enqueue now share the state lock, so
+  concurrent callers cannot enqueue older revisions after newer ones.
 * Preset Apply/Save As could report success after failing to persist the applied
-  store. Apply now persists before publishing. Save As reports the explicit
+  store. Apply, binding edits and Undo now persist before publishing; a failed
+  Undo does not consume history. Save As reports the explicit
   partial outcome if saving the library succeeds but persisting activation
   fails. Disk errors remain visible; they are not disguised as successful
   selection or silently ignored.

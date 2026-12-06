@@ -18,7 +18,7 @@ impl Observation {
         let v = |a:usize,b:usize| [p[b].x-p[a].x,p[b].y-p[a].y,p[b].z-p[a].z];
         let len = |a:[f32;3]| a.iter().map(|x|x*x).sum::<f32>().sqrt();
         let scale = len(v(5,17));
-        if scale < 0.005 { return None; }
+        if !scale.is_finite() || scale < 0.005 { return None; }
         let mut s = [0.;12];
         // Conservative per-segment sanity bounds in palm-width units. A
         // collapsed/occluded finger must release its own sources, not disable
@@ -58,9 +58,10 @@ impl Observation {
         if !aspect.is_finite() || aspect <= 0. || image.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) { return None; }
         let span = |a:usize,b:usize| ((aspect*(image[a].x-image[b].x)).powi(2)+(image[a].y-image[b].y).powi(2)).sqrt();
         let scale = span(5,17).max(span(0,9));
-        if scale < 0.01 { return None; } // <1% frame: insufficient image detail
+        if !scale.is_finite() || scale < 0.01 { return None; } // <1% frame: insufficient image detail
         let mut center = [0.;2];
         for i in [0,5,9,13,17] { center[0] += aspect*image[i].x/5.; center[1] -= image[i].y/5.; }
+        if center.iter().any(|v|!v.is_finite()) {return None;}
         obs.palm = Some((center,scale));
         Some(obs)
     }
