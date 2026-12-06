@@ -1416,12 +1416,17 @@ impl AppCore {
             let store=crate::gestures::builtin_preset(name)
                 .map(Ok)
                 .unwrap_or_else(|| s.input_presets.get(name).ok_or_else(|| "unknown preset".to_string()))?;
-            let before=s.gestures.clone();
-            s.gestures=store;
-            if s.gestures!=before {
-                s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
-                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            // Persist before publishing the new profile. A disk failure must
+            // neither report "applied" nor replace the working in-memory one.
+            if let Err(e)=store.save() {
+                s.input_error=e.to_string(); return Err(s.input_error.clone());
             }
+            let before=s.gestures.clone();
+            if store!=before {
+                s.input_undo.push(before);if s.input_undo.len()>32 {s.input_undo.remove(0);}
+                s.gestures=store;
+            }
+            s.input_error.clear();
             return Ok(());
         }
         Err("state lock".into())
@@ -1440,11 +1445,16 @@ impl AppCore {
     pub fn input_preset_save_as(&self,name:&str)->Result<(),String> {
         let name=crate::gestures::valid_preset_name(name)?;
         if let Ok(mut s)=self.state.lock() {
-            let mut store=s.gestures.clone();store.preset=name.clone();
-            s.input_presets.upsert(store)?;
-            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
-            s.gestures.preset=name;
-            s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+            let mut store=s.gestures.clone();store.preset=name;
+            let mut library=s.input_presets.clone();
+            library.upsert(store.clone())?;
+            library.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            s.input_presets=library;
+            if let Err(e)=store.save() {
+                s.input_error=format!("preset saved, but activation could not be persisted: {e}");
+                return Err(s.input_error.clone());
+            }
+            s.gestures=store;s.input_error.clear();
             return Ok(());
         }
         Err("state lock".into())
@@ -1486,6 +1496,10 @@ impl AppCore {
         Err("state lock".into())
     }
     pub fn input_set_joystick(&self, clutch:i32, radius:i32, deadzone:i32, smoothing:i32, hold:i32) {
+        if smoothing<0 || hold<0 {
+            if let Ok(mut s)=self.state.lock() {s.input_error="invalid joystick timing".into();}
+            return;
+        }
         let config = crate::gestures::JoystickConfig {
             clutch, radius_pct:radius, deadzone_pct:deadzone,
             smoothing_ms:smoothing.max(0) as u32, hold_ms:hold.max(0) as u32,
@@ -3172,6 +3186,18 @@ mod tests {
         core.gesture_set(0,0,[4,-1,-1,-1,-1],[55,70,70,70,70]);
         assert_eq!(core.input_ui().0.preset,"custom");
         assert_eq!(PresetLibrary::load().get("comfortable"),Some(desired));
+    }
+
+    #[test]
+    fn profile_persistence_failure_is_not_reported_as_success() {
+        let _dir=UserDirRedirect::new("profile-error");let core=AppCore::new();
+        let before=core.input_ui().0;
+        let path=bridge_core::paths::gesture_bindings_path();
+        let _=std::fs::remove_file(&path);
+        std::fs::create_dir_all(&path).unwrap(); // atomic replace cannot replace a directory
+        assert!(core.input_preset_apply("glove_index").is_err());
+        assert_eq!(core.input_ui().0,before);
+        assert!(!core.input_ui().2.is_empty());
     }
 
 }

@@ -238,8 +238,15 @@ jobs:
       run: |
         # Fetch only the known pre-fix commit to prove the mouse path was broken.
         git fetch origin 0a76bef19b347ac3a6306dcbb8d21b83344d6b0c
-        xvfb-run -a python bridge/crates/cardboard-bridge/tests/dropdown_mouse_test.py --baseline-ref 0a76bef19b347ac3a6306dcbb8d21b83344d6b0c
-        xvfb-run -a python bridge/crates/cardboard-bridge/tests/dropdown_mouse_test.py
+        set +e
+        xvfb-run -a python bridge/crates/cardboard-bridge/tests/dropdown_mouse_test.py --baseline-ref 0a76bef19b347ac3a6306dcbb8d21b83344d6b0c 2>&1 | tee dropdown-baseline.log
+        baseline=${PIPESTATUS[0]}
+        xvfb-run -a python bridge/crates/cardboard-bridge/tests/dropdown_mouse_test.py 2>&1 | tee dropdown-mouse.log
+        fixed=${PIPESTATUS[0]}
+        for log in dropdown-baseline.log dropdown-mouse.log; do
+          tail -25 "$log" | paste -sd '|' | fold -w 3000 | head -5 | while IFS= read -r line; do echo "::notice title=$log::$line"; done
+        done
+        if [ "$baseline" -ne 0 ] || [ "$fixed" -ne 0 ]; then exit 1; fi
 
     - name: Render Controls evidence (EN/PT, both themes and window sizes)
       env:
@@ -252,7 +259,7 @@ jobs:
     - name: UI failure diagnostics through the checks API
       if: failure()
       run: |
-        for log in ui-runtime.log controls-render.log; do
+        for log in ui-runtime.log controls-render.log dropdown-baseline.log dropdown-mouse.log; do
           if [ -f "$log" ]; then
             tail -50 "$log" | head -40 | paste -sd '|' | fold -w 3000 | head -8 | while IFS= read -r line; do echo "::error::$line"; done
           fi

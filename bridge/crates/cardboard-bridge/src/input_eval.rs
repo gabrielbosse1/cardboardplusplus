@@ -20,15 +20,15 @@ impl Observation {
         let scale = len(v(5,17));
         if scale < 0.005 { return None; }
         let mut s = [0.;12];
-        for (source,tip) in [(0,8),(6,12),(7,16),(8,20)] {
-            s[source] = (1. - len(v(4,tip)) / (scale * 0.65)).clamp(0.,1.);
-        }
-        // Reject collapsed/implausibly long bones, including finite but
-        // occluded zero landmarks, rather than manufacturing button presses.
-        for base in [1,5,9,13,17] {
-            for j in base..base+3 {
-                let ratio = len(v(j,j+1))/scale;
-                if !(0.025..=2.0).contains(&ratio) { return None; }
+        // Conservative per-segment sanity bounds in palm-width units. A
+        // collapsed/occluded finger must release its own sources, not disable
+        // an unrelated finger. Two palm widths is beyond a plausible phalanx;
+        // 2.5% rejects effectively coincident points without needing tip curl.
+        let segment_ok = |a:usize,b:usize| (0.025..=2.0).contains(&(len(v(a,b))/scale));
+        let thumb_ok = (1..4).all(|j|segment_ok(j,j+1));
+        for (source,base) in [(0,5),(6,9),(7,13),(8,17)] {
+            if thumb_ok && (base..base+3).all(|j|segment_ok(j,j+1)) {
+                s[source] = (1. - len(v(4,base+3)) / (scale * 0.65)).clamp(0.,1.);
             }
         }
         let bend = |a: [f32;3], b: [f32;3]| {
@@ -39,10 +39,14 @@ impl Observation {
         // not required: independent ring/pinky DIP closure is uncomfortable.
         // 10° rejects near-straight noise; 80° is a comfortable full response.
         for (source,base) in [(1,5),(2,9),(3,13),(4,17)] {
-            s[source]=((bend(v(base,base+1),v(base+1,base+2)).to_degrees()-10.)/70.).clamp(0.,1.);
+            if segment_ok(base,base+1) && segment_ok(base+1,base+2) {
+                s[source]=((bend(v(base,base+1),v(base+1,base+2)).to_degrees()-10.)/70.).clamp(0.,1.);
+            }
         }
         // The thumb has a different joint chain; retain its two-joint curl.
-        s[5]=((bend(v(1,2),v(2,3))+bend(v(2,3),v(3,4)))/std::f32::consts::PI).clamp(0.,1.);
+        if thumb_ok {
+            s[5]=((bend(v(1,2),v(2,3))+bend(v(2,3),v(3,4)))/std::f32::consts::PI).clamp(0.,1.);
+        }
         // 9/10 are filled by the stateful clutch, never thumb-on-palm position.
 
         s[11]=s[2].min(s[3]).min(s[4]);
@@ -209,7 +213,8 @@ mod tests {
         let mut s=GestureStore::defaults();s.bindings[0][6]=Binding::analog(9);s.bindings[0][6].deadzone=20;
         let mut e=Evaluator::new(1);
         assert_eq!(e.evaluate(&s,0,obs(0.1),0).scalars[3],0.);
-        assert!((e.evaluate(&s,0,obs(-0.6),10).scalars[3]+0.5).abs()<1e-6);
+        let mut horizontal=Observation::default();horizontal.sources[9]=-0.6;
+        assert!((e.evaluate(&s,0,Some(horizontal),10).scalars[3]+0.5).abs()<1e-6);
         assert_eq!(e.evaluate(&s,0,obs(1.),400).buttons,0);
         assert_eq!(e.evaluate(&s,0,None,401).scalars,[0.;13]);
     }
@@ -575,6 +580,19 @@ mod fixture_tests {
         e.evaluate(&s,0,obs(0.),0);
         assert_ne!(e.evaluate(&s,0,obs(1.),1).buttons&4,0);
         assert_eq!(e.evaluate(&s,0,obs(0.),2).buttons&4,0);
+    }
+
+    #[test]
+    fn distal_occlusion_does_not_cancel_another_finger_or_require_tip_curl() {
+        let mut p=open_hand();curl_finger(&mut p,5,0.8);
+        // Collapsed index tip: curl still uses PIP, pinch is not trustworthy.
+        p[8]=p[7];
+        // Collapsed middle finger: it cannot pinch or curl, but index works.
+        p[10]=p[9];p[11]=p[9];p[12]=p[9];
+        let obs=obs_of(&p).unwrap();
+        assert!(obs.sources[1]>0.8);assert_eq!(obs.sources[2],0.);
+        assert_eq!(obs.sources[0],0.);assert_eq!(obs.sources[6],0.);
+        let mut nan=p;nan[8].x=f32::NAN;assert!(obs_of(&nan).is_none());
     }
 
 }

@@ -136,6 +136,7 @@ pub fn parse_value_text(cap: &SettingCap, text: &str) -> Result<Json, String> {
         }
         crate::net::settings_client::SettingKind::Float => {
             let v: f64 = text.trim().parse().map_err(|_| format!("'{}' is not a number", text.trim()))?;
+            if !v.is_finite() { return Err("number must be finite".into()); }
             Ok(json!(v))
         }
         crate::net::settings_client::SettingKind::Enum => {
@@ -165,8 +166,8 @@ pub fn check_json_value(cap: &SettingCap, value: &Json) -> Result<Json, String> 
             None => Err(format!("{} needs an integer", cap.id)),
         },
         SettingKind::Float => match value.as_f64() {
-            Some(v) => Ok(json!(v)),
-            None => Err(format!("{} needs a number", cap.id)),
+            Some(v) if v.is_finite() => Ok(json!(v)),
+            _ => Err(format!("{} needs a finite number", cap.id)),
         },
         SettingKind::Enum => {
             let s = value
