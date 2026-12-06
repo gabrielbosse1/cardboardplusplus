@@ -28,7 +28,7 @@ impl Observation {
         for base in [1,5,9,13,17] {
             for j in base..base+3 {
                 let ratio = len(v(j,j+1))/scale;
-                if !(0.025..=1.5).contains(&ratio) { return None; }
+                if !(0.025..=2.0).contains(&ratio) { return None; }
             }
         }
         let bend = |a: [f32;3], b: [f32;3]| {
@@ -152,7 +152,10 @@ impl Evaluator {
             let mut value=if binding.source>=0 {
                 let raw=obs.sources[binding.source.clamp(0,11) as usize];
                 let dz=binding.deadzone as f32/100.;
-                let scaled=((raw.abs()-dz)/(1.-dz)).clamp(0.,1.)*raw.signum();
+                let scaled = if matches!(binding.source,9|10) {
+                    let radius = obs.sources[9].hypot(obs.sources[10]);
+                    if radius <= dz {0.} else {raw * ((radius-dz)/(1.-dz)).min(1.)/radius}
+                } else {((raw.abs()-dz)/(1.-dz)).clamp(0.,1.)*raw.signum()};
                 scaled * binding.gain as f32/100.
             }else if firing {1.}else{0.};
             if binding.source>=0 && (any || binding.alt.kind>=0) && !firing {value=0.;}
@@ -451,4 +454,127 @@ mod fixture_tests {
             }
         }
     }
+    #[test]
+    fn comfortable_individual_pip_curl_does_not_require_dip_or_neighbors() {
+        for base in [5,9,13,17] {
+            let mut p=open_hand();
+            // 60° PIP, straight DIP: a relaxed hook, not a spherical fist.
+            let a=60f32.to_radians();
+            let proximal=p[base+1];
+            p[base+2]=Landmark{x:proximal.x,y:proximal.y+0.02*a.cos(),z:proximal.z+0.02*a.sin()};
+            let middle=p[base+2];
+            p[base+3]=Landmark{x:middle.x,y:middle.y+0.018*a.cos(),z:middle.z+0.018*a.sin()};
+            let observation=obs_of(&p).unwrap();
+            assert!(observation.sources[curl_idx(base)]>0.70);
+            for other in [5,9,13,17] {
+                if other!=base {assert!(observation.sources[curl_idx(other)]<0.05);}
+            }
+            let mut store=GestureStore::defaults();
+            store.bindings[0][0]=Binding{conds:[Cond::new(curl_idx(base) as i32,70),Cond::OFF,Cond::OFF,Cond::OFF],debounce_ms:0,..Binding::unbound()};
+            let mut e=Evaluator::new(55);
+            e.evaluate(&store,0,obs_of(&open_hand()),0);
+            let out=e.evaluate(&store,0,Some(observation),33);
+            assert_ne!(out.buttons & 4,0,"individual partial curl must activate through real evaluator");
+        }
+    }
+
+    fn frame(world:&[Landmark;21], dx:f32,dy:f32, size:f32)->Option<Observation> {
+        let image=world.map(|p|Landmark{x:0.5+(p.x*size+dx)/(4./3.),y:0.5-p.y*size-dy,z:0.});
+        Observation::from_frame(world,&image,4./3.)
+    }
+    fn stick_store()->GestureStore {
+        let mut s=GestureStore::defaults();
+        s.bindings=[[Binding::unbound();TARGETS];2];
+        s.joystick.smoothing_ms=0;
+        for h in 0..2 {
+            s.bindings[h][8]=Binding{deadzone:0,..Binding::analog(9)};
+            s.bindings[h][9]=Binding{deadzone:0,..Binding::analog(10)};
+            s.bindings[h][3]=Binding{conds:[Cond::new(6,70),Cond::OFF,Cond::OFF,Cond::OFF],debounce_ms:0,..Binding::unbound()};
+        }
+        s
+    }
+    fn middle_pinched()->[Landmark;21] {
+        let mut p=open_hand(); let tip=p[12];
+        p[4]=Landmark{z:tip.z+0.005,..tip};p
+    }
+    fn acquire(e:&mut Evaluator,s:&GestureStore,size:f32) {
+        e.evaluate(s,0,frame(&open_hand(),0.,0.,size),0);
+        e.evaluate(s,0,frame(&open_hand(),0.,0.,size),66);
+        e.evaluate(s,0,frame(&middle_pinched(),0.,0.,size),99);
+        e.evaluate(s,0,frame(&middle_pinched(),0.,0.,size),199);
+    }
+
+    #[test]
+    fn joystick_cardinal_diagonal_size_invariance_and_clutch_ownership() {
+        for size in [0.5,1.,2.,4.] {
+            for [x,y] in [[1.,0.],[-1.,0.],[0.,1.],[0.,-1.],[1.,1.],[-1.,-1.]] {
+                let s=stick_store();let mut e=Evaluator::new(1);acquire(&mut e,&s,size);
+                let palm_span=0.075*size;
+                let out=e.evaluate(&s,0,frame(&middle_pinched(),x*palm_span,y*palm_span,size),232);
+                let xy=[out.scalars[6],out.scalars[7]];
+                let norm=x.hypot(y).max(1.);
+                assert!((xy[0]-x/norm).abs()<1e-4,"x {xy:?}");
+                assert!((xy[1]-y/norm).abs()<1e-4,"y {xy:?}");
+                assert_eq!(out.buttons,0,"clutch must not also click B");
+                assert!(out.encode().is_ok(),"real driver packet validates");
+            }
+        }
+    }
+
+    #[test]
+    fn joystick_deadzone_jitter_accidental_activation_release_recenter_and_loss() {
+        let s=stick_store();let mut e=Evaluator::new(1);
+        // Acquiring while pinched (or reacquiring held) must never move.
+        for t in [0,100,200] {
+            assert_eq!(e.evaluate(&s,0,frame(&middle_pinched(),t as f32/1000.,0.,1.),t).scalars,[0.;13]);
+        }
+        e=Evaluator::new(1);acquire(&mut e,&s,1.);
+        for (i,delta) in [0.,0.119,0.12,-0.119].iter().enumerate() {
+            let out=e.evaluate(&s,0,frame(&middle_pinched(),delta*0.075,0.,1.),220+i as u64*33);
+            assert!(out.scalars[6].abs()<1e-5,"deadzone boundary must be neutral");
+        }
+        let outside=e.evaluate(&s,0,frame(&middle_pinched(),0.13*0.075,0.,1.),340);
+        assert!(outside.scalars[6]>0. && outside.scalars[6]<0.02);
+        // Loss immediately clears everything, then held recovery is disarmed.
+        assert_eq!(e.evaluate(&s,0,None,350).scalars,[0.;13]);
+        assert_eq!(e.evaluate(&s,0,frame(&middle_pinched(),0.1,0.,1.),380).scalars,[0.;13]);
+        // Open to rearm; close shorter than hold is harmless.
+        e.evaluate(&s,0,frame(&open_hand(),0.1,0.,1.),400);
+        e.evaluate(&s,0,frame(&open_hand(),0.1,0.,1.),466);
+        e.evaluate(&s,0,frame(&middle_pinched(),0.1,0.,1.),500);
+        assert_eq!(e.evaluate(&s,0,frame(&middle_pinched(),0.2,0.,1.),530).scalars,[0.;13]);
+        e.evaluate(&s,0,frame(&open_hand(),0.2,0.,1.),540);
+        e.evaluate(&s,0,frame(&open_hand(),0.2,0.,1.),606);
+        e.evaluate(&s,0,frame(&middle_pinched(),0.2,0.,1.),640);
+        let center=e.evaluate(&s,0,frame(&middle_pinched(),0.2,0.,1.),740);
+        assert_eq!(center.scalars,[0.;13],"new pinch captures a fresh neutral");
+        assert!(e.evaluate(&s,0,frame(&middle_pinched(),0.25,0.,1.),773).scalars[6]>0.);
+        assert_eq!(e.evaluate(&s,0,frame(&open_hand(),0.25,0.,1.),800).scalars,[0.;13]);
+    }
+
+    #[test]
+    fn joystick_smoothing_hysteresis_gap_and_profile_change_are_safe() {
+        let mut s=stick_store();s.joystick.smoothing_ms=30;
+        let mut e=Evaluator::new(1);acquire(&mut e,&s,1.);
+        let out=e.evaluate(&s,0,frame(&middle_pinched(),0.075,0.,1.),229);
+        assert!((out.scalars[6]-0.5).abs()<1e-4,"30ms filter at 30ms step responds 50%");
+        // Hold band (source .6) must not release an already active clutch.
+        let mut band=middle_pinched();band[4].z=band[12].z+0.075*0.65*0.4;
+        assert!(e.evaluate(&s,0,frame(&band,0.075,0.,1.),259).scalars[6]>0.5);
+        // Stale gap / configuration changes require opening again.
+        assert_eq!(e.evaluate(&s,0,frame(&middle_pinched(),0.075,0.,1.),700).scalars,[0.;13]);
+        s.joystick.radius_pct=120;
+        assert_eq!(e.evaluate(&s,0,frame(&middle_pinched(),0.075,0.,1.),733).scalars,[0.;13]);
+    }
+
+    #[test]
+    fn zero_release_threshold_cannot_latch_a_button() {
+        let mut s=GestureStore::defaults();
+        s.bindings[0][0]=Binding{conds:[Cond::new(0,5),Cond::OFF,Cond::OFF,Cond::OFF],hysteresis:50,debounce_ms:0,..Binding::unbound()};
+        let mut e=Evaluator::new(1);
+        e.evaluate(&s,0,obs(0.),0);
+        assert_ne!(e.evaluate(&s,0,obs(1.),1).buttons&4,0);
+        assert_eq!(e.evaluate(&s,0,obs(0.),2).buttons&4,0);
+    }
+
 }

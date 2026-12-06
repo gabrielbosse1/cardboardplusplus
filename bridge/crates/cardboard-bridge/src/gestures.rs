@@ -1038,6 +1038,23 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod joystick_compat_tests {
+    use super::*;
+    #[test]
+    fn pre_joystick_profiles_load_with_safe_defaults_and_roundtrip() {
+        let original=builtin_preset("glove_index").unwrap();
+        let mut json=serde_json::to_value(&original).unwrap();
+        json.as_object_mut().unwrap().remove("joystick");
+        let loaded:GestureStore=serde_json::from_value(json).unwrap();
+        assert_eq!(loaded,original);
+        assert_eq!(loaded.bindings[0][8].source,9);
+        assert_eq!(loaded.bindings[0][9].source,10);
+        assert_eq!(loaded.joystick,JoystickConfig::default());
+        loaded.validate().unwrap();
+    }
+}
+
 /// Same-directory atomic replacement, including Windows where rename cannot
 /// replace an existing file. Never unlink the destination before replacement.
 pub fn atomic_write(path:&Path,bytes:&[u8])->std::io::Result<()> {

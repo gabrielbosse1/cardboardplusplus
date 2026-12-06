@@ -10,7 +10,7 @@ use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,8 @@ struct Runtime {
 struct Config {
     runtime: Mutex<Runtime>,
     fail_apply: AtomicBool,
+    delay_ms: AtomicU64,
+    reject: AtomicBool,
     detail: Mutex<String>,
     drop_ack: AtomicBool,
     stale_changed: Mutex<Option<Json>>,
@@ -60,6 +62,8 @@ fn scripted_driver() -> Driver {
     let cfg = Arc::new(Config {
         runtime: Mutex::new(defaults()),
         fail_apply: AtomicBool::new(false),
+        delay_ms: AtomicU64::new(0),
+        reject: AtomicBool::new(false),
         detail: Mutex::new(String::new()),
         drop_ack: AtomicBool::new(false),
         stale_changed: Mutex::new(None),
@@ -136,6 +140,11 @@ fn serve(stream: TcpStream, cfg: Arc<Config>) {
                 send(&mut writer, &json!({"type": "state", "req": req, "settings": rows}));
             }
             Some("set") => {
+                std::thread::sleep(Duration::from_millis(cfg.delay_ms.load(Ordering::SeqCst)));
+                if cfg.reject.load(Ordering::SeqCst) {
+                    send(&mut writer, &json!({"type":"error","req":req,"code":"unsupported_value","message":"test setting unsupported"}));
+                    continue;
+                }
                 let id = doc.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let value = doc.get("value").cloned().unwrap_or(Json::Null);
                 let (effective, pending, restart, detail);
@@ -383,4 +392,61 @@ fn missing_ack_is_reported_and_authoritative_state_reconciles_the_row() {
     }
     assert!(wait_until(|| ready(&state) && !state.lock().unwrap().settings.stale, Duration::from_secs(10)));
     assert_eq!(row(&state, STREAM), (json!(2304), json!(2304), false));
+}
+
+
+fn ui_set(state:&SharedState, tx:&mpsc::Sender<SettingsCommand>, id:&str, value:Json) {
+    let mut s=state.lock().unwrap();
+    s.settings.edit_revision+=1;
+    let revision=s.settings.edit_revision;
+    s.settings.edits.insert(id.into(),(revision,value.clone()));
+    tx.send(SettingsCommand::SetUi{id:id.into(),value,revision}).unwrap();
+}
+fn visible(state:&SharedState,id:&str)->(String,bool) {
+    let s=state.lock().unwrap();
+    let snap=cardboard_bridge::core::StatusSnapshot::from(&*s);
+    let row=snap.settings_rows.iter().find(|r|r.id==id).unwrap();
+    (row.value_text.clone(),row.pending)
+}
+
+#[test]
+fn rapid_ui_edits_survive_older_acks_unrelated_updates_and_reconnect() {
+    let driver=scripted_driver();let (state,tx)=start(&driver);
+    driver.cfg.delay_ms.store(150,Ordering::SeqCst);
+    ui_set(&state,&tx,STREAM,json!(2048));
+    ui_set(&state,&tx,HOT,json!(false));
+    ui_set(&state,&tx,STREAM,json!(2304));
+    assert_eq!(visible(&state,STREAM),("2304".into(),true));
+    let deadline=Instant::now()+Duration::from_secs(6);
+    while !state.lock().unwrap().settings.edits.is_empty() {
+        assert!(Instant::now()<deadline,"queued edits did not retire");
+        assert_eq!(visible(&state,STREAM).0,"2304","older ack replaced newer UI intent");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(row(&state,STREAM),(json!(2304),json!(2304),false));
+    assert_eq!(visible(&state,HOT),("off".into(),false));
+    if let Some(w)=driver.cfg.writer.lock().unwrap().take() {let _=w.shutdown(std::net::Shutdown::Both);}
+    assert!(wait_until(||ready(&state)&&!state.lock().unwrap().settings.stale,Duration::from_secs(10)));
+    assert_eq!(visible(&state,STREAM),("2304".into(),false));
+}
+
+#[test]
+fn rejected_ui_edit_reports_error_and_retires_only_its_revision() {
+    let driver=scripted_driver();let (state,tx)=start(&driver);
+    driver.cfg.reject.store(true,Ordering::SeqCst);
+    ui_set(&state,&tx,STREAM,json!(2304));
+    assert!(wait_until(||state.lock().unwrap().settings.edits.is_empty(),Duration::from_secs(6)));
+    let s=state.lock().unwrap();let result=s.settings.last_result.as_ref().unwrap();
+    assert!(!result.ok);assert!(result.text.contains("unsupported"));drop(s);
+    assert_eq!(visible(&state,STREAM),("1920".into(),false));
+}
+
+#[test]
+fn old_completion_never_clears_newer_intent_even_for_same_value() {
+    let state=fresh_state();
+    state.lock().unwrap().settings.edits.insert(STREAM.into(),(2,json!(2304)));
+    cardboard_bridge::net::settings_service::finish_ui_edit(&state,STREAM,1);
+    assert_eq!(state.lock().unwrap().settings.edits[STREAM].0,2);
+    cardboard_bridge::net::settings_service::finish_ui_edit(&state,STREAM,2);
+    assert!(state.lock().unwrap().settings.edits.is_empty());
 }

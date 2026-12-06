@@ -3150,4 +3150,28 @@ mod tests {
         assert_eq!(loaded.presets[0].name, "my old gloves");
         assert_eq!(loaded.presets[0].store.preset, "my old gloves");
     }
+    #[test]
+    fn joystick_profiles_edit_save_switch_restart_and_invalid_config() {
+        let _dir=UserDirRedirect::new("joystick");let core=AppCore::new();
+        core.input_preset_apply("glove_index").unwrap();
+        core.input_set_joystick(0,150,20,15,150);
+        core.gesture_set(0,0,[2,-1,-1,-1,-1],[60,70,70,70,70]);
+        core.input_preset_save_as("comfortable").unwrap();
+        let desired=core.input_ui().0;
+        core.input_preset_apply("gesture_controller").unwrap();
+        assert_ne!(core.input_ui().0,desired);
+        core.input_preset_apply("comfortable").unwrap();
+        assert_eq!(core.input_ui().0,desired);
+        assert_eq!(GestureStore::load(),desired,"applied store survives restart");
+        assert_eq!(PresetLibrary::load().get("comfortable"),Some(desired.clone()));
+        core.input_set_joystick(3,0,999,1000,0);
+        assert_eq!(core.input_ui().0,desired,"invalid config must not alter profile");
+        assert!(!core.input_ui().2.is_empty(),"invalid config is visible");
+        // Editing a saved preset makes an explicit draft, never mutates another
+        // library entry. Save As is the existing named-profile commit action.
+        core.gesture_set(0,0,[4,-1,-1,-1,-1],[55,70,70,70,70]);
+        assert_eq!(core.input_ui().0.preset,"custom");
+        assert_eq!(PresetLibrary::load().get("comfortable"),Some(desired));
+    }
+
 }

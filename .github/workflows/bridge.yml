@@ -221,7 +221,7 @@ jobs:
     - name: Install Xvfb and Slint for Python
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends xvfb xauth libfontconfig1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libegl1 libgl1
+        sudo apt-get install -y --no-install-recommends xvfb xauth xdotool libfontconfig1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libegl1 libgl1
         python -m pip install --pre "slint==1.17.1b2" pillow
 
     - name: Slint runtime and regression checks
@@ -231,6 +231,15 @@ jobs:
         set +e
         xvfb-run -a python bridge/crates/cardboard-bridge/tests/ui_slint_runtime_test.py 2>&1 | tee ui-runtime.log
         exit ${PIPESTATUS[0]}
+
+    - name: Real dropdown mouse regression
+      env:
+        SLINT_BACKEND: winit-software
+      run: |
+        # Fetch only the known pre-fix commit to prove the mouse path was broken.
+        git fetch origin 0a76bef19b347ac3a6306dcbb8d21b83344d6b0c
+        xvfb-run -a python bridge/crates/cardboard-bridge/tests/dropdown_mouse_test.py --baseline-ref 0a76bef19b347ac3a6306dcbb8d21b83344d6b0c
+        xvfb-run -a python bridge/crates/cardboard-bridge/tests/dropdown_mouse_test.py
 
     - name: Render Controls evidence (EN/PT, both themes and window sizes)
       env:
