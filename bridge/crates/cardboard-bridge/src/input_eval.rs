@@ -6,7 +6,12 @@ use crate::{gestures::{GestureStore, Binding, Cond, TARGETS}, net::{controller_i
 /// Index leaf. Positive entries address booleans; negative entries scalars.
 pub const OUTPUTS: [i32; TARGETS] = [3,-2,6,8,10,11,-4,-5,-7,-8,-3,-1,1,2,4,5,7,9,-6,12,-9,-10,-11,-12,-13];
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Observation { pub sources: [f32; 12] }
+pub struct Observation {
+    pub sources: [f32; 12],
+    /// Aspect-corrected image palm center (x right, y up), and projected
+    /// palm span. World landmarks are hand-centered, so cannot supply travel.
+    pub palm: Option<([f32; 2], f32)>,
+}
 impl Observation {
     pub fn from_landmarks(p: &[Landmark;21]) -> Option<Self> {
         if p.iter().any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite()) { return None; }
@@ -18,44 +23,123 @@ impl Observation {
         for (source,tip) in [(0,8),(6,12),(7,16),(8,20)] {
             s[source] = (1. - len(v(4,tip)) / (scale * 0.65)).clamp(0.,1.);
         }
-        for (source,base) in [(5,1),(1,5),(2,9),(3,13),(4,17)] {
-            let mut angle = 0.;
-            for j in base..base+2 {
-                let a=v(j,j+1); let b=v(j+1,j+2); let n=len(a)*len(b);
-                if n < 1e-9 { return None; }
-                angle += (a.iter().zip(b).map(|(x,y)| x*y).sum::<f32>()/n).clamp(-1.,1.).acos();
+        // Reject collapsed/implausibly long bones, including finite but
+        // occluded zero landmarks, rather than manufacturing button presses.
+        for base in [1,5,9,13,17] {
+            for j in base..base+3 {
+                let ratio = len(v(j,j+1))/scale;
+                if !(0.025..=1.5).contains(&ratio) { return None; }
             }
-            s[source]=(angle/std::f32::consts::PI).clamp(0.,1.);
         }
-        // Wrist-relative thumb displacement in palm-width units; signed axes
-        // remain rotation independent from finger flexion sources.
-        s[9]=((p[4].x-p[9].x)/scale).clamp(-1.,1.);
-        s[10]=((p[9].y-p[4].y)/scale).clamp(-1.,1.);
+        let bend = |a: [f32;3], b: [f32;3]| {
+            let cosine = a.iter().zip(b).map(|(x,y)|x*y).sum::<f32>()/(len(a)*len(b));
+            cosine.clamp(-1.,1.).acos()
+        };
+        // PIP flexion alone is sufficient. DIP (last segment) is deliberately
+        // not required: independent ring/pinky DIP closure is uncomfortable.
+        // 10° rejects near-straight noise; 80° is a comfortable full response.
+        for (source,base) in [(1,5),(2,9),(3,13),(4,17)] {
+            s[source]=((bend(v(base,base+1),v(base+1,base+2)).to_degrees()-10.)/70.).clamp(0.,1.);
+        }
+        // The thumb has a different joint chain; retain its two-joint curl.
+        s[5]=((bend(v(1,2),v(2,3))+bend(v(2,3),v(3,4)))/std::f32::consts::PI).clamp(0.,1.);
+        // 9/10 are filled by the stateful clutch, never thumb-on-palm position.
+
         s[11]=s[2].min(s[3]).min(s[4]);
-        Some(Self { sources:s })
+        Some(Self { sources:s, palm: None })
+    }
+
+    pub fn from_frame(world: &[Landmark;21], image: &[Landmark;21], aspect: f32) -> Option<Self> {
+        let mut obs = Self::from_landmarks(world)?;
+        if !aspect.is_finite() || aspect <= 0. || image.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) { return None; }
+        let span = |a:usize,b:usize| ((aspect*(image[a].x-image[b].x)).powi(2)+(image[a].y-image[b].y).powi(2)).sqrt();
+        let scale = span(5,17).max(span(0,9));
+        if scale < 0.01 { return None; } // <1% frame: insufficient image detail
+        let mut center = [0.;2];
+        for i in [0,5,9,13,17] { center[0] += aspect*image[i].x/5.; center[1] -= image[i].y/5.; }
+        obs.palm = Some((center,scale));
+        Some(obs)
+    }
+}
+
+/// One independent clutch per stable hand slot, not per binding/axis.
+#[derive(Clone, Copy, Debug, Default)]
+struct Joystick {
+    armed: bool, active: bool, open_since: Option<u64>, close_since: Option<u64>,
+    center: [f32;2], radius: f32, filtered: [f32;2],
+}
+impl Joystick {
+    fn update(&mut self, cfg: &crate::gestures::JoystickConfig, pinch: f32,
+              palm: ([f32;2],f32), now: u64, dt: u64) -> [f32;2] {
+        // With the pinch source's 0.65 palm-width ramp these correspond to
+        // tip distances <=0.195 widths on, >0.325 widths off. The gap is
+        // 13% palm width (~10 mm on an 80 mm palm), larger than small jitter.
+        if pinch < 0.5 {
+            self.active = false; self.close_since = None; self.filtered = [0.;2];
+            let since = *self.open_since.get_or_insert(now);
+            if now.saturating_sub(since) >= 60 { self.armed = true; } // two 30Hz frames
+            return [0.;2];
+        }
+        self.open_since = None;
+        if !self.active {
+            if !self.armed || pinch < 0.7 { self.close_since = None; return [0.;2]; }
+            let since = *self.close_since.get_or_insert(now);
+            if now.saturating_sub(since) < cfg.hold_ms as u64 { return [0.;2]; }
+            self.active = true; self.armed = false;
+            self.center = palm.0; self.radius = palm.1 * cfg.radius_pct as f32/100.;
+            self.filtered = [0.;2];
+        }
+        let raw = [(palm.0[0]-self.center[0])/self.radius, (palm.0[1]-self.center[1])/self.radius];
+        let magnitude = raw[0].hypot(raw[1]);
+        let deadzone = cfg.deadzone_pct as f32/100.;
+        // Radial remap retains diagonal direction and bounds vector length.
+        let target = if magnitude <= deadzone { [0.;2] } else {
+            let gain = ((magnitude-deadzone)/(1.-deadzone)).min(1.)/magnitude;
+            [raw[0]*gain,raw[1]*gain]
+        };
+        let alpha = if cfg.smoothing_ms == 0 {1.} else {dt as f32/(cfg.smoothing_ms as f32+dt as f32)};
+        for i in 0..2 { self.filtered[i] += alpha*(target[i]-self.filtered[i]); }
+        // Exact neutral in the deadzone; release/loss bypasses smoothing too.
+        if magnitude <= deadzone {self.filtered = [0.;2];}
+        self.filtered
     }
 }
 #[derive(Clone, Copy, Debug, Default)]
 struct Row { clauses:[bool;5], active:bool, candidate:bool, since:u64, armed:bool }
-pub struct Evaluator { rows:[[Row;TARGETS];2], config:Option<GestureStore>, last:[Option<u64>;2], session:u64, seq:[u32;2] }
+pub struct Evaluator { rows:[[Row;TARGETS];2], config:Option<GestureStore>, last:[Option<u64>;2], session:u64, seq:[u32;2], joysticks:[Joystick;2] }
 impl Evaluator {
-    pub fn new(session:u64)->Self { Self { rows:[[Row::default();TARGETS];2],config:None,last:[None;2],session:session.max(1),seq:[0;2] } }
+    pub fn new(session:u64)->Self { Self { rows:[[Row::default();TARGETS];2],config:None,last:[None;2],session:session.max(1),seq:[0;2],joysticks:[Joystick::default();2] } }
     pub fn evaluate(&mut self, store:&GestureStore, hand:usize, observation:Option<Observation>, now_ms:u64)->ControllerInput {
         if self.config.as_ref()!=Some(store) {
-            self.rows=[[Row::default();TARGETS];2]; self.config=Some(store.clone()); self.last=[None;2];
+            self.rows=[[Row::default();TARGETS];2]; self.config=Some(store.clone()); self.last=[None;2]; self.joysticks=[Joystick::default();2];
         }
         let fresh=self.last[hand].is_some_and(|t|now_ms.saturating_sub(t)<350);
-        if observation.is_none() || !fresh { self.rows[hand]=[Row::default();TARGETS]; }
+        let dt = self.last[hand].map(|t|now_ms.saturating_sub(t).clamp(1,100)).unwrap_or(1);
+        if observation.is_none() || !fresh {
+            self.rows[hand]=[Row::default();TARGETS]; self.joysticks[hand]=Joystick::default();
+        }
         self.last[hand]=observation.map(|_|now_ms);
         self.seq[hand]=self.seq[hand].checked_add(1).unwrap_or_else(|| {self.session=self.session.wrapping_add(1).max(1);1});
         let mut out=ControllerInput {session:self.session,sequence:self.seq[hand],age_us:0,hand:hand as u8,tracked:observation.is_some(),buttons:0,scalars:[0.;13]};
-        let Some(obs)=observation else {return out};
+        let Some(mut obs)=observation else {return out};
+        let uses_stick = store.bindings[hand].iter().any(|b| matches!(b.source,9|10)
+            || b.conds.iter().chain(std::iter::once(&b.alt)).any(|c|matches!(c.kind,9|10)));
+        if uses_stick {
+            if let Some(palm) = obs.palm {
+                let clutch = store.joystick.clutch as usize;
+                let xy = self.joysticks[hand].update(&store.joystick,obs.sources[clutch],palm,now_ms,dt);
+                obs.sources[9]=xy[0]; obs.sources[10]=xy[1];
+                // A configured clutch owns this pinch. It cannot also click
+                // B/trigger in another row while being used to locomote.
+                obs.sources[clutch]=0.;
+            } else { self.joysticks[hand]=Joystick::default(); }
+        }
         for (t,&output) in OUTPUTS.iter().enumerate() {
             let binding=&store.bindings[hand][t]; let row=&mut self.rows[hand][t];
             let mut main=true; let mut any=false;
             for (i,c) in binding.conds.iter().chain(std::iter::once(&binding.alt)).enumerate() {
                 let value=if (0..12).contains(&c.kind) {obs.sources[c.kind as usize]}else{0.};
-                let threshold=if row.clauses[i] { (c.thresh-binding.hysteresis).max(0) }else{c.thresh} as f32/100.;
+                let threshold=if row.clauses[i] { (c.thresh-binding.hysteresis).max(1) }else{c.thresh} as f32/100.;
                 row.clauses[i]=c.kind>=0 && value>=threshold;
                 if i<4 && c.kind>=0 {any=true;main &= row.clauses[i];}
             }
@@ -86,7 +170,7 @@ impl Binding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn obs(x:f32)->Option<Observation> {Some(Observation{sources:[x;12]})}
+    fn obs(x:f32)->Option<Observation> {Some(Observation{sources:[x;12], ..Observation::default()})}
     #[test] fn and_or_hysteresis_debounce_edge_and_rearm() {
         let mut s=GestureStore::defaults();
         s.bindings[0][0]=Binding{conds:[Cond::new(0,70),Cond::OFF,Cond::OFF,Cond::OFF],..Binding::unbound()};
@@ -134,7 +218,7 @@ mod fixture_tests {
     use crate::net::mediapipe::Landmark;
 
     // Local mirror of the parent `obs` helper (single uniform source value).
-    fn obs(x: f32) -> Option<Observation> { Some(Observation { sources: [x; 12] }) }
+    fn obs(x: f32) -> Option<Observation> { Some(Observation { sources: [x; 12], ..Observation::default() }) }
 
     const WRIST: usize = 0;
     const THUMB: [usize;4] = [1,2,3,4];

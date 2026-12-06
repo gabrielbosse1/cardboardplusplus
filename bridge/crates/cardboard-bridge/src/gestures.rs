@@ -58,6 +58,33 @@ struct GestureFile {
     bindings: Vec<Vec<Binding>>,
 }
 
+/// Floating pinch-clutch joystick. Distances are percentages of the palm
+/// span captured at activation; IDs retain the existing 0/6/7/8 pinch sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JoystickConfig {
+    pub clutch: i32,
+    pub radius_pct: i32,
+    pub deadzone_pct: i32,
+    pub smoothing_ms: u32,
+    pub hold_ms: u32,
+}
+impl Default for JoystickConfig {
+    fn default() -> Self {
+        Self { clutch: 6, radius_pct: 100, deadzone_pct: 12, smoothing_ms: 30, hold_ms: 100 }
+    }
+}
+impl JoystickConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.clutch, 0 | 6 | 7 | 8) || !(50..=200).contains(&self.radius_pct)
+            || !(0..=50).contains(&self.deadzone_pct) || self.smoothing_ms > 100
+            || !(50..=300).contains(&self.hold_ms) {
+            return Err("invalid joystick configuration".into());
+        }
+        Ok(())
+    }
+}
+
 /// In-memory store held by `AppState`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GestureStore {
@@ -67,6 +94,8 @@ pub struct GestureStore {
     pub preset: String,
     pub mirror: bool,
     pub bindings: [[Binding; TARGETS]; HANDS],
+    #[serde(default)]
+    pub joystick: JoystickConfig,
 }
 
 impl GestureStore {
@@ -88,7 +117,7 @@ impl GestureStore {
         // Left pinky pinch → system click only (dashboard stays reachable;
         // the right hand never carries system gestures).
         bindings[0][12] = Binding { conds: [Cond::new(8, 70), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
-        GestureStore { version: 2, capacitive: false, full: true, preset: "full_hand".into(), mirror: true, bindings }
+        GestureStore { version: 2, capacitive: false, full: true, preset: "full_hand".into(), mirror: true, bindings, joystick: JoystickConfig::default() }
     }
 
     /// Mirror enforcement: with mirroring on the right column follows the
@@ -240,6 +269,7 @@ impl GestureStore {
 
     pub fn validate(&self)->Result<(),String> {
         if self.version!=2 {return Err("unsupported input schema".into());}
+        self.joystick.validate()?;
         if self.preset.is_empty() || self.preset.len()>64 {return Err("invalid preset name".into());}
         for b in self.bindings.iter().flatten() {
             if !(-1..=11).contains(&b.source) || !(0..=95).contains(&b.deadzone) || !(-200..=200).contains(&b.gain)
@@ -339,8 +369,8 @@ fn kind_name(kind: i32) -> &'static str {
         6 => "Middle pinch",
         7 => "Ring pinch",
         8 => "Pinky pinch",
-        9 => "Thumb X",
-        10 => "Thumb Y",
+        9 => "Clutch joystick X",
+        10 => "Clutch joystick Y",
         11 => "Finger min",
         _ => "",
     }

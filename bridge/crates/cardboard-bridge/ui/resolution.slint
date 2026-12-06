@@ -201,8 +201,9 @@ component ResolutionControlInner inherits VerticalLayout {
                                 height: 100%;
                                 mouse-cursor: MouseCursor.pointer;
                                 clicked => {
+                                    let preset = p;
                                     pop.close();
-                                    root.apply-preset(p);
+                                    root.apply-preset(preset);
                                 }
                             }
 

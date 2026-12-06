@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 /// Some for REST (which blocks) and None for UI (which renders the folded
 /// state instead). Commands sent while offline answer Offline immediately.
 pub enum SettingsCommand {
+    /// UI intents carry a local revision, not a wire request id.
+    SetUi { id: String, value: Json, revision: u64 },
     Set { id: String, value: Json, reply: Option<Sender<Result<SetOutcome, ClientError>>> },
     ResetDefaults { reply: Option<Sender<Result<SetOutcome, ClientError>>> },
     SetPreset { name: String, reply: Option<Sender<Result<SetOutcome, ClientError>>> },
@@ -199,7 +201,7 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             Ok(c) => c,
             Err(e) => {
                 go_offline(state, &e);
-                answer_offline_commands(rx);
+                answer_offline_commands(state, rx);
                 std::thread::sleep(RECONNECT_DELAY);
                 continue;
             }
@@ -209,13 +211,13 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             Ok(h) => h,
             Err(ClientError::Incompatible { .. }) => {
                 note_error(state, SettingsConnStatus::Incompatible, &"driver protocol version does not match this bridge; update one of them".to_string());
-                answer_offline_commands(rx);
+                answer_offline_commands(state, rx);
                 std::thread::sleep(INCOMPATIBLE_RETRY_DELAY);
                 continue;
             }
             Err(e) => {
                 note_error(state, SettingsConnStatus::Error, &format!("handshake failed: {e}"));
-                answer_offline_commands(rx);
+                answer_offline_commands(state, rx);
                 std::thread::sleep(RECONNECT_DELAY);
                 continue;
             }
@@ -238,7 +240,7 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             Ok(c) => c,
             Err(e) => {
                 note_schema_or_transport(state, &e, "capabilities");
-                answer_offline_commands(rx);
+                answer_offline_commands(state, rx);
                 std::thread::sleep(RECONNECT_DELAY);
                 continue;
             }
@@ -248,7 +250,7 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             Ok(s) => s,
             Err(e) => {
                 note_schema_or_transport(state, &e, "state");
-                answer_offline_commands(rx);
+                answer_offline_commands(state, rx);
                 std::thread::sleep(RECONNECT_DELAY);
                 continue;
             }
@@ -332,6 +334,10 @@ fn handle_command(state: &SharedState, client: &mut SettingsClient, cmd: Setting
         }
     };
     let outcome = match cmd {
+        SettingsCommand::SetUi { id, value, revision } => {
+            handle_command(state, client, SettingsCommand::Set { id: id.clone(), value, reply: None });
+            finish_ui_edit(state, &id, revision);
+        }
         SettingsCommand::Set { id, value, reply } => {
             let result = client.set(&id, &value, REQUEST_TIMEOUT);
             match &result {
@@ -512,12 +518,20 @@ fn go_offline(state: &SharedState, e: &ClientError) {
 /// While not Ready, every queued command is answered with the current
 /// transport failure instead of being silently dropped. UI callers ignore
 /// the reply (state shows offline); REST callers get a clean error status.
-fn answer_offline_commands(rx: &Receiver<SettingsCommand>) {
+fn answer_offline_commands(state: &SharedState, rx: &Receiver<SettingsCommand>) {
     loop {
         match rx.try_recv() {
             Ok(cmd) => {
                 let offline = || ClientError::Offline("driver settings are not connected".into());
                 match cmd {
+                    SettingsCommand::SetUi { id, revision, .. } => {
+                        finish_ui_edit(state, &id, revision);
+                        if let Ok(mut s) = state.lock() {
+                            s.settings.last_result = Some(SettingsOpResult {
+                                id, ok: false, text: offline().to_string(), at: Instant::now(),
+                            });
+                        }
+                    }
                     SettingsCommand::Set { reply, .. }
                     | SettingsCommand::ResetDefaults { reply }
                     | SettingsCommand::SetPreset { reply, .. }
@@ -1078,5 +1092,14 @@ mod tests {
             wait_until(|| state.lock().unwrap().settings.status == SettingsConnStatus::Ready, Duration::from_secs(20)),
             "never recovered after the driver was updated"
         );
+    }
+}
+
+/// Retire only this intent. An ack/error for A must not clear later edit B.
+pub fn finish_ui_edit(state: &SharedState, id: &str, revision: u64) {
+    if let Ok(mut s) = state.lock() {
+        if s.settings.edits.get(id).is_some_and(|(r, _)| *r == revision) {
+            s.settings.edits.remove(id);
+        }
     }
 }

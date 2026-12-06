@@ -617,6 +617,8 @@ export component SchemaSettingRow inherits VerticalLayout {
     property <bool> bool-checked: root.setting.value == "true" || root.setting.value == "on" || root.setting.value == "1";
     property <bool> stack-enum: !root.setting.read-only && root.setting.kind == "enum" && root.setting.options.length > 2;
     property <string> staged-text: root.setting.value;
+    property <string> backend-text: root.setting.value;
+    changed backend-text => { root.staged-text = root.backend-text; }
 
     spacing: 6px;
     padding-top: 8px;
@@ -707,7 +709,7 @@ export component SchemaSettingRow inherits VerticalLayout {
                 spacing: 6px;
                 ThemedField {
                     enabled: root.setting.editable;
-                    text: root.setting.value;
+                    text <=> root.staged-text;
                     accessible-name: root.display-label;
                     edited(t) => { root.staged-text = t; }
                     accepted(t) => {

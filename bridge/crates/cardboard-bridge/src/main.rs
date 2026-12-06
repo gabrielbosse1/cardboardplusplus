@@ -765,6 +765,13 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
             }
         });
     }
+    {
+        let core=core.clone(); let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_joystick_options(move|c,r,d,s,h| {
+            core.input_set_joystick(c,r,d,s,h);
+            if let Some(u)=weak.upgrade() {push_input_state(&core,&u.global::<BridgeState>());}
+        });
+    }
     seed_staged_ui(ui, core);
 }
 
@@ -880,6 +887,25 @@ fn same_charts(current: &ModelRc<ChartData>, next: &[ChartData]) -> bool {
 
 fn push_input_state(core:&AppCore,state:&BridgeState) {
     let (store,live,error,tracked,undo)=core.input_ui();
+    // Store is authoritative after a synchronous editor callback. Re-seed an
+    // open editor on profile/undo/REST changes as well as explicit row selection.
+    if state.get_input_has_selection() {
+        let (k, t) = store.binding_kinds(state.get_sel_hand(), state.get_sel_target());
+        let b = store.bindings[state.get_sel_hand().clamp(0,1) as usize][state.get_sel_target().clamp(0,24) as usize];
+        state.set_sel_source(b.source); state.set_sel_hysteresis(b.hysteresis);
+        state.set_sel_debounce(b.debounce_ms as i32); state.set_sel_deadzone(b.deadzone);
+        state.set_sel_gain(b.gain); state.set_sel_edge(b.edge);
+        state.set_sel_c0_kind(k[0]); state.set_sel_c0_thresh(t[0]);
+        state.set_sel_c1_kind(k[1]); state.set_sel_c1_thresh(t[1]);
+        state.set_sel_c2_kind(k[2]); state.set_sel_c2_thresh(t[2]);
+        state.set_sel_c3_kind(k[3]); state.set_sel_c3_thresh(t[3]);
+        state.set_sel_alt_kind(k[4]); state.set_sel_alt_thresh(t[4]);
+    }
+    state.set_joystick_clutch(store.joystick.clutch);
+    state.set_joystick_radius(store.joystick.radius_pct);
+    state.set_joystick_deadzone(store.joystick.deadzone_pct);
+    state.set_joystick_smoothing(store.joystick.smoothing_ms as i32);
+    state.set_joystick_hold(store.joystick.hold_ms as i32);
     state.set_input_capacitive(store.capacitive);state.set_input_full(store.full);
     state.set_gesture_mirror(store.mirror);state.set_input_conflict(store.conflict());
     state.set_input_error(error.into());state.set_input_tracked(tracked);state.set_input_can_undo(undo);
@@ -1195,6 +1221,9 @@ fn push_settings_snapshot(core: &AppCore, state: &BridgeState) {
         .settings_rows
         .iter()
         .map(|r| {
+            // Include the entire schema/view row (options, bounds, support,
+            // labels), not only requested/effective text.
+            fingerprint.push_str(&serde_json::to_string(r).expect("settings row serializes"));
             fingerprint.push_str(&r.id);
             fingerprint.push('\x1f');
             fingerprint.push_str(&r.value_text);
@@ -1241,7 +1270,15 @@ fn push_settings_snapshot(core: &AppCore, state: &BridgeState) {
         .collect();
     if fingerprint != SETTINGS_FINGERPRINT.with(|f| f.borrow().clone()) {
         SETTINGS_FINGERPRINT.with(|f| *f.borrow_mut() = fingerprint.clone());
-        state.set_settings_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+        let current = state.get_settings_rows();
+        if let Some(model) = current.as_any().downcast_ref::<slint::VecModel<SettingsRowModel>>() {
+            let same_ids = model.row_count() == rows.len()
+                && rows.iter().enumerate().all(|(i, r)| model.row_data(i).is_some_and(|old| old.id == r.id));
+            if same_ids {
+                // Updating row data preserves repeater instances/focus/drafts.
+                for (i, row) in rows.into_iter().enumerate() { model.set_row_data(i, row); }
+            } else { state.set_settings_rows(slint::ModelRc::new(slint::VecModel::from(rows))); }
+        } else { state.set_settings_rows(slint::ModelRc::new(slint::VecModel::from(rows))); }
     }
 
     // Open the restart-required modal once per pending SteamVR-restart

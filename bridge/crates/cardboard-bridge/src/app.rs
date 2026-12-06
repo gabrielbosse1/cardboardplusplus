@@ -82,6 +82,10 @@ pub struct SettingsView {
     /// Outcome of the most recent UI/REST operation (for the status line).
     pub last_result: Option<SettingsOpResult>,
     pub rows: Vec<SettingsRow>,
+    /// Latest UI intent per setting, separate from driver requested/effective.
+    /// Older acknowledgements may update runtime truth, never newer UI intent.
+    pub edits: std::collections::HashMap<String, (u64, serde_json::Value)>,
+    pub edit_revision: u64,
 }
 impl Default for SettingsView {
     fn default() -> Self {
@@ -95,6 +99,8 @@ impl Default for SettingsView {
             restart_level: String::new(),
             last_result: None,
             rows: Vec::new(),
+            edits: Default::default(),
+            edit_revision: 0,
         }
     }
 }

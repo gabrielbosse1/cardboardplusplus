@@ -302,7 +302,14 @@ impl From<&AppState> for StatusSnapshot {
                 .map(|r| (r.id.clone(), r.ok, r.text.clone())),
             settings_rows: {
                 let ready = s.settings.status == crate::app::SettingsConnStatus::Ready;
-                s.settings.rows.iter().map(|row| settings_row_snapshot(row, ready)).collect()
+                s.settings.rows.iter().map(|row| {
+                    let mut visible = row.clone();
+                    if let Some((_, value)) = s.settings.edits.get(&row.cap.id) {
+                        visible.requested = value.clone();
+                        visible.pending = true;
+                    }
+                    settings_row_snapshot(&visible, ready)
+                }).collect()
             },
         }
     }
@@ -1135,11 +1142,24 @@ impl AppCore {
                 self.note_settings_rejection(id, reason);
             }
             Some(Ok(value)) => {
-                let _ = self.settings_tx.send(crate::net::settings_service::SettingsCommand::Set {
-                    id: id.to_string(),
-                    value,
-                    reply: None,
-                });
+                let revision = {
+                    let Ok(mut s) = self.state.lock() else { return };
+                    if s.settings.status != crate::app::SettingsConnStatus::Ready || s.settings.stale {
+                        drop(s);
+                        self.note_settings_rejection(id, "driver settings are not connected".into());
+                        return;
+                    }
+                    s.settings.edit_revision += 1;
+                    let revision = s.settings.edit_revision;
+                    s.settings.edits.insert(id.to_string(), (revision, value.clone()));
+                    revision
+                };
+                if self.settings_tx.send(crate::net::settings_service::SettingsCommand::SetUi {
+                    id: id.to_string(), value, revision,
+                }).is_err() {
+                    crate::net::settings_service::finish_ui_edit(&self.state, id, revision);
+                    self.note_settings_rejection(id, "settings worker unavailable".into());
+                }
             }
         }
     }
@@ -1464,6 +1484,17 @@ impl AppCore {
             return Ok((imported,skipped));
         }
         Err("state lock".into())
+    }
+    pub fn input_set_joystick(&self, clutch:i32, radius:i32, deadzone:i32, smoothing:i32, hold:i32) {
+        let config = crate::gestures::JoystickConfig {
+            clutch, radius_pct:radius, deadzone_pct:deadzone,
+            smoothing_ms:smoothing.max(0) as u32, hold_ms:hold.max(0) as u32,
+        };
+        if let Err(e) = config.validate() {
+            if let Ok(mut s)=self.state.lock() {s.input_error=e;}
+            return;
+        }
+        self.input_change(|s|s.joystick=config);
     }
     pub fn input_options(&self,hand:i32,target:i32)->crate::gestures::Binding {
         self.state.lock().map(|s|s.gestures.bindings[hand.clamp(0,1) as usize][target.clamp(0,24) as usize]).unwrap_or_default()

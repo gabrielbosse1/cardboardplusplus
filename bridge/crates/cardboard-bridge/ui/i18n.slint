@@ -220,6 +220,14 @@ export global I18n {
     out property <string> input-offline: root.pt ? "Driver desconectado. As alterações ficam salvas e serão aplicadas ao reconectar." : "Driver offline. Changes are saved and apply on reconnect.";
     out property <string> input-undo: root.pt ? "Desfazer" : "Undo";
     out property <string> input-options: root.pt ? "Resposta e mapeamento analógico" : "Response and analog mapping";
+    out property <string> joystick-title: root.pt ? "Joystick com pinça" : "Pinch-clutch joystick";
+    out property <string> joystick-hint: root.pt
+        ? "Mapeie Joystick X/Y para os eixos. Abra a pinça, feche e segure; mova a mão para direita/esquerda ou cima/baixo na câmera. Solte para parar; a próxima pinça redefine o centro. A pinça escolhida fica reservada ao joystick nessa mão. Desative Full para usar os eixos."
+        : "Map joystick X/Y to axes. Open the pinch, then close and hold; move your hand right/left or up/down in the camera view. Release to stop; pinch again to recenter. The chosen pinch is reserved for the joystick on that hand. Turn off Full to use axes.";
+    out property <string> joystick-clutch: root.pt ? "Pinça de ativação" : "Clutch pinch";
+    out property <string> joystick-radius: root.pt ? "Percurso (tamanho da palma)" : "Travel (palm span)";
+    out property <string> joystick-smoothing: root.pt ? "Suavização" : "Smoothing";
+    out property <string> joystick-hold: root.pt ? "Segurar para ativar" : "Hold to activate";
     out property <string> input-source: root.pt ? "Fonte analógica" : "Analog source";
     out property <string> input-hysteresis: root.pt ? "Margem de liberação" : "Release margin";
     out property <string> input-debounce: root.pt ? "Estabilização" : "Debounce";
@@ -227,7 +235,7 @@ export global I18n {
     out property <string> input-gain: root.pt ? "Ganho (negativo inverte)" : "Gain (negative inverts)";
     out property <string> input-edge: root.pt ? "Pulso de clique na ativação" : "Click pulse on activation";
     out property <string> input-diagram-hint: root.pt ? "Clique em uma peça para selecionar; clique novamente para percorrer suas entradas. As linhas também funcionam pelo teclado." : "Click a part to select; click again to cycle its inputs. Rows also support keyboard selection.";
-    out property <[string]> input-sources: [root.pt ? "Nenhuma" : "None", root.pt ? "Pinça indicador" : "Index pinch", root.pt ? "Curvatura indicador" : "Index curl", root.pt ? "Curvatura médio" : "Middle curl", root.pt ? "Curvatura anelar" : "Ring curl", root.pt ? "Curvatura mínimo" : "Pinky curl", root.pt ? "Curvatura polegar" : "Thumb curl", root.pt ? "Pinça médio" : "Middle pinch", root.pt ? "Pinça anelar" : "Ring pinch", root.pt ? "Pinça mínimo" : "Pinky pinch", root.pt ? "Polegar na palma X" : "Thumb on palm X", root.pt ? "Polegar na palma Y" : "Thumb on palm Y", root.pt ? "Médio + anelar + mínimo" : "Middle + ring + pinky"];
+    out property <[string]> input-sources: [root.pt ? "Nenhuma" : "None", root.pt ? "Pinça indicador" : "Index pinch", root.pt ? "Curvatura indicador" : "Index curl", root.pt ? "Curvatura médio" : "Middle curl", root.pt ? "Curvatura anelar" : "Ring curl", root.pt ? "Curvatura mínimo" : "Pinky curl", root.pt ? "Curvatura polegar" : "Thumb curl", root.pt ? "Pinça médio" : "Middle pinch", root.pt ? "Pinça anelar" : "Ring pinch", root.pt ? "Pinça mínimo" : "Pinky pinch", root.pt ? "Joystick com pinça X" : "Clutch joystick X", root.pt ? "Joystick com pinça Y" : "Clutch joystick Y", root.pt ? "Médio + anelar + mínimo" : "Middle + ring + pinky"];
 
     out property <string> section-bindings: root.pt ? "Mapeamento de Gestos" : "Gesture Bindings";
     out property <string> bindings-hint: root.pt

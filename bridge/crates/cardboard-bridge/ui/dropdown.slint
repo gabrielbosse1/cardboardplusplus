@@ -142,10 +142,12 @@ export component Dropdown inherits Rectangle {
                             enabled: it.enabled;
                             mouse-cursor: it.enabled ? MouseCursor.pointer : MouseCursor.not-allowed;
                             clicked => {
+                                // close() destroys popup repeater rows. Snapshot
+                                // both the payload and comparison BEFORE closing.
+                                let choice = it;
+                                let changed = i != root.current-index;
                                 pop.close();
-                                if (i != root.current-index) {
-                                    root.picked(it);
-                                }
+                                if (changed) { root.picked(choice); }
                             }
                         }
 

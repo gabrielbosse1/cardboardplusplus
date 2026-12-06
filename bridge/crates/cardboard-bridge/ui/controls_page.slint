@@ -584,6 +584,11 @@ export component GestureEditor inherits Rectangle {
 
 // Controls: always-on bindings with independently switchable capabilities.
 export component ControlsPage inherits ScrollView {
+    property <bool> stick-settings-open: false;
+    function joystick-options() {
+        BridgeState.joystick-options(BridgeState.joystick-clutch,BridgeState.joystick-radius,
+            BridgeState.joystick-deadzone,BridgeState.joystick-smoothing,BridgeState.joystick-hold);
+    }
     // Preset ids are neutral; built-ins show the localized behavior name,
     // user presets show their stored name.
     function preset-display(name: string) -> string {
@@ -652,6 +657,34 @@ export component ControlsPage inherits ScrollView {
                     ActionButton {text:I18n.input-preset-import;clicked=>{BridgeState.input-preset-import();}}
                 }
                 Text {text:I18n.input-preset-hint;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
+                DisclosureHeader { title:I18n.joystick-title; open <=> root.stick-settings-open; }
+                stick-settings := VerticalLayout {
+                    visible: root.stick-settings-open;
+                    spacing: 8px;
+                    Text {text:I18n.joystick-hint;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
+                    Text {text:I18n.joystick-clutch;color:Theme.text-secondary;font-size:12px;}
+                    Dropdown {
+                        items: [
+                            {id:"0",label:"",detail:"",enabled:true},
+                            {id:"6",label:"",detail:"",enabled:true},
+                            {id:"7",label:"",detail:"",enabled:true},
+                            {id:"8",label:"",detail:"",enabled:true}
+                        ];
+                        current-index: BridgeState.joystick-clutch == 0 ? 0 : BridgeState.joystick-clutch - 5;
+                        accessible-name:I18n.joystick-clutch;
+                        item-text(it)=>{return I18n.input-sources[BridgeState.source-kind(it.id)+1];}
+                        picked(it)=>{BridgeState.joystick-clutch=BridgeState.source-kind(it.id);root.joystick-options();}
+                    }
+                    StepperRow {label:I18n.joystick-radius;value:BridgeState.joystick-radius;min:50;max:200;step:10;unit:"%";
+                        changed(v)=>{BridgeState.joystick-radius=v;root.joystick-options();}}
+                    StepperRow {label:I18n.input-deadzone;value:BridgeState.joystick-deadzone;min:0;max:50;step:2;unit:"%";
+                        changed(v)=>{BridgeState.joystick-deadzone=v;root.joystick-options();}}
+                    StepperRow {label:I18n.joystick-smoothing;value:BridgeState.joystick-smoothing;min:0;max:100;step:5;unit:"ms";
+                        changed(v)=>{BridgeState.joystick-smoothing=v;root.joystick-options();}}
+                    StepperRow {label:I18n.joystick-hold;value:BridgeState.joystick-hold;min:50;max:300;step:10;unit:"ms";
+                        changed(v)=>{BridgeState.joystick-hold=v;root.joystick-options();}}
+                }
+
                 HorizontalLayout {spacing:10px;
                     LineEdit {
                         horizontal-stretch:1;
