@@ -51,12 +51,13 @@ impl MediapipeClient {
             port,
         })
     }
-    /// Connects and immediately pushes detection/presence/tracking thresholds.
-    /// Returns None when the sidecar is absent or rejects the config; the
-    /// camera detect_loop uses this for lazy-connect on first tracked frame.
-    pub fn connect_healthy(port: u16, det: f32, pres: f32, track: f32) -> Option<Self> {
+    /// Connects and immediately pushes detection/presence/tracking thresholds
+    /// plus the palm re-scan interval. Returns None when the sidecar is
+    /// absent or rejects the config; the camera detect_loop uses this for
+    /// lazy-connect on first tracked frame.
+    pub fn connect_healthy(port: u16, det: f32, pres: f32, track: f32, palm_every: f32) -> Option<Self> {
         let client = Self::try_once(port).ok()?;
-        client.set_config(det, pres, track).then_some(client)
+        client.set_config(det, pres, track, palm_every).then_some(client)
     }
     /// Frees `port` when it is held by a stale Python sidecar (crashed
     /// restart leaves the old process listening). Refuses to kill anything
@@ -160,23 +161,28 @@ impl MediapipeClient {
         }
         vec![]
     }
-    /// Live-retunes the sidecar thresholds without a restart: writes the
-    /// sentinel frame [0xFFFFFFFF][kind=0x01][det][pres][track] on the
-    /// connection we already hold and waits for the 0x00 ack. Returns false
-    /// when the sidecar is down; the UI keeps the old thresholds then.
+    /// Live-retunes the sidecar without a restart: writes the sentinel frame
+    /// [0xFFFFFFFF][kind=0x01][det][pres][track][palm_every] on the connection
+    /// we already hold and waits for the 0x00 ack. `palm_every` is the number
+    /// of frames between full palm re-scans (0 = re-scan every frame): the
+    /// sidecar keeps the cheap one-slot tracker between scans and only runs
+    /// the expensive palm detector to look for a second hand on schedule.
+    /// Returns false when the sidecar is down; the UI keeps the old
+    /// thresholds then.
     ///
     /// The sentinel is multiplexed on the existing stream (the wire protocol
     /// selects it by length prefix), NOT delivered over a fresh connection:
     /// mediapipe_server.py serves exactly one bridge connection and
     /// os._exit(0)s when it drops, so closing and reopening the socket to
     /// send a config would end the sidecar before the frame is delivered.
-    pub fn set_config(&self, det: f32, pres: f32, track: f32) -> bool {
-        let mut buf = [0u8; 4 + 1 + 3 * 4];
+    pub fn set_config(&self, det: f32, pres: f32, track: f32, palm_every: f32) -> bool {
+        let mut buf = [0u8; 4 + 1 + 4 * 4];
         buf[0..4].copy_from_slice(&CONFIG_SENTINEL_U32.to_le_bytes());
         buf[4] = CONFIG_KIND_MODEL;
         buf[5..9].copy_from_slice(&det.to_le_bytes());
         buf[9..13].copy_from_slice(&pres.to_le_bytes());
         buf[13..17].copy_from_slice(&track.to_le_bytes());
+        buf[17..21].copy_from_slice(&palm_every.to_le_bytes());
         // Hold the stream mutex across write+ack so a concurrent detect()
         // cannot interleave a JPEG frame between the sentinel and its ack.
         let mut stream = match self.stream.lock() {
@@ -603,7 +609,7 @@ mod tests {
         std::thread::spawn(move || {
             let Ok((mut stream, _)) = listener.accept() else { return };
             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let mut buf = [0u8; 17];
+            let mut buf = [0u8; 21];
             if stream.read_exact(&mut buf).is_ok()
                 && &buf[0..4] == &0xFFFFFFFFu32.to_le_bytes()
             {
@@ -613,13 +619,14 @@ mod tests {
             }
         });
         let client = MediapipeClient::connect(port).unwrap();
-        assert!(client.set_config(0.8, 0.7, 0.6));
+        assert!(client.set_config(0.8, 0.7, 0.6, 15.0));
         let got = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(&got[0..4], &0xFFFFFFFFu32.to_le_bytes());
         assert_eq!(got[4], 0x01);
         assert_eq!(f32::from_le_bytes(got[5..9].try_into().unwrap()), 0.8);
         assert_eq!(f32::from_le_bytes(got[9..13].try_into().unwrap()), 0.7);
         assert_eq!(f32::from_le_bytes(got[13..17].try_into().unwrap()), 0.6);
+        assert_eq!(f32::from_le_bytes(got[17..21].try_into().unwrap()), 15.0);
     }
     #[test]
     fn mediapipe_port_matches_contract() {

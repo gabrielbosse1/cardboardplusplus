@@ -107,6 +107,10 @@ export global BridgeState {
     in-out property <int> hand-det: 50;
     in-out property <int> hand-pres: 50;
     in-out property <int> hand-track: 50;
+    // Frames between full palm re-scans (0 = every frame). Between scans the
+    // sidecar tracks with one cheap slot; the expensive palm detector only
+    // runs on schedule to find or drop a second hand.
+    in-out property <int> hand-palm-every: 15;
 
     // Controls tab: independent capabilities + per-hand gesture slots & anchored editor state.
     in-out property <bool> input-capacitive: false;
@@ -226,7 +230,7 @@ export global BridgeState {
     callback reopen-wizard(int);
     callback hand-toggled(bool);
     callback overlay-toggled(bool);
-    callback apply-hand-model(int, int, int);
+    callback apply-hand-model(int, int, int, int);
 
     // Controls callbacks.
     callback input-capabilities(bool, bool);

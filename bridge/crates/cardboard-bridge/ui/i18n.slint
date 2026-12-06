@@ -183,6 +183,11 @@ export global I18n {
     out property <string> hand-det-label: root.pt ? "Confiança de detecção" : "Detection confidence";
     out property <string> hand-pres-label: root.pt ? "Confiança de presença" : "Presence confidence";
     out property <string> hand-track-label: root.pt ? "Confiança de rastreamento" : "Tracking confidence";
+    out property <string> hand-palm-label: root.pt ? "Reescaneio de palmas (quadros)" : "Palm re-scan (frames)";
+    out property <string> hand-palm-desc: root.pt
+        ? "Reescaneia o quadro inteiro a cada N quadros para achar ou soltar uma segunda mão (0 = a cada quadro). Números maiores deixam o rastreio mais leve, mas uma segunda mão demora mais para aparecer."
+        : "Re-scans the whole frame every N frames to find or drop a second hand (0 = every frame). Higher numbers run lighter, but a new second hand takes longer to appear.";
+    out property <string> hand-palm-unit: root.pt ? "quadros" : "frames";
     out property <string> apply-hand-btn: root.pt ? "Aplicar limiares" : "Apply thresholds";
 
     // Controls page & Gesture Editor
@@ -261,7 +266,8 @@ export global I18n {
     out property <string> cond-ring: root.pt ? "Anelar" : "Ring";
     out property <string> cond-pinky: root.pt ? "Mínimo" : "Pinky";
     out property <string> cond-min-curl: root.pt ? "Curvatura mín." : "Min curl";
-    out property <string> cond-no-thresh: root.pt ? "Limiar de ativação; liberação usa a margem abaixo." : "Activation threshold; release uses the margin below.";
+    out property <string> cond-max-dist: root.pt ? "Distância polegar–dedo" : "Thumb-tip distance";
+    out property <string> cond-dist-hint: root.pt ? "Dispara com os pontos mais perto que isso; libera ao afastar a margem extra." : "Trips while the tips are closer than this; release adds the hysteresis margin.";
 
     // Target names (Controls)
     out property <string> tgt-trigger: root.pt ? "Gatilho" : "Trigger";

@@ -9,6 +9,11 @@ use crate::net::{CAMERA_PORT, MEDIAPIPE_PORT, SENSOR_PORT};
 pub const SEQ_HEADER_LEN: usize = 2;
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
 const DETECT_QUEUE: usize = 2;
+/// Depth of the camera→inference queue. Latest-wins: a slow MediaPipe never
+/// builds a backlog, it just skips frames — the camera loop keeps draining
+/// UDP at the phone's cadence and the preview stays at camera FPS regardless
+/// of inference speed (measured ~12-28 ms per frame on CPU).
+const INFERENCE_QUEUE: usize = 2;
 const STALE_RESYNC_AFTER: u32 = 30;
 /// Detections below this MediaPipe score never reach slot tracking or the driver send.
 const MIN_HAND_SCORE: f32 = 0.3;
@@ -19,6 +24,10 @@ const RESPAWN_INTERVAL: Duration = Duration::from_secs(5);
 /// MediaPipe + preview decode. The receive thread never decodes; the detect
 /// thread decodes on demand so the UDP drain is never blocked by CPU work.
 type DetectJob = (u16, Arc<Vec<u8>>);
+/// Work item for the inference thread. The detect thread forwards the newest
+/// camera frame and keeps decoding previews; this thread owns every blocking
+/// MediaPipe round-trip so preview FPS never follows inference FPS.
+type InferenceJob = (u16, Arc<Vec<u8>>);
 /// Total camera uplink bytes received; the network monitor derives the
 /// camera bitrate from deltas. Cumulative by design (see audio/stats.rs).
 pub static RX_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -51,10 +60,22 @@ pub fn spawn(
         s.push_log(format!("camera listener on udp {CAMERA_PORT}"));
     }
     let (tx, rx) = mpsc::sync_channel::<DetectJob>(DETECT_QUEUE);
+    // Inference runs on its OWN thread: MediaPipe blocks for 12-28 ms per
+    // frame (CPU, plus sidecar reconnects), and running that inline on the
+    // detect thread throttled the whole preview pipeline to ~10 FPS whenever
+    // hand tracking was on (the camera returns to 30 FPS with hands off —
+    // the serialization was measurable). Latest-wins queues on both hops.
+    let (tx_infer, rx_infer) = mpsc::sync_channel::<InferenceJob>(INFERENCE_QUEUE);
+    {
+        let infer_state = state.clone();
+        std::thread::spawn(move || {
+            inference_loop(rx_infer, infer_state, client, mediapipe_proc)
+        });
+    }
     {
         let detect_state = state.clone();
         std::thread::spawn(move || {
-            detect_loop(rx, detect_state, client, mediapipe_proc)
+            detect_loop(rx, detect_state, tx_infer)
         });
     }
     std::thread::spawn(move || camera_loop(sock, state, tx));
@@ -178,14 +199,52 @@ fn process_frame(
     }
     let _ = tx.try_send((seq, Arc::new(jpeg_data.to_vec())));
 }
-/// Detect thread: takes the newest queued job (skipping backlog), lazy-
-/// connects the MediaPipe sidecar when hand tracking is enabled, decodes
-/// JPEG on demand, runs detection on the JPEG, draws the hand overlay into
-/// the RGBA when enabled, and publishes the frame plus hand count to shared
-/// state. JPEG decode happens here instead of on the receive thread so the
-/// UDP drain is never blocked by CPU work.
+/// Detect thread (preview pipeline): takes the newest queued job (skipping
+/// backlog), forwards the newest frame to the inference thread (try_send: a
+/// slow MediaPipe drops frames instead of throttling the preview), decodes
+/// JPEG on demand and publishes the preview frame. Blocking MediaPipe calls
+/// live on the inference thread, so preview FPS follows the camera, not the
+/// model: with hand tracking off this thread is the whole pipeline and the
+/// camera runs at the phone's cadence (~30 FPS).
 fn detect_loop(
     rx: mpsc::Receiver<DetectJob>,
+    state: SharedState,
+    tx_infer: mpsc::SyncSender<InferenceJob>,
+) {
+    loop {
+        let mut job = match rx.recv() {
+            Ok(j) => j,
+            Err(_) => break,
+        };
+        while let Ok(newer) = rx.try_recv() {
+            job = newer;
+        }
+        let (seq, jpeg) = job;
+        let enabled = match state.lock() {
+            Ok(s) => s.hand_enabled,
+            Err(_) => false,
+        };
+        // The inference thread owns everything blocking; when hands are off
+        // it sits idle and this loop alone drives preview + camera FPS.
+        if enabled {
+            let _ = tx_infer.try_send((seq, Arc::clone(&jpeg)));
+        }
+        // Decode JPEG only when we need the RGBA for preview. The overlay
+        // drawing itself needs detections, so it stays on the inference path.
+        if let Some((w, h, rgba)) = decode_jpeg(&jpeg) {
+            if let Ok(mut s) = state.lock() {
+                s.note_camera_frame(w, h, rgba);
+            }
+        }
+    }
+}
+/// Inference thread: owns the MediaPipe sidecar connection and every blocking
+/// round-trip. Takes the newest forwarded camera frame, detects, slots hands,
+/// evaluates bindings, publishes the skeleton to the driver, and pushes the
+/// overlay-decoded preview when detections exist. Everything here may block
+/// (TCP detect, reconnects, respawns); the preview path never waits on it.
+fn inference_loop(
+    rx: mpsc::Receiver<InferenceJob>,
     state: SharedState,
     mut client: Option<MediapipeClient>,
     mediapipe_proc: Arc<Mutex<Option<std::process::Child>>>,
@@ -211,15 +270,15 @@ fn detect_loop(
             job = newer;
         }
         let (seq, jpeg) = job;
-        let (enabled, overlay, head_quat) = match state.lock() {
-            Ok(s) => (s.hand_enabled, s.hand_overlay, s.head_quat),
-            Err(_) => (false, true, [1.0, 0.0, 0.0, 0.0]),
+        let (overlay, head_quat) = match state.lock() {
+            Ok(s) => (s.hand_overlay, s.head_quat),
+            Err(_) => (true, [1.0, 0.0, 0.0, 0.0]),
         };
         // A sidecar that died leaves `client` holding a dead TCP stream, so the
         // lazy-connect branch below would never run again. try_wait() is the
         // death signal: it costs nothing and only means anything for a sidecar
         // this bridge spawned.
-        if enabled {
+        {
             let exited = mediapipe_proc
                 .lock()
                 .ok()
@@ -232,16 +291,17 @@ fn detect_loop(
                 client = None;
             }
         }
-        if enabled && client.is_none() {
-            let (d, p, t) = match state.lock() {
+        if client.is_none() {
+            let (d, p, t, mh) = match state.lock() {
                 Ok(s) => (
                     s.hand_min_detection as f32 / 100.0,
                     s.hand_min_presence as f32 / 100.0,
                     s.hand_min_tracking as f32 / 100.0,
+                    s.hand_palm_every as f32,
                 ),
-                Err(_) => (0.5, 0.5, 0.5),
+                Err(_) => (0.5, 0.5, 0.5, 15.0),
             };
-            if let Some(cli) = MediapipeClient::connect_healthy(MEDIAPIPE_PORT, d, p, t) {
+            if let Some(cli) = MediapipeClient::connect_healthy(MEDIAPIPE_PORT, d, p, t, mh) {
                 client = Some(cli);
                 if let Ok(mut s) = state.lock() {
                     s.push_log("mediapipe: lazy-connected to sidecar".into());
@@ -270,9 +330,9 @@ fn detect_loop(
                 }
             }
         }
-        let hands = match (&client, enabled) {
-            (Some(cli), true) => cli.detect(&jpeg),
-            _ => vec![],
+        let hands = match &client {
+            Some(cli) => cli.detect(&jpeg),
+            None => vec![],
         };
         let hands: Vec<_> = hands
             .into_iter()
@@ -324,9 +384,9 @@ fn detect_loop(
                 s.push_log(w);
             }
         }
+        let aspect = jpeg_aspect(&jpeg);
         // One shared set, evaluated after stable side assignment. Send loss for
         // missing slots; a stopped camera is independently expired by the driver.
-        let aspect = jpeg_aspect(&jpeg);
         if let (Some(sock), Ok(mut s)) = (&skeleton_sock, state.lock()) {
             for id in 0..2 {
                 let observation = tracked.iter().find(|h|h.hand_id as usize==id)
@@ -427,17 +487,16 @@ fn detect_loop(
                 }
             }
         }
-        // Decode JPEG only when we need the RGBA for overlay or preview
+        // Overlay pass: only here does the preview need detections drawn in.
+        // The detect thread already published the raw frame and counted the
+        // FPS pulse, so this re-publish stores pixels only (store_camera_
+        // frame) — a second pulse would double the camera meter.
         if overlay && count > 0 {
             if let Some((w, h, mut rgba)) = decode_jpeg(&jpeg) {
                 crate::hand_overlay::draw_hands(&mut rgba, w, h, &hands);
                 if let Ok(mut s) = state.lock() {
-                    s.note_camera_frame(w, h, rgba);
+                    s.store_camera_frame(w, h, rgba);
                 }
-            }
-        } else if let Some((w, h, rgba)) = decode_jpeg(&jpeg) {
-            if let Ok(mut s) = state.lock() {
-                s.note_camera_frame(w, h, rgba);
             }
         }
         if count > 0 {
@@ -447,7 +506,7 @@ fn detect_loop(
             s.note_hand_tracked(count);
             // Rolls the fps window here too: the phone telemetry loop is a
             // different thread, so leaving this to phone.rs would stall the
-            // camera and hand meters whenever telemetry stops.
+            // hand meter whenever telemetry stops.
             s.recompute_fps();
         }
     }
