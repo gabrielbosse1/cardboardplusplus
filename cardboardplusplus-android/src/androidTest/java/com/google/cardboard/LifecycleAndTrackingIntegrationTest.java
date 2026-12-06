@@ -312,7 +312,13 @@ public class LifecycleAndTrackingIntegrationTest {
             assertTrue(diag.contains("\"jpegEncodeUs\":"));
             assertTrue("Forwarded YUV frames expected", forwarded.get() >= 1);
         } finally {
-            if (yuvDecoder != null) {
+            // Quiesce callbacks, worker threads, and close all CPU-locked Images and
+            // yuvReader BEFORE releasing yuvDecoder so Codec2 C2BlockPool GraphicBuffers
+            // remain mapped throughout every Image.close() and ImageReader.close() call.
+            boolean closed =
+                    CameraController.shutdownImageReaderPipeline(
+                            yuvReader, readerHandler, readerThread, streamer, stoppingGate);
+            if (closed && yuvDecoder != null) {
                 try {
                     yuvDecoder.stop();
                 } catch (Exception ignored) {
@@ -322,9 +328,6 @@ public class LifecycleAndTrackingIntegrationTest {
                 } catch (Exception ignored) {
                 }
             }
-            boolean closed =
-                    CameraController.shutdownImageReaderPipeline(
-                            yuvReader, readerHandler, readerThread, streamer, stoppingGate);
             assertTrue("ImageReader teardown must complete without join/lock timeout", closed);
         }
     }
@@ -364,7 +367,8 @@ public class LifecycleAndTrackingIntegrationTest {
 
         try (DatagramSocket rx = new DatagramSocket(rxPort)) {
             rx.setSoTimeout(3000);
-            for (int cycle = 0; cycle < 3; cycle++) {
+            final int totalCycles = 8;
+            for (int cycle = 0; cycle < totalCycles; cycle++) {
                 streamer.start();
                 long readyDeadline = System.currentTimeMillis() + 2000L;
                 while (System.currentTimeMillis() < readyDeadline && !streamer.isStreaming()) {
@@ -379,143 +383,158 @@ public class LifecycleAndTrackingIntegrationTest {
                 Handler readerHandler = new Handler(readerThread.getLooper());
                 ImageReader yuvReader =
                         ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 6);
-                yuvReader.setOnImageAvailableListener(
-                        reader -> {
-                            if (stoppingGate.get()) {
-                                return;
-                            }
-                            Image img = null;
-                            boolean taken = false;
-                            try {
-                                img = CameraController.acquireLatestPreservingInFlight(reader);
-                                if (img != null && !stoppingGate.get()) {
-                                    taken = streamer.onFrame(img);
-                                    if (taken) {
-                                        totalForwarded.incrementAndGet();
-                                    }
-                                }
-                            } catch (Throwable t) {
-                                callbackError.compareAndSet(null, t);
-                            } finally {
-                                if (!taken && img != null) {
-                                    try {
-                                        img.close();
-                                    } catch (RuntimeException ignored) {
-                                    }
-                                }
-                            }
-                        },
-                        readerHandler);
-
-                MediaFormat fmt =
-                        MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 320, 240);
-                if (csd0 != null) {
-                    fmt.setByteBuffer("csd-0", csd0.duplicate());
-                }
-                if (csd1 != null) {
-                    fmt.setByteBuffer("csd-1", csd1.duplicate());
-                }
-                final MediaCodec producerCodec =
-                        MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-                producerCodec.configure(fmt, yuvReader.getSurface(), null, 0);
-                producerCodec.start();
-
+                MediaCodec producerCodec = null;
                 AtomicBoolean keepFeeding = new AtomicBoolean(true);
-                Thread feeder =
-                        new Thread(
-                                () -> {
-                                    MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-                                    long pts = 0L;
-                                    int idx = 0;
-                                    while (keepFeeding.get()) {
-                                        try {
-                                            byte[] au = h264.get(idx % h264.size());
-                                            idx++;
-                                            int inIdx = producerCodec.dequeueInputBuffer(10_000L);
-                                            if (inIdx >= 0) {
-                                                ByteBuffer ib = producerCodec.getInputBuffer(inIdx);
-                                                ib.clear();
-                                                ib.put(au);
-                                                producerCodec.queueInputBuffer(
-                                                        inIdx, 0, au.length, pts, 0);
-                                                pts += 16_667L;
-                                            }
-                                            while (keepFeeding.get()) {
-                                                int outIdx =
-                                                        producerCodec.dequeueOutputBuffer(
-                                                                info, 5_000L);
-                                                if (outIdx < 0) {
-                                                    break;
-                                                }
-                                                producerCodec.releaseOutputBuffer(outIdx, true);
-                                            }
-                                        } catch (RuntimeException ignored) {
-                                            break;
+                Thread feeder = null;
+                boolean clean = false;
+                try {
+                    yuvReader.setOnImageAvailableListener(
+                            reader -> {
+                                if (stoppingGate.get()) {
+                                    return;
+                                }
+                                Image img = null;
+                                boolean taken = false;
+                                try {
+                                    img = CameraController.acquireLatestPreservingInFlight(reader);
+                                    if (img != null && !stoppingGate.get()) {
+                                        taken = streamer.onFrame(img);
+                                        if (taken) {
+                                            totalForwarded.incrementAndGet();
                                         }
                                     }
-                                },
-                                "CbppYuvFeeder-" + cycle);
-                feeder.start();
+                                } catch (Throwable t) {
+                                    callbackError.compareAndSet(null, t);
+                                } finally {
+                                    if (!taken && img != null) {
+                                        try {
+                                            img.close();
+                                        } catch (RuntimeException ignored) {
+                                        }
+                                    }
+                                }
+                            },
+                            readerHandler);
 
-                // Let real YUV frames and callbacks race against teardown, and verify a
-                // valid framed JPEG arrives on the final cycle to prove clean recovery.
-                if (cycle == 2) {
-                    byte[] buf = new byte[AppConstants.CAMERA_MAX_DATAGRAM + 64];
-                    DatagramPacket pkt = new DatagramPacket(buf, buf.length);
-                    rx.receive(pkt);
-                    assertTrue(pkt.getLength() > 16);
-                    assertEquals((byte) 0xFF, buf[2]);
-                    assertEquals((byte) 0xD8, buf[3]);
-                } else {
-                    Thread.sleep(60L);
-                }
+                    MediaFormat fmt =
+                            MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 320, 240);
+                    if (csd0 != null) {
+                        fmt.setByteBuffer("csd-0", csd0.duplicate());
+                    }
+                    if (csd1 != null) {
+                        fmt.setByteBuffer("csd-1", csd1.duplicate());
+                    }
+                    final MediaCodec codec =
+                            MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                    producerCodec = codec;
+                    codec.configure(fmt, yuvReader.getSurface(), null, 0);
+                    codec.start();
 
-                // Queue a delayed callback task onto readerHandler right before shutdown
-                // while frames are still arriving, then run the 7-step teardown.
-                readerHandler.post(
-                        () -> {
-                            if (stoppingGate.get() || !streamer.onFrame(null)) {
+                    feeder =
+                            new Thread(
+                                    () -> {
+                                        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                                        long pts = 0L;
+                                        int idx = 0;
+                                        while (keepFeeding.get()) {
+                                            try {
+                                                byte[] au = h264.get(idx % h264.size());
+                                                idx++;
+                                                int inIdx = codec.dequeueInputBuffer(10_000L);
+                                                if (inIdx >= 0) {
+                                                    ByteBuffer ib = codec.getInputBuffer(inIdx);
+                                                    ib.clear();
+                                                    ib.put(au);
+                                                    codec.queueInputBuffer(
+                                                            inIdx, 0, au.length, pts, 0);
+                                                    pts += 16_667L;
+                                                }
+                                                while (keepFeeding.get()) {
+                                                    int outIdx =
+                                                            codec.dequeueOutputBuffer(info, 5_000L);
+                                                    if (outIdx < 0) {
+                                                        break;
+                                                    }
+                                                    codec.releaseOutputBuffer(outIdx, true);
+                                                }
+                                            } catch (RuntimeException ignored) {
+                                                break;
+                                            }
+                                        }
+                                    },
+                                    "CbppYuvFeeder-" + cycle);
+                    feeder.start();
+
+                    // Let real YUV frames and callbacks race against teardown, and verify a
+                    // valid framed JPEG arrives on the final cycle to prove clean recovery.
+                    if (cycle == totalCycles - 1) {
+                        byte[] buf = new byte[AppConstants.CAMERA_MAX_DATAGRAM + 64];
+                        DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                        rx.receive(pkt);
+                        assertTrue(pkt.getLength() > 16);
+                        assertEquals((byte) 0xFF, buf[2]);
+                        assertEquals((byte) 0xD8, buf[3]);
+                    } else {
+                        Thread.sleep(35L);
+                    }
+
+                    // Queue a delayed callback task onto readerHandler right before shutdown
+                    // while frames are still arriving, then run the 7-step teardown.
+                    readerHandler.post(
+                            () -> {
+                                if (stoppingGate.get() || !streamer.onFrame(null)) {
+                                    delayedRejected.incrementAndGet();
+                                }
+                            });
+
+                    // Stop feeding new frames, but keep producerCodec's C2BlockPool alive
+                    // until all CPU-locked Images and yuvReader are closed.
+                    keepFeeding.set(false);
+                    feeder.join(3000L);
+                    assertFalse("Producer feeder thread must exit", feeder.isAlive());
+
+                    if (cycle == totalCycles - 1) {
+                        // Verify delayed delivery of a real Image after Step 1-6 and before Step 7.
+                        stoppingGate.set(true);
+                        streamer.onCaptureStopping();
+                        yuvReader.setOnImageAvailableListener(null, null);
+                        readerHandler.removeCallbacksAndMessages(null);
+                        readerThread.quitSafely();
+                        readerThread.join(3000L);
+                        assertFalse("Callback thread must exit before lingering Image probe",
+                                readerThread.isAlive());
+                        assertTrue(streamer.stopAndAwaitIdle());
+                        Image lingering =
+                                CameraController.acquireLatestPreservingInFlight(yuvReader);
+                        if (lingering != null) {
+                            try {
+                                assertFalse("Stopped streamer must reject delayed real Image",
+                                        streamer.onFrame(lingering));
                                 delayedRejected.incrementAndGet();
+                            } finally {
+                                lingering.close();
                             }
-                        });
-
-                keepFeeding.set(false);
-                feeder.join(3000L);
-                try {
-                    producerCodec.stop();
-                } catch (Exception ignored) {
-                }
-                try {
-                    producerCodec.release();
-                } catch (Exception ignored) {
-                }
-
-                if (cycle == 2) {
-                    // Verify delayed delivery of a real Image after Step 1-6 and before Step 7.
-                    stoppingGate.set(true);
-                    streamer.onCaptureStopping();
-                    yuvReader.setOnImageAvailableListener(null, null);
-                    readerHandler.removeCallbacksAndMessages(null);
-                    readerThread.quitSafely();
-                    readerThread.join(3000L);
-                    assertFalse("Callback thread must exit before lingering Image probe",
-                            readerThread.isAlive());
-                    assertTrue(streamer.stopAndAwaitIdle());
-                    Image lingering = CameraController.acquireLatestPreservingInFlight(yuvReader);
-                    if (lingering != null) {
+                        }
+                    }
+                } finally {
+                    keepFeeding.set(false);
+                    if (feeder != null) {
+                        feeder.join(3000L);
+                    }
+                    clean =
+                            CameraController.shutdownImageReaderPipeline(
+                                    yuvReader, readerHandler, readerThread, streamer, stoppingGate);
+                    if (clean && producerCodec != null) {
                         try {
-                            assertFalse("Stopped streamer must reject delayed real Image",
-                                    streamer.onFrame(lingering));
-                            delayedRejected.incrementAndGet();
-                        } finally {
-                            lingering.close();
+                            producerCodec.stop();
+                        } catch (Exception ignored) {
+                        }
+                        try {
+                            producerCodec.release();
+                        } catch (Exception ignored) {
                         }
                     }
                 }
-
-                boolean clean =
-                        CameraController.shutdownImageReaderPipeline(
-                                yuvReader, readerHandler, readerThread, streamer, stoppingGate);
                 assertTrue("7-step ImageReader teardown must succeed on cycle " + cycle, clean);
                 assertFalse("Streamer must not report streaming after stop",
                         streamer.isStreaming());

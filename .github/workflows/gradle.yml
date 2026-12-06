@@ -282,6 +282,7 @@ jobs:
             # Native crash: signal header plus top backtrace frames.
             for path in (
                 "/tmp/cbpp-e2e-reports/tombstone.txt",
+                "/tmp/cbpp-e2e-reports/crash-logcat.txt",
                 "/tmp/cbpp-e2e-reports/all-logcat.txt",
                 "/tmp/cbpp-e2e-reports/emulator-logcat.txt",
             ):
