@@ -71,7 +71,7 @@ pub struct JoystickConfig {
 }
 impl Default for JoystickConfig {
     fn default() -> Self {
-        Self { clutch: 6, radius_pct: 100, deadzone_pct: 12, smoothing_ms: 30, hold_ms: 100 }
+        Self { clutch: 7, radius_pct: 100, deadzone_pct: 12, smoothing_ms: 30, hold_ms: 100 }
     }
 }
 impl JoystickConfig {

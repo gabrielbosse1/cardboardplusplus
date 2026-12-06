@@ -574,6 +574,8 @@ pub struct AppCore {
     mediapipe_proc: Arc<Mutex<Option<Child>>>,
     mediapipe_client: Arc<Mutex<Option<MediapipeClient>>>,
     settings_tx: std::sync::mpsc::Sender<crate::net::settings_service::SettingsCommand>,
+    /// Serialize partial audio read/merge/persist/publish across UI + REST.
+    audio_updates: Arc<Mutex<()>>,
     /// PC -> phone audio downlink; runs for the whole bridge lifetime and
     /// self-gates on phone connection + the user setting.
     audio_downlink: Arc<Mutex<Option<crate::audio::downlink::AudioDownlink>>>,
@@ -920,6 +922,7 @@ impl AppCore {
             mediapipe_proc,
             mediapipe_client: Arc::new(Mutex::new(mediapipe_client)),
             settings_tx,
+            audio_updates: Arc::new(Mutex::new(())),
             audio_downlink,
             mic_uplink,
             allocator,
@@ -953,6 +956,7 @@ impl AppCore {
     /// Returns the resulting settings or a user-readable error.
     pub fn update_audio_settings(&self, patch: crate::audio_settings::AudioPatch) -> Result<crate::audio_settings::AudioSettings, crate::audio_settings::UpdateError> {
         use crate::audio_settings::UpdateError;
+        let _update = self.audio_updates.lock().map_err(|_| UpdateError::Save("audio settings state unavailable".into()))?;
         let mut settings = self.audio_settings();
         let mut send_mic = None;
         if let Some(v) = patch.playback_enabled { settings.playback_enabled = v; }
@@ -2679,6 +2683,7 @@ mod tests {
             mediapipe_proc: Arc::new(Mutex::new(None)),
             mediapipe_client: Arc::new(Mutex::new(None)),
             settings_tx: std::sync::mpsc::channel().0,
+            audio_updates: Arc::new(Mutex::new(())),
             audio_downlink: Arc::new(Mutex::new(None)),
             mic_uplink: Arc::new(Mutex::new(None)),
             allocator: Arc::new(Mutex::new(crate::bandwidth::BandwidthAllocator::new())),
@@ -3198,6 +3203,27 @@ mod tests {
         assert!(core.input_preset_apply("glove_index").is_err());
         assert_eq!(core.input_ui().0,before);
         assert!(!core.input_ui().2.is_empty());
+    }
+
+    #[test]
+    fn concurrent_audio_bitrate_and_unrelated_edits_merge_and_persist() {
+        use crate::audio_settings::{AudioPatch,AudioSettings};
+        let _dir=UserDirRedirect::new("audio-merge");let core=AppCore::new();
+        for _ in 0..12 {
+            core.update_audio_settings(AudioPatch{quality:Some("low".into()),playback_enabled:Some(true),..Default::default()}).unwrap();
+            let barrier=Arc::new(std::sync::Barrier::new(2));
+            let a=core.clone();let b=barrier.clone();
+            let first=std::thread::spawn(move||{b.wait();a.update_audio_settings(AudioPatch{quality:Some("high".into()),..Default::default()}).unwrap();});
+            let a=core.clone();let b=barrier.clone();
+            let second=std::thread::spawn(move||{b.wait();a.update_audio_settings(AudioPatch{playback_enabled:Some(false),..Default::default()}).unwrap();});
+            first.join().unwrap();second.join().unwrap();
+            let current=core.audio_settings();
+            assert_eq!(current.quality,"high");assert!(!current.playback_enabled);
+            assert_eq!(AudioSettings::load(&audio_settings_dir()).0,current);
+        }
+        let before=core.audio_settings();
+        assert!(core.update_audio_settings(AudioPatch{quality:Some("unsupported".into()),..Default::default()}).is_err());
+        assert_eq!(core.audio_settings(),before);
     }
 
 }

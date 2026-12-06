@@ -15,7 +15,7 @@ fn sanitized_replay_through_production_slots_gestures_and_packets() {
     let replay:Replay=serde_json::from_str(include_str!("fixtures/clutch_replay.json")).unwrap();
     assert!(replay.provenance.contains("synthetic"));
     for size in [0.7,1.,1.3] {
-        let mut store=GestureStore::defaults();store.full=false;
+        let mut store=GestureStore::defaults();store.full=false;store.joystick.clutch=6;
         store.bindings=[[Binding::unbound();TARGETS];2];
         for h in 0..2 {store.bindings[h][8]=Binding::analog(9);store.bindings[h][9]=Binding::analog(10);}
         let mut slots=HandSlots::new();let mut evaluator=Evaluator::new(77);let mut time=0;
@@ -30,7 +30,7 @@ fn sanitized_replay_through_production_slots_gestures_and_packets() {
                     .and_then(|h|Observation::from_frame(&h.world_landmarks,&h.landmarks,4./3.));
                 let out=evaluator.evaluate(&store,0,obs,time);time+=33;
                 assert_eq!(out.buttons,0);
-                assert!(out.encode().is_ok(),"{} must produce a valid driver packet",f.label);
+                assert!(out.encode().is_some(),"{} must produce a valid driver packet",f.label);
                 if f.label=="recover held" {assert_eq!(out.scalars,[0.;13],"held reacquisition must stay disarmed");}
                 last=Some(out);
             }

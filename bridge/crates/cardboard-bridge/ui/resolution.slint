@@ -126,6 +126,12 @@ component ResolutionControlInner inherits VerticalLayout {
             accessible-label: I18n.res-preset-label;
             accessible-enabled: root.editable;
 
+            // This button (unlike its popup rows) survives dismissal.
+            function choose-preset(p: ResolutionPresetModel) {
+                pop.close();
+                root.apply-preset(p);
+            }
+
             pb-fs := FocusScope {
                 width: 100%;
                 height: 100%;
@@ -201,7 +207,7 @@ component ResolutionControlInner inherits VerticalLayout {
                                 height: 100%;
                                 mouse-cursor: MouseCursor.pointer;
                                 clicked => {
-                                    root.choose-preset(p);
+                                    preset-btn.choose-preset(p);
                                 }
                             }
 
@@ -426,13 +432,6 @@ component ResolutionControlInner inherits VerticalLayout {
         } else if h-dirty {
             root.commit-h();
         }
-    }
-
-    // Resolve the owner while the popup is alive, then dismiss and commit
-    // from this component, never from the destroyed popup row's context.
-    function choose-preset(p: ResolutionPresetModel) {
-        pop.close();
-        root.apply-preset(p);
     }
 
     function apply-preset(p: ResolutionPresetModel) {

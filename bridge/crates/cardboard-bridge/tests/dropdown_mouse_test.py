@@ -46,10 +46,20 @@ CASES = [
 ]
 SOURCE = '''
 import { Dropdown } from "dropdown.slint";
-import { ChoiceItem } from "state.slint";
+import { ChoiceItem, SettingsRowModel, BridgeState } from "state.slint";
+import { SchemaSettingRow } from "widgets.slint";
+import { ResolutionControl } from "resolution.slint";
+export { BridgeState }
 export component MouseTest inherits Window {
     title: "Cardboard dropdown mouse regression";
-    width: 400px; height: 210px;
+    width: 500px; height: 300px;
+    in-out property <[SettingsRowModel]> rows;
+    in-out property <SettingsRowModel> bitrate;
+    ResolutionControl { x:10px; y:80px; width:450px;
+        rows:root.rows; id-w:"stream.width"; id-h:"stream.height";
+        presets:[{label:"640×480",w:640,h:480},{label:"1280×720",w:1280,h:720}];
+    }
+    SchemaSettingRow {x:10px;y:210px;width:480px;setting:root.bitrate;}
     in-out property <[ChoiceItem]> items;
     in-out property <int> index: 0;
     callback picked(ChoiceItem);
@@ -77,7 +87,9 @@ with tempfile.TemporaryDirectory() as tmp:
         dropdown = pathlib.Path(tmp) / "baseline-dropdown.slint"
         dropdown.write_text(old)
     path.write_text(SOURCE.replace('"dropdown.slint"', f'"{dropdown}"')
-                    .replace('"state.slint"', f'"{UI / "state.slint"}"'))
+                    .replace('"state.slint"', f'"{UI / "state.slint"}"')
+                    .replace('"widgets.slint"', f'"{UI / "widgets.slint"}"')
+                    .replace('"resolution.slint"', f'"{UI / "resolution.slint"}"'))
     mod = slint.load_file(str(path))
     win = mod.MouseTest()
     failures = []
@@ -99,6 +111,30 @@ with tempfile.TemporaryDirectory() as tmp:
         win.items = slint.ListModel([dict(id=v, label=v or "System default", detail="", enabled=True)
                                     for v in state["ids"]])
 
+    def row(ident, value):
+        return dict(id=ident, label="Bitrate" if "bitrate" in ident else ident,
+                    label_pt_br="", description="", description_pt_br="", kind="int",
+                    value=value, effective=value, pending=False, editable=True,
+                    read_only=False, apply_mode="hot", restart_note="", depends_note="",
+                    min="0", max="100000", step="1", options_note="", options=slint.ListModel([]),
+                    min_value=0., max_value=100000., step_value=1.)
+
+    rows = [row("stream.width", "640"), row("stream.height", "480")]
+    row_model = slint.ListModel(rows)
+    win.rows = row_model
+    bitrate = row("stream.bitrate_kbps", "20000")
+    win.bitrate = bitrate
+    edits = []
+    extras = []
+
+    def settings_edit(ident, value):
+        edits.append((ident, value))
+        for i, r in enumerate(rows):
+            if r["id"] == ident:
+                rows[i] = dict(r, value=value, effective=value)
+                row_model.set_row_data(i, rows[i])
+
+    win.BridgeState.settings_edit = settings_edit
     win.picked = picked
     win.show()
 
@@ -118,7 +154,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def start():
         if count[0] == len(CASES):
-            native.quit_event_loop()
+            if args.baseline_ref:
+                native.quit_event_loop()
+            else:
+                later(resolution_open)
             return
         name, ids = CASES[count[0]]
         state["ids"] = ids
@@ -151,6 +190,42 @@ with tempfile.TemporaryDirectory() as tmp:
         count[0] += 1
         later(start)
 
+    def resolution_open():
+        edits.clear()
+        click(40, 95)
+        later(resolution_pick)
+
+    def resolution_pick():
+        click(40, 157)
+        later(resolution_verify)
+
+    def resolution_verify():
+        assert edits == [("stream.width", "1280"), ("stream.height", "720")], f"resolution popup: {edits!r}"
+        assert rows[0]["value"] == "1280" and rows[1]["value"] == "720"
+        extras.append("resolution popup + synchronous backend refresh")
+        edits.clear()
+        click(390, 234)
+        xdo("key", "ctrl+a")
+        xdo("type", "--clearmodifiers", "25000")
+        later(numeric_refresh)
+
+    def numeric_refresh():
+        # The same setting row updates because runtime state changed while a
+        # user is typing. Its requested value did not: keep the local draft.
+        win.bitrate = dict(bitrate, effective="19000")
+        later(numeric_commit)
+
+    def numeric_commit():
+        click(465, 234)
+        later(numeric_verify)
+
+    def numeric_verify():
+        assert edits == [("stream.bitrate_kbps", "25000")], f"bitrate draft lost after refresh: {edits!r}"
+        extras.append("numeric bitrate draft survives row refresh")
+        for name in extras:
+            print(f"PASS mouse/keyboard: {name}", flush=True)
+        native.quit_event_loop()
+
     later(start)
     # Avoid leaving a CI worker hung if event delivery regresses.
     def timeout():
@@ -166,4 +241,5 @@ with tempfile.TemporaryDirectory() as tmp:
         assert reproduced[0] > 0, "original mouse bug was not reproduced"
         print(f"BASELINE: reproduced {reproduced[0]}/{count[0]} popup failures")
     else:
-        print(f"PASS: {count[0]} real popup mouse scenarios")
+        assert len(extras) == 2
+        print(f"PASS: {count[0]} dropdown categories + {len(extras)} production resolution/numeric scenarios")

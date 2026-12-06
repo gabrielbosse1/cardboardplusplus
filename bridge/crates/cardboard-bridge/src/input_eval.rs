@@ -490,6 +490,7 @@ mod fixture_tests {
     fn stick_store()->GestureStore {
         let mut s=GestureStore::defaults();
         s.bindings=[[Binding::unbound();TARGETS];2];
+        s.joystick.clutch=6;
         s.joystick.smoothing_ms=0;
         for h in 0..2 {
             s.bindings[h][8]=Binding{deadzone:0,..Binding::analog(9)};
@@ -521,7 +522,7 @@ mod fixture_tests {
                 assert!((xy[0]-x/norm).abs()<1e-4,"x {xy:?}");
                 assert!((xy[1]-y/norm).abs()<1e-4,"y {xy:?}");
                 assert_eq!(out.buttons,0,"clutch must not also click B");
-                assert!(out.encode().is_ok(),"real driver packet validates");
+                assert!(out.encode().is_some(),"real driver packet validates");
             }
         }
     }
@@ -621,6 +622,17 @@ mod fixture_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn default_glove_clutch_does_not_steal_existing_middle_pinch_button() {
+        let s=crate::gestures::builtin_preset("glove_index").unwrap();
+        assert_eq!(s.joystick.clutch,7,"ring pinch leaves glove A/index and B/middle intact");
+        let mut e=Evaluator::new(1);
+        e.evaluate(&s,0,frame(&open_hand(),0.,0.,1.),0);
+        e.evaluate(&s,0,frame(&open_hand(),0.,0.,1.),66);
+        e.evaluate(&s,0,frame(&middle_pinched(),0.,0.,1.),99);
+        assert_ne!(e.evaluate(&s,0,frame(&middle_pinched(),0.,0.,1.),132).buttons & (1<<7),0);
     }
 
 }
