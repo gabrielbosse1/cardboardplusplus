@@ -82,6 +82,7 @@ component ResolutionControlInner inherits VerticalLayout {
     in property <SettingsRowModel> row-w;
     in property <SettingsRowModel> row-h;
     in property <[ResolutionPresetModel]> presets: [];
+    callback preset-picked(ResolutionPresetModel);
 
     property <bool> editable: root.row-w.editable && root.row-h.editable;
     property <bool> any-pending: root.row-w.pending || root.row-h.pending;
@@ -126,10 +127,13 @@ component ResolutionControlInner inherits VerticalLayout {
             accessible-label: I18n.res-preset-label;
             accessible-enabled: root.editable;
 
-            // This button (unlike its popup rows) survives dismissal.
+            // Enter this surviving owner while the popup row is still alive.
+            // Materialize all fields before dismissal; nothing below close()
+            // resolves a popup/repeater expression.
             function choose-preset(p: ResolutionPresetModel) {
+                let choice = { label: p.label, w: p.w, h: p.h };
                 pop.close();
-                root.apply-preset(p);
+                root.preset-picked(choice);
             }
 
             pb-fs := FocusScope {
@@ -434,17 +438,7 @@ component ResolutionControlInner inherits VerticalLayout {
         }
     }
 
-    function apply-preset(p: ResolutionPresetModel) {
-        root.error-text = "";
-        root.draft-w = p.w + "";
-        root.draft-h = p.h + "";
-        if root.draft-w != root.row-w.value {
-            BridgeState.settings-edit(root.row-w.id, root.draft-w);
-        }
-        if root.draft-h != root.row-h.value {
-            BridgeState.settings-edit(root.row-h.id, root.draft-h);
-        }
-    }
+
 }
 
 // Public wrapper: resolves the width/height pair from the rows array.
@@ -453,6 +447,18 @@ export component ResolutionControl inherits VerticalLayout {
     in property <string> id-w;
     in property <string> id-h;
     in property <[ResolutionPresetModel]> presets: [];
+
+    // Both edits run on this stable wrapper, not inside either rows repeater.
+    // The width callback may synchronously replace/reorder rows and destroy
+    // ResolutionControlInner before the height callback is dispatched.
+    function apply-preset(p: ResolutionPresetModel, old-w: string, old-h: string) {
+        let w = p.w + "";
+        let h = p.h + "";
+        let width-id = root.id-w;
+        let height-id = root.id-h;
+        if w != old-w { BridgeState.settings-edit(width-id, w); }
+        if h != old-h { BridgeState.settings-edit(height-id, h); }
+    }
 
     spacing: 0px;
 
@@ -466,6 +472,9 @@ export component ResolutionControl inherits VerticalLayout {
                     row-w: rw;
                     row-h: rh;
                     presets: root.presets;
+                    // Snapshot the old pair and enter the outer owner BEFORE
+                    // any backend callback can replace these repeater rows.
+                    preset-picked(p) => { root.apply-preset(p, rw.value, rh.value); }
                 }
             }
         }

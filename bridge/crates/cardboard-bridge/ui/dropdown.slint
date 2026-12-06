@@ -39,7 +39,10 @@ export component Dropdown inherits Rectangle {
     // The owner remains alive and holds a value snapshot across dismissal.
     public function choose-index(index: int) {
         if index >= 0 && index < root.items.length && root.items[index].enabled {
-            let choice = root.items[index];
+            // Materialize every field before close; never retain a model lookup
+            // or a repeater value for use during/after synchronous picked().
+            let choice = { id: root.items[index].id, label: root.items[index].label,
+                detail: root.items[index].detail, enabled: root.items[index].enabled };
             let changed = index != root.current-index;
             pop.close();
             if changed { root.picked(choice); }

@@ -18,6 +18,7 @@ from slint import slint as native
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--baseline-ref", help="replay original popup implementation from this git ref; require reproduction")
+parser.add_argument("--baseline-popup", choices=["dropdown", "resolution"], default="dropdown")
 args = parser.parse_args()
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 if args.baseline_ref and not os.environ.get("CBPP_BASELINE_CHILD"):
@@ -48,16 +49,17 @@ SOURCE = '''
 import { Dropdown } from "dropdown.slint";
 import { ChoiceItem, SettingsRowModel, BridgeState } from "state.slint";
 import { SchemaSettingRow } from "widgets.slint";
-import { ResolutionControl } from "resolution.slint";
+import { ResolutionControl, ResolutionPresetModel } from "resolution.slint";
 export { BridgeState }
 export component MouseTest inherits Window {
     title: "Cardboard dropdown mouse regression";
     width: 500px; height: 300px;
     in-out property <[SettingsRowModel]> rows;
     in-out property <SettingsRowModel> bitrate;
+    in-out property <[ResolutionPresetModel]> resolution-presets;
     ResolutionControl { x:10px; y:80px; width:450px;
         rows:root.rows; id-w:"stream.width"; id-h:"stream.height";
-        presets:[{label:"640×480",w:640,h:480},{label:"1280×720",w:1280,h:720}];
+        presets:root.resolution-presets;
     }
     SchemaSettingRow {x:10px;y:210px;width:220px;height:60px;setting:root.bitrate;}
     in-out property <[ChoiceItem]> items;
@@ -79,37 +81,60 @@ with tempfile.TemporaryDirectory() as tmp:
     # Absolute imports let this harness stay outside the source tree.
     path = pathlib.Path(tmp) / "mouse.slint"
     dropdown = UI / "dropdown.slint"
+    resolution = UI / "resolution.slint"
     if args.baseline_ref:
-        old = subprocess.check_output(["git", "show", f"{args.baseline_ref}:bridge/crates/cardboard-bridge/ui/dropdown.slint"], text=True)
-        for filename in ["tokens.slint", "state.slint"]:
-            old = old.replace(f'"{filename}"', f'"{UI / filename}"')
+        filename = "dropdown.slint" if args.baseline_popup == "dropdown" else "resolution.slint"
+        old = subprocess.check_output(["git", "show", f"{args.baseline_ref}:bridge/crates/cardboard-bridge/ui/{filename}"], text=True)
+        for dependency in ["tokens.slint", "state.slint", "widgets.slint", "i18n.slint"]:
+            old = old.replace(f'"{dependency}"', f'"{UI / dependency}"')
         old = old.replace('@image-url("icons/', f'@image-url("{UI}/icons/')
-        dropdown = pathlib.Path(tmp) / "baseline-dropdown.slint"
-        dropdown.write_text(old)
+        baseline = pathlib.Path(tmp) / ("baseline-" + filename)
+        baseline.write_text(old)
+        if args.baseline_popup == "dropdown":
+            dropdown = baseline
+        else:
+            resolution = baseline
     path.write_text(SOURCE.replace('"dropdown.slint"', f'"{dropdown}"')
                     .replace('"state.slint"', f'"{UI / "state.slint"}"')
                     .replace('"widgets.slint"', f'"{UI / "widgets.slint"}"')
-                    .replace('"resolution.slint"', f'"{UI / "resolution.slint"}"'))
+                    .replace('"resolution.slint"', f'"{resolution}"'))
     mod = slint.load_file(str(path))
     win = mod.MouseTest()
     failures = []
     count = [0]
+    action = [0]
+    resolution_cycle = [0]
+    numeric_cycle = [0]
     reproduced = [0]
-    picks = []
-    state = {"ids": [], "expect": None}
+    picks, after_refresh_picks = [], []
+    state = {"ids": [], "order": [], "generation": 0}
+    # All IDs, including empty/default and punctuation, repeated selection,
+    # repeated outside-click dismissal, and reopening after dismissal.
+    ACTIONS = [1, 2, 0, 1, 1, None, None, 2]
+
+    def choice(ident):
+        return dict(id=ident, label=(ident or "System default") + str(state["generation"]),
+                    detail="generation-" + str(state["generation"]), enabled=True)
+
+    def snapshot(it):
+        return tuple(it[k] if isinstance(it, dict) else getattr(it, k)
+                     for k in ("id", "label", "detail", "enabled"))
+
+    def replace_choices(selected):
+        # A new model, different order, and different labels/details: assertions
+        # must follow the chosen ID, not the old index or a live model reference.
+        state["order"] = state["order"][1:] + state["order"][:1]
+        state["generation"] += 1
+        win.items = slint.ListModel([choice(v) for v in state["order"]])
+        win.index = state["order"].index(selected)
 
     def picked(it):
-        ident = it["id"] if isinstance(it, dict) else it.id
-        picks.append(ident)
-        # Synchronous backend push can rebuild popup models. It must get the
-        # snapshotted ID, never a default struct from the closed repeater.
-        # The pre-fix popup can emit a default/empty ID. Record it, but never
-        # throw across the Python/Slint callback boundary (PyO3 aborts there).
-        if ident not in state["ids"]:
-            return
-        win.index = state["ids"].index(ident)
-        win.items = slint.ListModel([dict(id=v, label=v or "System default", detail="", enabled=True)
-                                    for v in state["ids"]])
+        before = snapshot(it)
+        picks.append(before)
+        if before[0] not in state["ids"]:
+            return  # Record bad baseline payload; never raise through PyO3.
+        replace_choices(before[0])
+        after_refresh_picks.append(snapshot(it))
 
     def row(ident, value):
         return dict(id=ident, label="Bitrate" if "bitrate" in ident else ident,
@@ -122,6 +147,8 @@ with tempfile.TemporaryDirectory() as tmp:
     rows = [row("stream.width", "640"), row("stream.height", "480")]
     row_model = slint.ListModel(rows)
     win.rows = row_model
+    PRESETS = [dict(label="640×480", w=640, h=480), dict(label="1280×720", w=1280, h=720)]
+    win.resolution_presets = slint.ListModel(PRESETS)
     bitrate = row("stream.bitrate_kbps", "20000")
     win.bitrate = bitrate
     edits = []
@@ -129,10 +156,16 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def settings_edit(ident, value):
         edits.append((ident, value))
+        if ident == "stream.bitrate_kbps":
+            bitrate.update(value=value, effective=value)
+            win.bitrate = dict(bitrate)
         for i, r in enumerate(rows):
             if r["id"] == ident:
                 rows[i] = dict(r, value=value, effective=value)
-                row_model.set_row_data(i, rows[i])
+                # Replace AND reorder the whole model during the width callback.
+                # The height callback must not depend on destroyed inner rows.
+                win.rows = slint.ListModel(list(reversed(rows)))
+                win.resolution_presets = slint.ListModel([dict(p) for p in PRESETS])
 
     win.BridgeState.settings_edit = settings_edit
     win.picked = picked
@@ -145,7 +178,7 @@ with tempfile.TemporaryDirectory() as tmp:
             except Exception as exc:
                 failures.append(str(exc))
                 native.quit_event_loop()
-        native.Timer.single_shot(timedelta(milliseconds=150), guarded)
+        native.Timer.single_shot(timedelta(milliseconds=80), guarded)
 
     def click(x, y):
         window = xdo("search", "--onlyvisible", "--name", "^" + TITLE + "$").splitlines()[-1]
@@ -159,36 +192,62 @@ with tempfile.TemporaryDirectory() as tmp:
             else:
                 later(resolution_open)
             return
-        name, ids = CASES[count[0]]
-        state["ids"] = ids
-        win.items = slint.ListModel([dict(id=v, label=v or "System default", detail="", enabled=True) for v in ids])
+        _, ids = CASES[count[0]]
+        state.update(ids=ids, order=list(ids), generation=0)
+        win.items = slint.ListModel([choice(v) for v in ids])
         win.index = 0
-        picks.clear()
+        action[0] = 0
         later(open_popup)
 
     def open_popup():
+        picks.clear()
+        after_refresh_picks.clear()
+        target = ACTIONS[action[0]]
+        state["selected"] = state["order"][win.index]
+        state["target"] = state["ids"][target] if target is not None else None
+        item = choice(state["target"]) if target is not None else None
+        state["expected"] = snapshot(item) if item is not None and state["target"] != state["selected"] else None
         click(30, 25)
-        later(select_second)
+        later(select_item)
 
-    def select_second():
-        # y = control y + height + popup gap + padding + row1 + half row.
-        click(30, 10 + 30 + 2 + 4 + 30 + 14)
+    def select_item():
+        if ACTIONS[action[0]] is None:
+            click(480, 285)  # outside all controls: dismiss without committing
+        else:
+            index = state["order"].index(state["target"])
+            click(30, 10 + 30 + 2 + 4 + 30 * index + 14)
         later(verify)
 
     def verify():
-        name, ids = CASES[count[0]]
+        name, _ = CASES[count[0]]
+        expected = [state["expected"]] if state["expected"] is not None else []
+        selected = state["selected"] if ACTIONS[action[0]] is None else state["target"]
+        actual = state["order"][win.index]
         if args.baseline_ref:
-            if picks != [ids[1]] or win.index != 1:
+            if picks != expected or actual != selected:
                 reproduced[0] += 1
-                print(f"BASELINE_REPRODUCED {name}: payload={picks!r} index={win.index}", flush=True)
+                print(f"BASELINE_REPRODUCED {name}: payload={picks!r} selected={actual!r}", flush=True)
+                native.quit_event_loop()
+                return
+        else:
+            assert picks == expected, f"{name} cycle {action[0]}: {picks!r} != {expected!r}"
+            assert after_refresh_picks == expected, f"{name}: callback argument changed during model replacement"
+            assert actual == selected, f"{name}: selected ID reverted after synchronous refresh"
+        # A second, unrelated backend refresh must keep the selected ID as well.
+        replace_choices(selected)
+        later(verify_refresh)
+
+    def verify_refresh():
+        name, _ = CASES[count[0]]
+        selected = state["selected"] if ACTIONS[action[0]] is None else state["target"]
+        assert state["order"][win.index] == selected, f"{name}: delayed refresh changed ID"
+        action[0] += 1
+        if action[0] < len(ACTIONS):
+            later(open_popup)
+        else:
+            print(f"PASS mouse popup: {name}: {len(ACTIONS)} select/dismiss/reopen cycles; exact ID + full payload + refresh", flush=True)
             count[0] += 1
             later(start)
-            return
-        assert picks == [ids[1]], f"{name}: mouse payload {picks!r}, expected {ids[1]!r}"
-        assert win.index == 1, f"{name}: selection reverted after backend model refresh"
-        print(f"PASS mouse popup: {name}", flush=True)
-        count[0] += 1
-        later(start)
 
     def resolution_open():
         edits.clear()
@@ -196,13 +255,29 @@ with tempfile.TemporaryDirectory() as tmp:
         later(resolution_pick)
 
     def resolution_pick():
-        click(40, 157)
+        index = 1 if resolution_cycle[0] % 2 == 0 else 0
+        click(40, 127 + 30 * index)
         later(resolution_verify)
 
     def resolution_verify():
-        assert edits == [("stream.width", "1280"), ("stream.height", "720")], f"resolution popup: {edits!r}"
-        assert rows[0]["value"] == "1280" and rows[1]["value"] == "720"
-        extras.append("resolution popup + synchronous backend refresh")
+        selected = PRESETS[1 if resolution_cycle[0] % 2 == 0 else 0]
+        expected = [("stream.width", str(selected["w"])), ("stream.height", str(selected["h"]))]
+        if args.baseline_ref:
+            if edits != expected:
+                reproduced[0] += 1
+                print(f"BASELINE_REPRODUCED resolution: {edits!r} != {expected!r}", flush=True)
+            native.quit_event_loop()
+            return
+        assert edits == expected, f"resolution cycle {resolution_cycle[0]}: {edits!r} != {expected!r}"
+        assert [r["value"] for r in rows] == [str(selected["w"]), str(selected["h"])]
+        resolution_cycle[0] += 1
+        if resolution_cycle[0] < 4:
+            later(resolution_open)
+            return
+        extras.append("4 resolution reopen/commit cycles + synchronous whole-model replacement")
+        later(numeric_open)
+
+    def numeric_open():
         edits.clear()
         # Xvfb has no window manager to restore keyboard focus after a native
         # popup closes. Pointer delivery succeeding does not imply key focus.
@@ -213,13 +288,17 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def numeric_type():
         xdo("key", "ctrl+a")
-        xdo("type", "--clearmodifiers", "25000")
+        xdo("type", "--clearmodifiers", "25000" if numeric_cycle[0] == 0 else "26000")
         later(numeric_refresh)
 
     def numeric_refresh():
-        # The same setting row updates because runtime state changed while a
-        # user is typing. Its requested value did not: keep the local draft.
-        win.bitrate = dict(bitrate, effective="19000")
+        if numeric_cycle[0] == 0:
+            # Replace unrelated settings and refresh this row's metadata without
+            # changing its requested text. The typed draft must survive both.
+            win.rows = slint.ListModel([dict(r, effective="1234") for r in rows])
+            win.bitrate = dict(bitrate, description="Updated")
+        else:
+            win.bitrate = dict(bitrate, effective="19000")
         later(numeric_commit)
 
     def numeric_commit():
@@ -227,26 +306,31 @@ with tempfile.TemporaryDirectory() as tmp:
         later(numeric_verify)
 
     def numeric_verify():
-        assert edits == [("stream.bitrate_kbps", "25000")], f"bitrate draft lost after refresh: {edits!r}"
-        extras.append("numeric bitrate draft survives row refresh")
+        expected = "25000" if numeric_cycle[0] == 0 else "26000"
+        assert edits == [("stream.bitrate_kbps", expected)], f"bitrate draft lost after refresh: {edits!r}"
+        numeric_cycle[0] += 1
+        if numeric_cycle[0] < 2:
+            later(numeric_open)
+            return
+        extras.append("numeric drafts survive unrelated + effective-only refreshes")
         for name in extras:
             print(f"PASS mouse/keyboard: {name}", flush=True)
         native.quit_event_loop()
 
-    later(start)
+    later(resolution_open if args.baseline_ref and args.baseline_popup == "resolution" else start)
     # Avoid leaving a CI worker hung if event delivery regresses.
     def timeout():
         failures.append("mouse regression timed out")
         native.quit_event_loop()
-    native.Timer.single_shot(timedelta(seconds=20), timeout)
+    native.Timer.single_shot(timedelta(seconds=60), timeout)
     native.run_event_loop()
     win.hide()
     if failures:
         raise AssertionError("; ".join(failures))
-    assert count[0] == len(CASES)
     if args.baseline_ref:
         assert reproduced[0] > 0, "original mouse bug was not reproduced"
         print(f"BASELINE: reproduced {reproduced[0]}/{count[0]} popup failures")
     else:
+        assert count[0] == len(CASES)
         assert len(extras) == 2
-        print(f"PASS: {count[0]} dropdown categories + {len(extras)} production resolution/numeric scenarios")
+        print(f"PASS: {count[0]} dropdown categories × {len(ACTIONS)} cycles + 4 resolution cycles + 2 numeric refresh scenarios")
