@@ -59,7 +59,7 @@ export component MouseTest inherits Window {
         rows:root.rows; id-w:"stream.width"; id-h:"stream.height";
         presets:[{label:"640×480",w:640,h:480},{label:"1280×720",w:1280,h:720}];
     }
-    SchemaSettingRow {x:10px;y:210px;width:480px;height:60px;setting:root.bitrate;}
+    SchemaSettingRow {x:10px;y:210px;width:220px;height:60px;setting:root.bitrate;}
     in-out property <[ChoiceItem]> items;
     in-out property <int> index: 0;
     callback picked(ChoiceItem);
@@ -204,7 +204,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert rows[0]["value"] == "1280" and rows[1]["value"] == "720"
         extras.append("resolution popup + synchronous backend refresh")
         edits.clear()
-        click(390, 240)
+        click(130, 240)
         xdo("key", "ctrl+a")
         xdo("type", "--clearmodifiers", "25000")
         later(numeric_refresh)
@@ -216,7 +216,7 @@ with tempfile.TemporaryDirectory() as tmp:
         later(numeric_commit)
 
     def numeric_commit():
-        click(465, 240)
+        click(210, 240)
         later(numeric_verify)
 
     def numeric_verify():
