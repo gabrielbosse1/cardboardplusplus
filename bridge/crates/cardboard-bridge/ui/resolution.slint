@@ -82,7 +82,7 @@ component ResolutionControlInner inherits VerticalLayout {
     in property <SettingsRowModel> row-w;
     in property <SettingsRowModel> row-h;
     in property <[ResolutionPresetModel]> presets: [];
-    callback preset-picked(ResolutionPresetModel);
+    callback preset-picked(ResolutionPresetModel, string, string);
 
     property <bool> editable: root.row-w.editable && root.row-h.editable;
     property <bool> any-pending: root.row-w.pending || root.row-h.pending;
@@ -132,11 +132,13 @@ component ResolutionControlInner inherits VerticalLayout {
             // resolves a popup/repeater expression.
             function choose-preset(p: ResolutionPresetModel) {
                 let choice = { label: p.label, w: p.w, h: p.h };
+                let old-w = root.row-w.value;
+                let old-h = root.row-h.value;
                 root.error-text = "";
                 root.draft-w = choice.w + "";
                 root.draft-h = choice.h + "";
                 pop.close();
-                root.preset-picked(choice);
+                root.preset-picked(choice, old-w, old-h);
             }
 
             pb-fs := FocusScope {
@@ -473,9 +475,9 @@ export component ResolutionControl inherits VerticalLayout {
                     row-w: rw;
                     row-h: rh;
                     presets: root.presets;
-                    // Snapshot the old pair and enter the outer owner BEFORE
-                    // any backend callback can replace these repeater rows.
-                    preset-picked(p) => { root.apply-preset(p, rw.value, rh.value); }
+                    // Only by-value arguments cross dismissal; no repeater data
+                    // is consulted here. Enter the stable wrapper before edits.
+                    preset-picked(p, old-w, old-h) => { root.apply-preset(p, old-w, old-h); }
                 }
             }
         }
