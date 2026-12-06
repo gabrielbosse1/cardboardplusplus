@@ -1067,20 +1067,42 @@ mod tests {
         assert!(target.get("alvr_style").is_none() && target.get("default").is_none());
         let _ = std::fs::remove_file(&export_path);
 
-        // v2 files migrate in place; v3 roundtrip stays stable and never
-        // resurrects legacy names.
+        // A v2-era library file migrates in place; the v3 result round-trips
+        // stably and never resurrects legacy names. The file is built the
+        // way a real v2 save looked: library version 2 and stores that carry
+        // version 2 with pinch thresholds as ramp PERCENTAGES (a blind
+        // version-string rewrite of a v3 file would fabricate an impossible
+        // "v2" store with cm thresholds, which double-migrates by design).
         let path = tmp_path("library-v2");
         let mut lib = PresetLibrary::default();
-        lib.upsert(custom.clone()).expect("upsert");
-        lib.save_to(&path).expect("save");
-        std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("\"version\": 3", "\"version\": 2")).unwrap();
+        let mut pct_store = builtin_preset("glove_index").unwrap();
+        pct_store.preset = "glove tune".into();
+        // True v2 content: every pinch condition is a ramp percentage. The
+        // version downgrade happens on the serialized doc below (upsert
+        // validates the current schema, so the in-memory store stays v3).
+        pct_store.bindings[0][0].conds[0] = Cond::new(0, 70);
+        pct_store.bindings[0][2].conds[0] = Cond::new(7, 70);
+        pct_store.bindings[0][3].conds[0] = Cond::new(6, 70);
+        pct_store.bindings[0][12].conds[0] = Cond::new(8, 70);
+        lib.upsert(pct_store).expect("upsert");
+        // save_to always persists the current schema, so a genuine v2 file is
+        // written by serializing and downgrading the version fields.
+        let mut doc = serde_json::to_value(&lib).unwrap();
+        doc["version"] = serde_json::json!(2);
+        doc["presets"][0]["store"]["version"] = serde_json::json!(2);
+        std::fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap()).expect("write v2 library");
         let migrated = PresetLibrary::load_from(&path);
-        assert_eq!(migrated, lib, "v2 content migrates losslessly");
         assert_eq!(migrated.version, 3);
-        let reloaded = PresetLibrary::load_from(&path);
-        assert_eq!(reloaded, lib);
-        assert_eq!(reloaded.version, 3);
+        let got = migrated.get("glove tune").expect("entry survives the v2 migration");
+        assert_eq!(got.version, 3);
+        for (t, kind) in [(0, 0), (2, 7), (3, 6), (12, 8)] {
+            assert_eq!(got.bindings[0][t].conds[0], Cond::new(kind, 15), "70% ramp maps to 1.5 cm");
+        }
+        let roundtrip = tmp_path("library-v2-roundtrip");
+        migrated.save_to(&roundtrip).expect("save migrated");
+        assert_eq!(PresetLibrary::load_from(&roundtrip), migrated, "v3 roundtrip is stable");
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&roundtrip);
     }
 
     #[test]
