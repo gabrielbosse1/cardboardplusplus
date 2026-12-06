@@ -261,6 +261,7 @@ jobs:
         if [ "$baseline" -ne 0 ] || [ "$fixed" -ne 0 ]; then exit 1; fi
 
     - name: Render Controls evidence (EN/PT, both themes and window sizes)
+      if: ${{ !cancelled() }}
       env:
         SLINT_BACKEND: winit-software
       run: |

@@ -204,7 +204,14 @@ with tempfile.TemporaryDirectory() as tmp:
         assert rows[0]["value"] == "1280" and rows[1]["value"] == "720"
         extras.append("resolution popup + synchronous backend refresh")
         edits.clear()
+        # Xvfb has no window manager to restore keyboard focus after a native
+        # popup closes. Pointer delivery succeeding does not imply key focus.
+        window = xdo("search", "--onlyvisible", "--name", "^" + TITLE + "$").splitlines()[-1]
+        xdo("windowfocus", "--sync", window)
         click(130, 240)
+        later(numeric_type)
+
+    def numeric_type():
         xdo("key", "ctrl+a")
         xdo("type", "--clearmodifiers", "25000")
         later(numeric_refresh)
