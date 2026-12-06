@@ -448,7 +448,7 @@ fn unit_quat(q: [f32;4])->[f32;4] {
     q.map(|v|v/n)
 }
 
-fn match_sign_to_previous(q: [f32; 4], prev: [f32; 4]) -> [f32; 4] {
+pub(crate) fn match_sign_to_previous(q: [f32; 4], prev: [f32; 4]) -> [f32; 4] {
     let q=unit_quat(q);
     let dot = q[0] * prev[0] + q[1] * prev[1] + q[2] * prev[2] + q[3] * prev[3];
     if dot < 0.0 {
@@ -744,6 +744,15 @@ const BIND_QUAT_RIGHT: [[f32; 4]; NUM_BONES] = [
     [0.265484, -0.349000, 0.511421, 0.739030],
 ];
 
+/// Valve Index controller /pose/raw -> BONE_WRIST bind transform (meters, wxyz).
+/// Maps the glTF vr_glove wrist frame (+Z fingers, +Y thumb, -X/+X palm) into
+/// OpenVR's -Z-forward /pose/raw frame so the Knuckles render model, /pose/grip,
+/// /pose/tip, and 31-bone skeleton share one consistent coordinate system.
+pub const RAW_WRIST_POS_LEFT: [f32; 3] = [-0.034038, 0.036503, 0.164722];
+pub const RAW_WRIST_POS_RIGHT: [f32; 3] = [0.034038, 0.036503, 0.164722];
+pub const RAW_WRIST_QUAT_LEFT: [f32; 4] = [0.0551466, 0.0786082, 0.9202793, -0.3792963];
+pub const RAW_WRIST_QUAT_RIGHT: [f32; 4] = [0.0551466, 0.0786082, -0.9202793, 0.3792963];
+
 /// Compute OpenVR bones from MediaPipe landmarks.
 ///
 /// `world_landmarks` are metric landmarks from MediaPipe (wrist-relative).
@@ -759,19 +768,16 @@ const BIND_QUAT_RIGHT: [[f32; 4]; NUM_BONES] = [
 ///
 /// Wire convention for the 0x13 skeleton packet (matches Valve's
 /// handskeletonsimulation sample driver: SteamVR composes parent-relative
-/// transforms itself):
-/// - bone 0 (root) carries the device pose in TRACKING space: the absolute
-///   wrist anchor with the head rotation applied (see apply_head_pose) plus
-///   the head quat as its orientation. The driver copies both fields into
-///   the SteamVR device pose verbatim and resets bone 0 to (0, identity)
-///   before pushing the skeleton.
-/// - bone 1 (wrist) carries the palm orientation relative to the root, so
-///   the whole glove rotates as a unit when the palm rolls.
-/// - bones 2..30 are PARENT-relative (position offset + orientation, both
-///   in the parent bone's frame) at MediaPipe's metric scale, with
-///   metacarpal stubs at Valve's lengths. Positions are never mirrored: true side is preserved.
-///   Parent-relative transforms stay in the device frame: SteamVR composes
-///   them under the device pose itself.
+/// transforms under /pose/raw):
+/// - bone 0 (root) carries the /pose/raw device pose in OpenVR tracking space
+///   (see apply_head_pose). The driver copies both fields into DriverPose_t
+///   and resets bone 0 to (0, identity) before pushing the skeleton.
+/// - bone 1 (wrist) carries the /pose/raw -> BONE_WRIST bind transform
+///   (RAW_WRIST_POS_*, RAW_WRIST_QUAT_*), matching OpenHandPose.h and GripLimit.h.
+/// - bones 2..25 are parent-relative in vr_glove bone space, with phalanges
+///   normalized to Valve's bind lengths and metacarpal stubs on Valve's axes.
+/// - bones 26..30 are root-parented auxiliary transforms at the five distal
+///   knuckles (4, 9, 14, 19, 24) expressed in /pose/raw space.
 #[cfg(test)]
 pub fn compute_world_bones(
     image_landmarks: &[Landmark; 21],
@@ -1126,38 +1132,75 @@ pub fn compute_world_bones_with_palm(
     bones
 }
 
-/// Puts the root (device pose) into tracking space. The device/grip pose must
-/// be the **wrist** orientation in tracking space, not the head orientation:
-/// SteamVR draws the controller render model at the grip pose, so using the
-/// head quaternion alone makes the model point along the head axis (down) while
-/// the hand points elsewhere — the reported "points down" failure.
-///
-/// The palm/wrist roll delta lives in bone 1 (parent-relative to the identity
-/// root). We fold it into the device pose and zero bone 1's relative
-/// orientation so the skeleton is not double-rotated. The composed skeleton is
-/// mathematically identical; only the grip pose now carries the wrist roll,
-/// which is exactly what the render model needs.
 /// Extra pitch on the hand device pose (degrees, + = up). Compensates for
 /// the phone camera's downward tilt vs the user's gaze; raise if hands sit
 /// low, lower/negative if they point at your face.
 const HAND_PITCH_DEG: f32 = 0.0;
 
-pub fn apply_head_pose(bones: &mut [BoneTransform; NUM_BONES], head_quat: [f32; 4]) {
-    let head_quat=unit_quat(head_quat);
-    // Quaternion for rotation around X axis: (cos(θ/2), sin(θ/2), 0, 0).
+/// Converts a camera-space wrist-anchored skeleton into OpenVR tracking space
+/// rooted at the Index controller's /pose/raw frame.
+///
+/// Before this call, `bones[BONE_ROOT]` holds the camera-space wrist position
+/// with identity orientation and `bones[BONE_WRIST]` holds the live glTF
+/// vr_glove wrist orientation (`+Z` along fingers). In OpenVR, `/pose/raw`
+/// (`DriverPose_t`) points forward along `-Z` and places `BONE_WRIST` at
+/// `(RAW_WRIST_POS_*, RAW_WRIST_QUAT_*)`. Composing
+/// `T_world_raw = T_world_wrist * T_raw_wrist^-1` aligns `/pose/raw` across
+/// Buttons, Curl, and Full modes while `T_world_raw * T_raw_wrist` preserves
+/// every world-space joint transform. Root-parented auxiliary bones (`26..30`)
+/// are recomposed in `/pose/raw` space from the distal knuckles (`4,9,14,19,24`).
+pub fn apply_head_pose(
+    bones: &mut [BoneTransform; NUM_BONES],
+    head_quat: [f32; 4],
+    is_right_hand: bool,
+) {
+    let head_quat = unit_quat(head_quat);
     let pitch_rad = HAND_PITCH_DEG.to_radians();
     let half = pitch_rad * 0.5;
     let pitch_q = [half.cos(), half.sin(), 0.0, 0.0];
-    // Compose: first pitch in camera space, then head rotation to tracking space.
-    let q = quat_mul(head_quat, pitch_q);
-    let wrist_q = unit_quat(bones[BONE_WRIST].orientation);
-    // Grip pose = wrist orientation in tracking space = q * wrist_delta.
-    let grip_q = unit_quat(quat_mul(q, wrist_q));
-    bones[BONE_ROOT].position = quat_rot_vec(q, bones[BONE_ROOT].position);
-    bones[BONE_ROOT].orientation = grip_q;
-    // Bone 1 (wrist) is now expressed by the grip pose; keep it rigid so the
-    // parent-relative skeleton below it is not rotated twice.
-    bones[BONE_WRIST].orientation = [1.0, 0.0, 0.0, 0.0];
+    let q = unit_quat(quat_mul(head_quat, pitch_q));
+
+    let root_world = quat_rot_vec(q, bones[BONE_ROOT].position);
+    let wrist_off_world = quat_rot_vec(q, bones[BONE_WRIST].position);
+    let wrist_world_pos = [
+        root_world[0] + wrist_off_world[0],
+        root_world[1] + wrist_off_world[1],
+        root_world[2] + wrist_off_world[2],
+    ];
+    let wrist_world_quat = unit_quat(quat_mul(q, unit_quat(bones[BONE_WRIST].orientation)));
+
+    let (raw_wrist_pos, raw_wrist_quat) = if is_right_hand {
+        (RAW_WRIST_POS_RIGHT, RAW_WRIST_QUAT_RIGHT)
+    } else {
+        (RAW_WRIST_POS_LEFT, RAW_WRIST_QUAT_LEFT)
+    };
+    let raw_world_quat = unit_quat(quat_mul(wrist_world_quat, quat_conj(raw_wrist_quat)));
+    let bind_off_world = quat_rot_vec(raw_world_quat, raw_wrist_pos);
+    let raw_world_pos = vsub(wrist_world_pos, bind_off_world);
+
+    bones[BONE_ROOT].position = raw_world_pos;
+    bones[BONE_ROOT].orientation = raw_world_quat;
+    bones[BONE_WRIST].position = raw_wrist_pos;
+    bones[BONE_WRIST].orientation = raw_wrist_quat;
+
+    let mut pos = [[0.0f32; 3]; NUM_BONES];
+    let mut rot = [[1.0f32, 0.0, 0.0, 0.0]; NUM_BONES];
+    for i in 1..26 {
+        let p = PARENT[i] as usize;
+        let off = quat_rot_vec(rot[p], bones[i].position);
+        pos[i] = [pos[p][0] + off[0], pos[p][1] + off[1], pos[p][2] + off[2]];
+        rot[i] = unit_quat(quat_mul(rot[p], bones[i].orientation));
+    }
+    for (aux, k) in [
+        (BONE_AUX_THUMB, BONE_THUMB2),
+        (BONE_AUX_INDEX, BONE_INDEX3),
+        (BONE_AUX_MIDDLE, BONE_MIDDLE3),
+        (BONE_AUX_RING, BONE_RING3),
+        (BONE_AUX_PINKY, BONE_PINKY3),
+    ] {
+        bones[aux].position = pos[k];
+        bones[aux].orientation = rot[k];
+    }
 }
 
 /// Quaternion conjugate (unit quats only).
@@ -1351,37 +1394,54 @@ mod tests {
     }
     #[test]
     fn grip_pose_carries_wrist_orientation_and_follows_hand_turn() {
-        // Regression for the "model points down instead of up" failure: the device
-        // (grip) pose must be the wrist orientation in tracking space, not the
-        // head orientation. With a fixed (identity) head pose the grip pose equals
-        // the bone-1 wrist delta, and rotating the hand must rotate the grip pose
-        // by the same amount — proving the render model tracks the hand, not the
-        // head, which is what made it point along the head axis before.
+        // The /pose/raw root transform carries the live wrist orientation into
+        // OpenVR's -Z-forward controller frame via T_world_wrist * T_raw_wrist^-1,
+        // and rotating the hand rigidly left-multiplies /pose/raw by that same
+        // tracking-space rotation.
         for right in [false, true] {
-            let p = metric_hand();
-            let identity = [[1., 0., 0., 0.]; 31];
+            let p = captured_world();
+            let identity = [[1.0f32, 0.0, 0.0, 0.0]; 31];
+            let (raw_pos, raw_quat) = if right {
+                (RAW_WRIST_POS_RIGHT, RAW_WRIST_QUAT_RIGHT)
+            } else {
+                (RAW_WRIST_POS_LEFT, RAW_WRIST_QUAT_LEFT)
+            };
             let mut bones = compute_world_bones_tracked(&image_hand(), &p, right, None, &identity);
             let wrist_before = bones[BONE_WRIST].orientation;
-            apply_head_pose(&mut bones, [1., 0., 0., 0.]); // identity head, zero pitch
-            // Grip pose == wrist delta (head is identity).
-            let dot = wrist_before.iter().zip(bones[BONE_ROOT].orientation)
-                .map(|(a, b)| a * b).sum::<f32>().abs();
-            assert!(dot > 0.9999, "grip pose must equal wrist delta, dot={dot}");
-            // Bone 1 must be zeroed so the skeleton below is not rotated twice.
-            assert_eq!(bones[BONE_WRIST].orientation, [1., 0., 0., 0.]);
-            // The invariant (grip pose == current wrist delta) must hold for any
-            // hand orientation: the render model tracks the hand, not the head.
-            for degrees in [45f32, 90., 135., 180.] {
-                let a = degrees.to_radians() / 2.;
-                let r = [a.cos(), 0., a.sin(), 0.]; // rotate about Y
-                let rp = p.map(|l| { let v = quat_rot_vec(r, [l.x, l.y, l.z]); Landmark { x: v[0], y: v[1], z: v[2] } });
-                let mut rbones = compute_world_bones_tracked(&image_hand(), &rp, right, None, &identity);
-                let rbones_wrist = rbones[BONE_WRIST].orientation;
-                apply_head_pose(&mut rbones, [1., 0., 0., 0.]);
-                let dot = rbones_wrist.iter().zip(rbones[BONE_ROOT].orientation)
-                    .map(|(x, y)| x * y).sum::<f32>().abs();
-                assert!(dot > 0.9999, "grip pose must equal wrist delta for rotated hand, dot={dot}");
-                assert_eq!(rbones[BONE_WRIST].orientation, [1., 0., 0., 0.]);
+            apply_head_pose(&mut bones, [1.0, 0.0, 0.0, 0.0], right);
+            let want_base = unit_quat(quat_mul(wrist_before, quat_conj(raw_quat)));
+            let dot = want_base
+                .iter()
+                .zip(bones[BONE_ROOT].orientation)
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+                .abs();
+            assert!(dot > 0.9999, "raw pose must match wrist * conj(raw_wrist), dot={dot}");
+            assert_eq!(bones[BONE_WRIST].position, raw_pos);
+            assert_eq!(bones[BONE_WRIST].orientation, raw_quat);
+            let base_raw = bones[BONE_ROOT].orientation;
+            for degrees in [45.0f32, 90.0, 135.0, 180.0] {
+                let a = degrees.to_radians() * 0.5;
+                let r_mp = [a.cos(), 0.0, a.sin(), 0.0];
+                // [x, -y, -z] maps +theta around MediaPipe +Y to +theta around OpenVR -Y.
+                let r_ovr = [a.cos(), 0.0, -a.sin(), 0.0];
+                let rp = p.map(|l| {
+                    let v = quat_rot_vec(r_mp, [l.x, l.y, l.z]);
+                    Landmark { x: v[0], y: v[1], z: v[2] }
+                });
+                let mut rbones =
+                    compute_world_bones_tracked(&image_hand(), &rp, right, None, &identity);
+                apply_head_pose(&mut rbones, [1.0, 0.0, 0.0, 0.0], right);
+                let expected = unit_quat(quat_mul(r_ovr, base_raw));
+                let dot = expected
+                    .iter()
+                    .zip(rbones[BONE_ROOT].orientation)
+                    .map(|(x, y)| x * y)
+                    .sum::<f32>()
+                    .abs();
+                assert!(dot > 0.999, "raw pose must rotate with hand turn {degrees} deg, dot={dot}");
+                assert_eq!(rbones[BONE_WRIST].position, raw_pos);
+                assert_eq!(rbones[BONE_WRIST].orientation, raw_quat);
             }
         }
     }
@@ -2127,9 +2187,9 @@ let (_, wrot) = compose_chain(&bones);
         assert!(vnorm(vsub(p[BONE_AUX_INDEX],p[BONE_INDEX4]))>0.01);
     }
 
-    /// apply_head_pose with identity head quat applies only the pitch correction
-    /// and folds the bone-1 wrist delta into the grip (root) pose. The composed
-    /// skeleton equals the pitch-rotated pre-pose skeleton.
+    /// apply_head_pose with identity head quat maps the camera-space skeleton
+    /// into /pose/raw tracking space using pitch only, preserving every world
+    /// joint position and orientation when composed with bone[1..30].
     #[test]
     fn head_pose_identity_applies_pitch_only() {
         let pitch_rad = HAND_PITCH_DEG.to_radians();
@@ -2139,70 +2199,85 @@ let (_, wrot) = compose_chain(&bones);
         let mut bones = world_bones(&image_hand(), &metric_hand());
         let before = bones[BONE_ROOT].position;
         let before_wrist = bones[BONE_WRIST].orientation;
-        apply_head_pose(&mut bones, [1.0, 0.0, 0.0, 0.0]);
-        // Position is rotated by the pitch quaternion
-        let expected = quat_rot_vec(pitch_q, before);
-        assert!(
-            (bones[BONE_ROOT].position[0] - expected[0]).abs() < 1e-5
-                && (bones[BONE_ROOT].position[1] - expected[1]).abs() < 1e-5
-                && (bones[BONE_ROOT].position[2] - expected[2]).abs() < 1e-5,
-            "root position should be pitch-rotated"
+        apply_head_pose(&mut bones, [1.0, 0.0, 0.0, 0.0], false);
+
+        let wrist_world_ori = unit_quat(quat_mul(pitch_q, before_wrist));
+        let expected_ori = unit_quat(quat_mul(wrist_world_ori, quat_conj(RAW_WRIST_QUAT_LEFT)));
+        let wrist_world_pos = quat_rot_vec(pitch_q, before);
+        let expected_pos = sub3(
+            wrist_world_pos,
+            quat_rot_vec(expected_ori, RAW_WRIST_POS_LEFT),
         );
-        // Grip (root) orientation = pitch * wrist delta (wrist roll now lives here).
-        let expected_ori = unit_quat(quat_mul(pitch_q, before_wrist));
+        assert!(
+            (bones[BONE_ROOT].position[0] - expected_pos[0]).abs() < 1e-5
+                && (bones[BONE_ROOT].position[1] - expected_pos[1]).abs() < 1e-5
+                && (bones[BONE_ROOT].position[2] - expected_pos[2]).abs() < 1e-5,
+            "root position should anchor /pose/raw so wrist lands at pitch * wrist_pos"
+        );
         assert!(
             (bones[BONE_ROOT].orientation[0] - expected_ori[0]).abs() < 1e-5
                 && (bones[BONE_ROOT].orientation[1] - expected_ori[1]).abs() < 1e-5
                 && (bones[BONE_ROOT].orientation[2] - expected_ori[2]).abs() < 1e-5
                 && (bones[BONE_ROOT].orientation[3] - expected_ori[3]).abs() < 1e-5,
-            "root orientation should be pitch * wrist delta"
+            "root orientation should equal (pitch * wrist) * conj(RAW_WRIST_QUAT_LEFT)"
         );
-        // Bone 1 is zeroed so the skeleton below is not rotated twice.
-        assert_eq!(bones[BONE_WRIST].orientation, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(bones[BONE_WRIST].position, RAW_WRIST_POS_LEFT);
+        assert_eq!(bones[BONE_WRIST].orientation, RAW_WRIST_QUAT_LEFT);
     }
 
-    /// apply_head_pose composes head rotation with pitch correction: the combined
-    /// rotation drives the grip pose and the whole skeleton into tracking space.
+    /// apply_head_pose composes head rotation with pitch correction and preserves
+    /// the exact world-space position and orientation of all 30 hand and aux bones.
     #[test]
     fn head_pose_rotates_skeleton_into_tracking_space() {
         let pitch_rad = HAND_PITCH_DEG.to_radians();
         let half = pitch_rad * 0.5;
         let pitch_q = [half.cos(), half.sin(), 0.0, 0.0];
+        let q90y = [0.7071068f32, 0.0, 0.7071068, 0.0];
+        let combined = unit_quat(quat_mul(q90y, pitch_q));
 
-        let mut bones = world_bones(&image_hand(), &metric_hand());
-        let before_root = bones[BONE_ROOT].position;
-        let before_wrist = bones[BONE_WRIST].orientation;
-        let before_wrist_pos = bones[BONE_WRIST].position;
-        let before_index0 = bones[BONE_INDEX0].orientation;
-        // 90° about +Y: [w,x,y,z] = [cos45, 0, sin45, 0].
-        let q90y = [0.7071068, 0.0, 0.7071068, 0.0];
-        apply_head_pose(&mut bones, q90y);
-        // Combined rotation = head_quat * pitch_q
-        let combined = quat_mul(q90y, pitch_q);
-        // Position rotated by combined
-        let expected = quat_rot_vec(combined, before_root);
-        assert!(
-            (bones[BONE_ROOT].position[0] - expected[0]).abs() < 1e-5
-                && (bones[BONE_ROOT].position[1] - expected[1]).abs() < 1e-5
-                && (bones[BONE_ROOT].position[2] - expected[2]).abs() < 1e-5,
-            "root position should be rotated by combined quat"
-        );
-        // Grip orientation is the combined rotation carrying the wrist delta.
-        let expected_ori = unit_quat(quat_mul(combined, before_wrist));
-        assert!(
-            (bones[BONE_ROOT].orientation[0] - expected_ori[0]).abs() < 1e-5
-                && (bones[BONE_ROOT].orientation[1] - expected_ori[1]).abs() < 1e-5
-                && (bones[BONE_ROOT].orientation[2] - expected_ori[2]).abs() < 1e-5
-                && (bones[BONE_ROOT].orientation[3] - expected_ori[3]).abs() < 1e-5,
-            "root orientation should be combined * wrist delta"
-        );
-        // Bone 1 zeroed; the rest of the skeleton (positions and orientations
-        // of bones 2..30) is left untouched, so the world skeleton SteamVR
-        // composes (device pose ∘ bone0(identity) ∘ bone1..) is unchanged while
-        // the render model now rides the wrist-oriented grip pose.
-        assert_eq!(bones[BONE_WRIST].orientation, [1.0, 0.0, 0.0, 0.0]);
-        assert_eq!(bones[BONE_WRIST].position, before_wrist_pos);
-        assert_eq!(bones[BONE_INDEX0].orientation, before_index0);
+        for is_right in [false, true] {
+            let mut bones = compute_world_bones(&image_hand(), &captured_world(), is_right);
+            let before_root = bones[BONE_ROOT].position;
+            let (pre_pos, pre_rot) = compose_chain(&bones);
+            let before_index0 = bones[BONE_INDEX0].orientation;
+            apply_head_pose(&mut bones, q90y, is_right);
+
+            let (raw_pos, raw_quat) = if is_right {
+                (RAW_WRIST_POS_RIGHT, RAW_WRIST_QUAT_RIGHT)
+            } else {
+                (RAW_WRIST_POS_LEFT, RAW_WRIST_QUAT_LEFT)
+            };
+            assert_eq!(bones[BONE_WRIST].position, raw_pos);
+            assert_eq!(bones[BONE_WRIST].orientation, raw_quat);
+            assert_eq!(bones[BONE_INDEX0].orientation, before_index0);
+
+            // Simulate SteamVR world composition: DriverPose_t (bones[0]) * m_bones[1..30].
+            let dev_pos = bones[BONE_ROOT].position;
+            let dev_rot = bones[BONE_ROOT].orientation;
+            let (raw_space_pos, raw_space_rot) = compose_chain(&bones);
+            let root_world = quat_rot_vec(combined, before_root);
+            for i in 1..NUM_BONES {
+                let got_pos = add3(dev_pos, quat_rot_vec(dev_rot, raw_space_pos[i]));
+                let got_rot = unit_quat(quat_mul(dev_rot, raw_space_rot[i]));
+                let want_pos = add3(root_world, quat_rot_vec(combined, pre_pos[i]));
+                let want_rot = unit_quat(quat_mul(combined, pre_rot[i]));
+                let pos_err = vnorm(sub3(got_pos, want_pos));
+                let rot_dot = got_rot
+                    .iter()
+                    .zip(want_rot)
+                    .map(|(a, b)| a * b)
+                    .sum::<f32>()
+                    .abs();
+                assert!(
+                    pos_err < 1e-4,
+                    "right={is_right} bone {i} world pos err={pos_err} got={got_pos:?} want={want_pos:?}"
+                );
+                assert!(
+                    rot_dot > 0.9999,
+                    "right={is_right} bone {i} world rot dot={rot_dot} got={got_rot:?} want={want_rot:?}"
+                );
+            }
+        }
     }
 
     /// The composed wrist orientation must take the bind wrist→middle-MCP
@@ -2225,42 +2300,45 @@ let (_, wrot) = compose_chain(&bones);
         );
     }
 
-    /// apply_head_pose transforms only the root (grip/device pose): it folds the
-    /// bone-1 wrist delta into the root and zeros bone 1, but leaves bone
-    /// positions and the bones 2..30 orientations in the device frame untouched.
+    /// apply_head_pose leaves parent-relative finger bones (2..25) untouched
+    /// in vr_glove space while expressing root, wrist, and root-parented
+    /// auxiliaries (26..30) in /pose/raw coordinates.
     #[test]
     fn head_pose_leaves_parent_relative_bones_untouched() {
-        let pitch_rad = HAND_PITCH_DEG.to_radians();
-        let half = pitch_rad * 0.5;
-        let pitch_q = [half.cos(), half.sin(), 0.0, 0.0];
-        let q90y = [0.7071068, 0.0, 0.7071068, 0.0];
-        let combined = quat_mul(q90y, pitch_q);
-
-        let mut bones = world_bones(&image_hand(), &metric_hand());
-        let before_pos = bones[BONE_WRIST].position;
-        let before_wrist = bones[BONE_WRIST].orientation;
-        let before_root_pos = bones[BONE_ROOT].position;
-        let before_finger = bones[BONE_INDEX0].orientation;
-        apply_head_pose(&mut bones, q90y);
-        // Bone 1 position is untouched; its orientation is folded into the root.
-        assert_eq!(bones[BONE_WRIST].position, before_pos);
-        assert_eq!(bones[BONE_WRIST].orientation, [1.0, 0.0, 0.0, 0.0]);
-        // Bones 2..30 stay in the device frame.
-        assert_eq!(bones[BONE_INDEX0].orientation, before_finger);
-        // Root carries the combined rotation with the wrist delta.
-        let expected = quat_rot_vec(combined, before_root_pos);
-        assert!(
-            (bones[BONE_ROOT].position[0] - expected[0]).abs() < 1e-5
-                && (bones[BONE_ROOT].position[1] - expected[1]).abs() < 1e-5
-                && (bones[BONE_ROOT].position[2] - expected[2]).abs() < 1e-5
-        );
-        let expected_ori = unit_quat(quat_mul(combined, before_wrist));
-        assert!(
-            (bones[BONE_ROOT].orientation[0] - expected_ori[0]).abs() < 1e-5
-                && (bones[BONE_ROOT].orientation[1] - expected_ori[1]).abs() < 1e-5
-                && (bones[BONE_ROOT].orientation[2] - expected_ori[2]).abs() < 1e-5
-                && (bones[BONE_ROOT].orientation[3] - expected_ori[3]).abs() < 1e-5
-        );
+        let q90y = [0.7071068f32, 0.0, 0.7071068, 0.0];
+        for is_right in [false, true] {
+            let mut bones = compute_world_bones(&image_hand(), &captured_world(), is_right);
+            let before = bones;
+            apply_head_pose(&mut bones, q90y, is_right);
+            for i in 2..26 {
+                assert_eq!(bones[i].position, before[i].position, "bone {i} pos changed");
+                assert_eq!(bones[i].orientation, before[i].orientation, "bone {i} rot changed");
+            }
+            let (raw_space_pos, raw_space_rot) = compose_chain(&bones);
+            for (aux, k) in [
+                (BONE_AUX_THUMB, BONE_THUMB2),
+                (BONE_AUX_INDEX, BONE_INDEX3),
+                (BONE_AUX_MIDDLE, BONE_MIDDLE3),
+                (BONE_AUX_RING, BONE_RING3),
+                (BONE_AUX_PINKY, BONE_PINKY3),
+            ] {
+                assert!(
+                    vnorm(sub3(bones[aux].position, raw_space_pos[k])) < 1e-5,
+                    "right={is_right} aux {aux} pos must match distal knuckle {k} in /pose/raw"
+                );
+                let dot = bones[aux]
+                    .orientation
+                    .iter()
+                    .zip(raw_space_rot[k])
+                    .map(|(a, b)| a * b)
+                    .sum::<f32>()
+                    .abs();
+                assert!(
+                    dot > 0.99999,
+                    "right={is_right} aux {aux} rot must match distal knuckle {k} in /pose/raw"
+                );
+            }
+        }
     }
 
     /// A zero palm override falls back to the position-derived normal.
@@ -2976,5 +3054,146 @@ let (_, wrot) = compose_chain(&bones);
                 );
             }
         }
+    }
+
+    fn rotated_bind_landmarks(is_right: bool, q_ovr: [f32; 4]) -> [Landmark; 21] {
+        bind_pose_landmarks_for(is_right).map(|l| {
+            let p_ovr = quat_rot_vec(q_ovr, [l.x, -l.y, -l.z]);
+            fake_landmark(p_ovr[0], -p_ovr[1], -p_ovr[2])
+        })
+    }
+
+    /// Physical left and right hands held in Index Knuckles neutral grip produce
+    /// an identity /pose/raw orientation (forward = -Z, up = +Y, right = +X) and
+    /// mirror-symmetric world wrist positions.
+    #[test]
+    fn neutral_knuckles_grip_yields_identity_raw_pose_for_both_hands() {
+        let mut left_img = image_hand();
+        left_img[0] = fake_landmark(0.35, 0.55, 0.0);
+        let mut right_img = image_hand();
+        right_img[0] = fake_landmark(0.65, 0.55, 0.0);
+
+        let left_lm = rotated_bind_landmarks(false, RAW_WRIST_QUAT_LEFT);
+        let right_lm = rotated_bind_landmarks(true, RAW_WRIST_QUAT_RIGHT);
+        let id_prev = [[1.0f32, 0.0, 0.0, 0.0]; NUM_BONES];
+
+        let mut left = compute_world_bones_tracked(&left_img, &left_lm, false, None, &id_prev);
+        let mut right = compute_world_bones_tracked(&right_img, &right_lm, true, None, &id_prev);
+        apply_head_pose(&mut left, [1.0, 0.0, 0.0, 0.0], false);
+        apply_head_pose(&mut right, [1.0, 0.0, 0.0, 0.0], true);
+
+        for (label, bones) in [("left", &left), ("right", &right)] {
+            let q = bones[BONE_ROOT].orientation;
+            assert!(
+                q[0].abs() > 0.9999,
+                "{label} neutral grip must produce identity /pose/raw, got {q:?}"
+            );
+            let fwd = quat_rot_vec(q, [0.0, 0.0, -1.0]);
+            let up = quat_rot_vec(q, [0.0, 1.0, 0.0]);
+            let rgt = quat_rot_vec(q, [1.0, 0.0, 0.0]);
+            assert!(fwd[2] < -0.999, "{label} controller forward must be -Z, got {fwd:?}");
+            assert!(up[1] > 0.999, "{label} controller up must be +Y, got {up:?}");
+            assert!(rgt[0] > 0.999, "{label} controller right must be +X, got {rgt:?}");
+        }
+
+        let left_wrist = add3(
+            left[BONE_ROOT].position,
+            quat_rot_vec(left[BONE_ROOT].orientation, left[BONE_WRIST].position),
+        );
+        let right_wrist = add3(
+            right[BONE_ROOT].position,
+            quat_rot_vec(right[BONE_ROOT].orientation, right[BONE_WRIST].position),
+        );
+        assert!(left_wrist[0] < -0.05 && right_wrist[0] > 0.05);
+        assert!((left_wrist[0] + right_wrist[0]).abs() < 1e-5);
+        assert!((left_wrist[1] - right_wrist[1]).abs() < 1e-5);
+        assert!((left_wrist[2] - right_wrist[2]).abs() < 1e-5);
+        assert!(left_wrist[2] < -0.2);
+    }
+
+    /// Flat hands pointing straight forward (-Z) with thumbs up (+Y) and palms
+    /// facing inward point /pose/raw forward into the world (-Z, +Y), mirror
+    /// cleanly across the YZ plane, and roll cleanly under pronation/supination.
+    #[test]
+    fn flat_forward_hand_points_forward_and_mirrors_left_right() {
+        let ry180 = [0.0f32, 0.0, 1.0, 0.0];
+        let id_prev = [[1.0f32, 0.0, 0.0, 0.0]; NUM_BONES];
+        let img = image_hand();
+
+        let mut left = compute_world_bones_tracked(
+            &img,
+            &rotated_bind_landmarks(false, ry180),
+            false,
+            None,
+            &id_prev,
+        );
+        let mut right = compute_world_bones_tracked(
+            &img,
+            &rotated_bind_landmarks(true, ry180),
+            true,
+            None,
+            &id_prev,
+        );
+        apply_head_pose(&mut left, [1.0, 0.0, 0.0, 0.0], false);
+        apply_head_pose(&mut right, [1.0, 0.0, 0.0, 0.0], true);
+
+        let fwd_l = quat_rot_vec(left[BONE_ROOT].orientation, [0.0, 0.0, -1.0]);
+        let fwd_r = quat_rot_vec(right[BONE_ROOT].orientation, [0.0, 0.0, -1.0]);
+        assert!(fwd_l[2] < -0.65 && fwd_l[1] > 0.65, "left flat forward={fwd_l:?}");
+        assert!(fwd_r[2] < -0.65 && fwd_r[1] > 0.65, "right flat forward={fwd_r:?}");
+        assert!((fwd_l[0] + fwd_r[0]).abs() < 1e-4, "YZ mirror x: {fwd_l:?} vs {fwd_r:?}");
+        assert!((fwd_l[1] - fwd_r[1]).abs() < 1e-4, "YZ mirror y: {fwd_l:?} vs {fwd_r:?}");
+        assert!((fwd_l[2] - fwd_r[2]).abs() < 1e-4, "YZ mirror z: {fwd_l:?} vs {fwd_r:?}");
+
+        // Pronate +90 deg around OpenVR -Z: controller forward rotates around -Z
+        // without flipping into +Z.
+        let half = 45.0f32.to_radians();
+        let roll_neg_z = [half.cos(), 0.0, 0.0, -half.sin()];
+        let rolled_q = unit_quat(quat_mul(roll_neg_z, ry180));
+        let mut rolled = compute_world_bones_tracked(
+            &img,
+            &rotated_bind_landmarks(false, rolled_q),
+            false,
+            None,
+            &id_prev,
+        );
+        apply_head_pose(&mut rolled, [1.0, 0.0, 0.0, 0.0], false);
+        let fwd_rolled = quat_rot_vec(rolled[BONE_ROOT].orientation, [0.0, 0.0, -1.0]);
+        let want_fwd = quat_rot_vec(roll_neg_z, fwd_l);
+        assert!(vnorm(sub3(fwd_rolled, want_fwd)) < 1e-4);
+        assert!(fwd_rolled[2] < -0.65);
+    }
+
+    /// Curling the distal finger segments while the palm ring stays fixed leaves
+    /// /pose/raw unchanged while updating root-parented auxiliary knuckles.
+    #[test]
+    fn curling_fingers_keeps_raw_pose_steady_while_moving_aux_tips() {
+        let ry180 = [0.0f32, 0.0, 1.0, 0.0];
+        let id_prev = [[1.0f32, 0.0, 0.0, 0.0]; NUM_BONES];
+        let img = image_hand();
+        let open_lm = rotated_bind_landmarks(false, ry180);
+        let mut curled_lm = open_lm;
+        for tip in [INDEX_PIP, INDEX_DIP, INDEX_TIP, MIDDLE_PIP, MIDDLE_DIP, MIDDLE_TIP] {
+            curled_lm[tip].x += 0.025;
+            curled_lm[tip].z -= 0.02;
+        }
+        let mut open = compute_world_bones_tracked(&img, &open_lm, false, None, &id_prev);
+        let mut curled = compute_world_bones_tracked(&img, &curled_lm, false, None, &id_prev);
+        apply_head_pose(&mut open, [1.0, 0.0, 0.0, 0.0], false);
+        apply_head_pose(&mut curled, [1.0, 0.0, 0.0, 0.0], false);
+
+        assert!(vnorm(sub3(open[BONE_ROOT].position, curled[BONE_ROOT].position)) < 1e-6);
+        let dot = open[BONE_ROOT]
+            .orientation
+            .iter()
+            .zip(curled[BONE_ROOT].orientation)
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            .abs();
+        assert!(dot > 0.99999, "finger curl must not perturb /pose/raw, dot={dot}");
+        assert!(
+            vnorm(sub3(open[BONE_AUX_INDEX].position, curled[BONE_AUX_INDEX].position)) > 0.005,
+            "curling index finger must move BONE_AUX_INDEX in /pose/raw space"
+        );
     }
 }

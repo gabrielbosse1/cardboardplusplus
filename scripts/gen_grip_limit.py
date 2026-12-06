@@ -39,8 +39,21 @@ def quats(name):
     return [[float(x) for x in r.split(",")] for r in rows]
 
 
+def vec_const(name):
+    raw = re.search(rf"const {name}:\s*\[f32;\s*\d+\]\s*=\s*\[([^\[\]]+)\];", src).group(1)
+    return [float(x) for x in raw.split(",") if x.strip()]
+
+
+def qnorm(q):
+    l = math.sqrt(sum(x * x for x in q))
+    q = [x / l for x in q]
+    return [-x for x in q] if q[0] < 0 else q
+
+
 POS_L, POS_R = table("BIND_POS_LEFT"), table("BIND_POS_RIGHT")
 QUAT_L, QUAT_R = quats("BIND_QUAT_LEFT"), quats("BIND_QUAT_RIGHT")
+RAW_POS_L, RAW_POS_R = vec_const("RAW_WRIST_POS_LEFT"), vec_const("RAW_WRIST_POS_RIGHT")
+RAW_QUAT_L, RAW_QUAT_R = qnorm(vec_const("RAW_WRIST_QUAT_LEFT")), qnorm(vec_const("RAW_WRIST_QUAT_RIGHT"))
 assert len(POS_L) == len(POS_R) == len(QUAT_L) == len(QUAT_R) == 31, "table size"
 
 PARENT = [-1, 0, 1, 2, 3, 4,
@@ -197,7 +210,7 @@ def q_from_to(f, t):
     return [x / l for x in q]
 
 
-def build(pos_bind, quat_bind):
+def build(pos_bind, quat_bind, raw_wrist_pos, raw_wrist_quat):
     palm = palm_normal(pos_bind)
     pos = curl(pos_bind, THUMB_CHAIN, THUMB_TARGET, palm)
     for meta, chain, targets in FINGERS:
@@ -231,9 +244,23 @@ def build(pos_bind, quat_bind):
         p = PARENT[i]
         if p < 0:
             out.append(([0.0] * 3, [1.0, 0.0, 0.0, 0.0]))
-            continue
-        rq = qconj(frames[p])
-        out.append((qrot(rq, sub(pos[i], pos[p])), qmul(rq, frames[i])))
+        elif i == 1:
+            out.append((list(raw_wrist_pos), list(raw_wrist_quat)))
+        elif i in AUX_TIP:
+            out.append(([0.0] * 3, [1.0, 0.0, 0.0, 0.0]))
+        else:
+            rq = qconj(frames[p])
+            out.append((qrot(rq, sub(pos[i], pos[p])), qnorm(qmul(rq, frames[i]))))
+
+    fk_pos = [[0.0, 0.0, 0.0] for _ in range(31)]
+    fk_rot = [[1.0, 0.0, 0.0, 0.0] for _ in range(31)]
+    for i in range(1, 26):
+        p = PARENT[i]
+        off = qrot(fk_rot[p], out[i][0])
+        fk_pos[i] = [fk_pos[p][j] + off[j] for j in range(3)]
+        fk_rot[i] = qnorm(qmul(fk_rot[p], out[i][1]))
+    for aux, k in AUX_TIP.items():
+        out[aux] = (fk_pos[k], fk_rot[k])
     return out, pos
 
 
@@ -264,8 +291,8 @@ def check(label, out, pos, pos_bind):
     print(f"  max |quat|-1 = {worst:.2e}", file=sys.stderr)
 
 
-L, pos_l = build(POS_L, QUAT_L)
-R, pos_r = build(POS_R, QUAT_R)
+L, pos_l = build(POS_L, QUAT_L, RAW_POS_L, RAW_QUAT_L)
+R, pos_r = build(POS_R, QUAT_R, RAW_POS_R, RAW_QUAT_R)
 check("left", L, pos_l, POS_L)
 check("right", R, pos_r, POS_R)
 
@@ -292,7 +319,7 @@ for side, data in (("LEFT", L), ("RIGHT", R)):
     lines.append(f"static const GripLimitBone kGripLimit{side.capitalize()}[31] = {{")
     for p, r in data:
         lines.append(
-            "    { { %.6ff, %.6ff, %.6ff }, { %.6ff, %.6ff, %.6ff, %.6ff } },"
+            "    { { %.6ff, %.6ff, %.6ff }, { %.7ff, %.7ff, %.7ff, %.7ff } },"
             % (p[0], p[1], p[2], r[0], r[1], r[2], r[3])
         )
     lines.append("};")

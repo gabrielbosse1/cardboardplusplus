@@ -255,6 +255,114 @@ static void test_partial_skeleton_properties() {
     }
     std::puts("== PASS Partial skeleton root, length and quaternion properties");
 }
+
+static void test_raw_pose_parity_and_forward_skeleton() {
+    const int parent[31] = {-1,0,1,2,3,4,1,6,7,8,9,1,11,12,13,14,1,16,17,18,19,1,21,22,23,24,0,0,0,0,0};
+    const int last_knuckle[5] = {4,9,14,19,24};
+
+    // Left/Right /pose/raw -> BONE_WRIST bind entries match Valve's Index
+    // raw-pose convention and mirror cleanly across the YZ plane.
+    Check(std::abs(kOpenHandLeft[1].pos[0] + kOpenHandRight[1].pos[0]) < 1e-6f, "bind wrist pos.x mirrors");
+    Check(std::abs(kOpenHandLeft[1].pos[1] - kOpenHandRight[1].pos[1]) < 1e-6f, "bind wrist pos.y matches");
+    Check(std::abs(kOpenHandLeft[1].pos[2] - kOpenHandRight[1].pos[2]) < 1e-6f, "bind wrist pos.z matches");
+    Check(kOpenHandLeft[1].pos[2] > 0.15f, "bind wrist sits near controller rear (+Z)");
+    Check(std::abs(kOpenHandLeft[1].rot[0] - kOpenHandRight[1].rot[0]) < 1e-6f, "bind wrist rot.w matches");
+    Check(std::abs(kOpenHandLeft[1].rot[1] - kOpenHandRight[1].rot[1]) < 1e-6f, "bind wrist rot.x matches");
+    Check(std::abs(kOpenHandLeft[1].rot[2] + kOpenHandRight[1].rot[2]) < 1e-6f, "bind wrist rot.y mirrors");
+    Check(std::abs(kOpenHandLeft[1].rot[3] + kOpenHandRight[1].rot[3]) < 1e-6f, "bind wrist rot.z mirrors");
+    for (int j = 0; j < 3; ++j) {
+        Check(std::abs(kOpenHandLeft[1].pos[j] - kGripLimitLeft[1].pos[j]) < 1e-6f, "left open/fist wrist pos match");
+        Check(std::abs(kOpenHandRight[1].pos[j] - kGripLimitRight[1].pos[j]) < 1e-6f, "right open/fist wrist pos match");
+    }
+    for (int j = 0; j < 4; ++j) {
+        Check(std::abs(kOpenHandLeft[1].rot[j] - kGripLimitLeft[1].rot[j]) < 1e-6f, "left open/fist wrist rot match");
+        Check(std::abs(kOpenHandRight[1].rot[j] - kGripLimitRight[1].rot[j]) < 1e-6f, "right open/fist wrist rot match");
+    }
+
+    // When bone 0 carries /pose/raw and bone 1 carries the /pose/raw -> wrist
+    // bind transform, Buttons, Curl, and Full produce identical device poses.
+    const float s = std::sqrt(0.5f);
+    const float sample_quats[3][4] = {
+        {1.f, 0.f, 0.f, 0.f},
+        {s, 0.f, s, 0.f},
+        {0.5f, -0.5f, 0.5f, 0.5f},
+    };
+    const float raw_pos[3] = {-0.18f, -0.12f, -0.45f};
+    for (int hand = 0; hand < 2; ++hand) {
+        const auto& bind = hand == 0 ? kOpenHandLeft[1] : kOpenHandRight[1];
+        for (const auto& rq : sample_quats) {
+            const auto buttons = cbpp::ComposeHandDeviceTransform(
+                hand, cbpp::HandDeviceKind::Buttons, raw_pos, rq, bind.pos, bind.rot);
+            const auto curl = cbpp::ComposeHandDeviceTransform(
+                hand, cbpp::HandDeviceKind::Curl, raw_pos, rq, bind.pos, bind.rot);
+            const auto full = cbpp::ComposeHandDeviceTransform(
+                hand, cbpp::HandDeviceKind::Full, raw_pos, rq, bind.pos, bind.rot);
+            for (int j = 0; j < 3; ++j) {
+                Check(std::abs(buttons.position[j] - full.position[j]) < 1e-5f, "Buttons vs Full position parity");
+                Check(std::abs(curl.position[j] - full.position[j]) < 1e-5f, "Curl vs Full position parity");
+            }
+            for (int j = 0; j < 4; ++j) {
+                Check(std::abs(buttons.rotation[j] - full.rotation[j]) < 1e-5f, "Buttons vs Full rotation parity");
+                Check(std::abs(curl.rotation[j] - full.rotation[j]) < 1e-5f, "Curl vs Full rotation parity");
+            }
+        }
+
+        // Open hand composed in /pose/raw space points fingers forward into -Z
+        // (away from the wrist at +Z) and places every aux bone on its distal knuckle.
+        cbpp::ControllerInput open_state;
+        vr::VRBoneTransform_t bones[31];
+        cbpp::BuildPartialHandSkeleton(hand, open_state, bones);
+        float fk_pos[31][3]{}, fk_rot[31][4]{};
+        fk_rot[0][0] = 1.f;
+        for (int i = 1; i < 31; ++i) {
+            const int p = parent[i];
+            const float local_pos[3] = {bones[i].position.v[0], bones[i].position.v[1], bones[i].position.v[2]};
+            const float local_rot[4] = {bones[i].orientation.w, bones[i].orientation.x,
+                                        bones[i].orientation.y, bones[i].orientation.z};
+            float off[3];
+            cbpp::RotateHandPoint(fk_rot[p], local_pos, off);
+            for (int j = 0; j < 3; ++j) fk_pos[i][j] = fk_pos[p][j] + off[j];
+            cbpp::MultiplyHandQuat(fk_rot[p], local_rot, fk_rot[i]);
+        }
+        for (int tip : {5, 10, 15, 20, 25}) {
+            Check(fk_pos[tip][2] < fk_pos[1][2] - 0.05f,
+                  "open-hand fingertips extend forward (-Z) from wrist in /pose/raw space");
+        }
+        for (int a = 0; a < 5; ++a) {
+            const int aux = 26 + a;
+            const int k = last_knuckle[a];
+            for (int j = 0; j < 3; ++j) {
+                Check(std::abs(fk_pos[aux][j] - fk_pos[k][j]) < 1e-5f, "aux bone matches distal knuckle pos");
+            }
+            const float dot = std::abs(fk_rot[aux][0]*fk_rot[k][0] + fk_rot[aux][1]*fk_rot[k][1] +
+                                       fk_rot[aux][2]*fk_rot[k][2] + fk_rot[aux][3]*fk_rot[k][3]);
+            Check(dot > 0.9999f, "aux bone matches distal knuckle orientation");
+        }
+
+        // Verify the generated GripLimit table's root-parented auxiliaries too.
+        const auto* fist = hand == 0 ? kGripLimitLeft : kGripLimitRight;
+        float fist_pos[31][3]{}, fist_rot[31][4]{};
+        fist_rot[0][0] = 1.f;
+        for (int i = 1; i < 26; ++i) {
+            const int p = parent[i];
+            float off[3];
+            cbpp::RotateHandPoint(fist_rot[p], fist[i].pos, off);
+            for (int j = 0; j < 3; ++j) fist_pos[i][j] = fist_pos[p][j] + off[j];
+            cbpp::MultiplyHandQuat(fist_rot[p], fist[i].rot, fist_rot[i]);
+        }
+        for (int a = 0; a < 5; ++a) {
+            const int aux = 26 + a;
+            const int k = last_knuckle[a];
+            for (int j = 0; j < 3; ++j) {
+                Check(std::abs(fist[aux].pos[j] - fist_pos[k][j]) < 1e-5f, "grip-limit aux pos matches distal knuckle");
+            }
+            const float dot = std::abs(fist[aux].rot[0]*fist_rot[k][0] + fist[aux].rot[1]*fist_rot[k][1] +
+                                       fist[aux].rot[2]*fist_rot[k][2] + fist[aux].rot[3]*fist_rot[k][3]);
+            Check(dot > 0.9999f, "grip-limit aux rot matches distal knuckle");
+        }
+    }
+    std::puts("== PASS /pose/raw parity across Buttons/Curl/Full and forward skeleton checks");
+}
 // Independent mirror of sensor v1 dispatch: unknown tags cannot modify the
 // stored gyro/rotation/skeleton bytes. Extended dispatch also feeds the cache.
 static void test_additive_sensor_replay() {
@@ -298,6 +406,7 @@ static void Run() {
     test_ownership_and_full_suppression();
     test_controller_pose_carries_wrist_rotation();
     test_partial_skeleton_properties();
+    test_raw_pose_parity_and_forward_skeleton();
     std::puts("ALL CONTROLLER INPUT TESTS PASS");
 }
 
