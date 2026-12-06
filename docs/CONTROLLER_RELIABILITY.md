@@ -248,6 +248,33 @@ Additional platform CI status, including unfinished jobs, is recorded in the
 PR. These revision-specific passes are not a claim that every current-head
 workflow is green. A compilation pass alone is not gesture or UI validation.
 
+## Popup lifetime follow-up
+
+At `ac9709c`, the fully materialized `ChoiceItem` (id/label/detail/enabled)
+remains on the surviving Dropdown owner across dismissal. Resolution snapshots
+its preset and old width/height before closing; its stable outer wrapper dispatches
+both settings edits. No popup/repeater data is read after dismissal, and replacing
+the entire settings model inside the width callback cannot strand the height edit.
+
+Pinned Slint **1.17.1b2** Python runtime CI
+[job 146085838156](https://github.com/gabrielbosse1/cardboardplusplus/actions/runs/47650703871/job/146085838156)
+**passed**:
+
+- **6 categories × 8 mouse cycles = 48 cycles**, selecting every fixture ID,
+  reselecting, dismissing twice without a commit, and reopening. IDs include an
+  empty system-default device ID and a Unicode/punctuated custom-profile ID.
+- Exact full payload checked before and after synchronous replacement/reordering
+  of the choice model, plus another delayed refresh. Selection is asserted by
+  **ID**, not a potentially stale index.
+- **4 Resolution cycles**, alternating presets while every settings callback
+  replaces/reorders the entire rows model and replaces the presets model.
+- **2 numeric draft scenarios**: unrelated rows/metadata refresh and effective-only
+  refresh, with real mouse focus, keyboard typing and Set commits.
+- Original `0a76bef` Dropdown **and** Resolution popup each reproduced the exact
+  deleted-parent #6426 abort in separate baseline subprocesses. The fixed run
+  never accepts a crash as success.
+- Existing runtime/design/localization/contrast checks and Controls renders.
+
 ## Remaining physical-device validation
 
 Not performed in this sandbox:
