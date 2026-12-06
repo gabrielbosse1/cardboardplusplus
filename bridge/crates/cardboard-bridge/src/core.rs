@@ -1459,11 +1459,17 @@ impl AppCore {
     /// `custom` (its content stays applied until something else is applied).
     pub fn input_preset_delete(&self,name:&str)->Result<bool,String> {
         if let Ok(mut s)=self.state.lock() {
-            let removed=s.input_presets.remove(name)?;
-            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            let mut library=s.input_presets.clone();
+            let removed=library.remove(name)?;
+            library.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            s.input_presets=library;
             if removed && s.gestures.preset==name {
-                s.gestures.preset="custom".into();
-                s.input_error=s.gestures.save().err().map(|e|e.to_string()).unwrap_or_default();
+                let mut store=s.gestures.clone();store.preset="custom".into();
+                if let Err(e)=store.save() {
+                    s.input_error=format!("preset deleted, but applied draft could not be persisted: {e}");
+                    return Err(s.input_error.clone());
+                }
+                s.gestures=store;s.input_error.clear();
             }
             return Ok(removed);
         }
@@ -1484,8 +1490,10 @@ impl AppCore {
     pub fn input_preset_import(&self)->Result<(usize,usize),String> {
         let path=input_presets_transfer_path();
         if let Ok(mut s)=self.state.lock() {
-            let (imported,skipped)=s.input_presets.import_from(&path)?;
-            s.input_presets.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            let mut library=s.input_presets.clone();
+            let (imported,skipped)=library.import_from(&path)?;
+            library.save_to(&bridge_core::paths::input_presets_path()).map_err(|e|e.to_string())?;
+            s.input_presets=library;
             return Ok((imported,skipped));
         }
         Err("state lock".into())
@@ -3200,6 +3208,26 @@ mod tests {
         assert_eq!(core.input_ui().0,before,"failed Undo must retain working profile");
         assert!(core.input_ui().4,"failed Undo must retain its undo entry");
         assert!(!core.input_ui().2.is_empty());
+    }
+
+    #[test]
+    fn profile_library_failures_never_publish_unpersisted_crud() {
+        let _dir=UserDirRedirect::new("library-error");let core=AppCore::new();
+        core.input_preset_save_as("kept").unwrap();
+        let before=core.input_presets_ui();let applied=core.input_ui().0;
+        let mut incoming=PresetLibrary::default();
+        let mut store=GestureStore::defaults();store.preset="incoming".into();
+        incoming.upsert(store).unwrap();
+        incoming.export_to(None,&input_presets_transfer_path()).unwrap();
+        let path=bridge_core::paths::input_presets_path();
+        std::fs::remove_file(&path).unwrap();std::fs::create_dir_all(&path).unwrap();
+        assert!(core.input_preset_delete("kept").is_err());
+        assert_eq!(core.input_presets_ui(),before);
+        assert!(core.input_preset_save_as("not saved").is_err());
+        assert_eq!(core.input_presets_ui(),before);
+        assert!(core.input_preset_import().is_err());
+        assert_eq!(core.input_presets_ui(),before);
+        assert_eq!(core.input_ui().0,applied);
     }
 
     #[test]

@@ -25,6 +25,8 @@ struct Runtime {
 }
 
 struct Config {
+    input_profiles: AtomicBool,
+    imports: AtomicU64,
     runtime: Mutex<Runtime>,
     fail_apply: AtomicBool,
     delay_ms: AtomicU64,
@@ -60,6 +62,8 @@ fn scripted_driver() -> Driver {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let cfg = Arc::new(Config {
+        input_profiles: AtomicBool::new(false),
+        imports: AtomicU64::new(0),
         runtime: Mutex::new(defaults()),
         fail_apply: AtomicBool::new(false),
         delay_ms: AtomicU64::new(0),
@@ -117,27 +121,45 @@ fn serve(stream: TcpStream, cfg: Arc<Config>) {
                         "driver_version": "pending-test", "schema_version": 1,
                         "recovered_from_corrupt_settings": false}),
             ),
-            Some("get_capabilities") => send(
-                &mut writer,
-                &json!({"type": "capabilities", "req": req, "schema_version": 1, "settings": [
+            Some("get_capabilities") => {
+                let mut caps=json!({"type": "capabilities", "req": req, "schema_version": 1, "settings": [
                     {"id": HOT, "label": "Hands", "label_pt_br": "Mãos", "type": "bool",
                      "apply_mode": "hot", "recommended": true},
                     {"id": STREAM, "label": "Width", "label_pt_br": "Largura", "type": "int",
                      "apply_mode": "stream_restart", "min": 320, "max": 4096, "step": 16, "recommended": 1920},
                     {"id": RESTART, "label": "Render", "label_pt_br": "Render", "type": "int",
                      "apply_mode": "steamvr_restart", "min": 320, "max": 4096, "step": 16, "recommended": 960},
-                ]}),
-            ),
+                ]});
+                if cfg.input_profiles.load(Ordering::SeqCst) {
+                    for id in ["input.capacitive_sensing","input.full_tracking","input.preset"] {
+                        caps["settings"].as_array_mut().unwrap().push(json!({"id":id,"label":id,
+                            "type":if id=="input.preset" {"enum"} else {"bool"},
+                            "apply_mode":"hot","recommended":if id=="input.preset" {json!("full_hand")} else {json!(false)},
+                            "options":[{"value":"full_hand","supported":true},{"value":"glove_index","supported":true},{"value":"custom","supported":true}]}));
+                    }
+                }
+                send(&mut writer,&caps);
+            },
             Some("get_state") => {
                 let rt = cfg.runtime.lock().unwrap();
-                let rows: Vec<Json> = [HOT, STREAM, RESTART]
-                    .iter()
-                    .map(|id| {
-                        json!({"id": id, "requested": rt.requested[*id],
-                               "effective": rt.effective[*id], "pending": rt.pending[*id]})
+                let rows: Vec<Json> = rt.requested.iter()
+                    .map(|(id,value)| {
+                        json!({"id": id, "requested": value,
+                               "effective": rt.effective[id], "pending": rt.pending[id]})
                     })
                     .collect();
                 send(&mut writer, &json!({"type": "state", "req": req, "settings": rows}));
+            }
+            Some("import_profile") => {
+                {
+                    let mut rt=cfg.runtime.lock().unwrap();
+                    for (id,value) in doc["profile"]["settings"].as_object().unwrap() {
+                        rt.requested.insert(id.clone(),value.clone());
+                        rt.effective.insert(id.clone(),value.clone());rt.pending.insert(id.clone(),false);
+                    }
+                }
+                cfg.imports.fetch_add(1,Ordering::SeqCst);
+                send(&mut writer,&json!({"type":"ack","req":req,"id":"*import","pending":false}));
             }
             Some("set") => {
                 std::thread::sleep(Duration::from_millis(cfg.delay_ms.load(Ordering::SeqCst)));
@@ -462,4 +484,26 @@ fn simultaneous_ui_callers_persist_in_revision_order() {
     assert!(wait_until(||state.lock().unwrap().settings.edits.is_empty(),Duration::from_secs(6)));
     assert_eq!(visible(&state,STREAM).0,latest);
     assert_eq!(row(&state,STREAM).0.to_string(),latest);
+}
+
+#[test]
+fn input_profile_sync_respects_direct_edits_reconnect_and_explicit_reapply() {
+    let driver=scripted_driver();driver.cfg.input_profiles.store(true,Ordering::SeqCst);
+    let (state,tx)=start(&driver);
+    assert!(wait_until(||driver.cfg.imports.load(Ordering::SeqCst)==1,Duration::from_secs(6)));
+    set(&tx,"input.full_tracking",json!(false)).unwrap();
+    // At least one 2s reconciliation tick: old code would re-import here.
+    std::thread::sleep(Duration::from_millis(2300));
+    assert_eq!(row(&state,"input.full_tracking").0,json!(false));
+    assert_eq!(driver.cfg.imports.load(Ordering::SeqCst),1);
+    if let Some(w)=driver.cfg.writer.lock().unwrap().take() {let _=w.shutdown(std::net::Shutdown::Both);}
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(wait_until(||ready(&state)&&!state.lock().unwrap().settings.stale,Duration::from_secs(8)));
+    assert_eq!(driver.cfg.imports.load(Ordering::SeqCst),1,"reconnect must not invent new profile intent");
+    assert_eq!(row(&state,"input.full_tracking").0,json!(false));
+    state.lock().unwrap().input_profile_revision+=1; // explicit Apply of same preset
+    assert!(wait_until(||driver.cfg.imports.load(Ordering::SeqCst)==2,Duration::from_secs(6)));
+    assert!(wait_until(||row(&state,"input.full_tracking").0==json!(true),Duration::from_secs(2)));
+    state.lock().unwrap().gestures=cardboard_bridge::gestures::builtin_preset("glove_index").unwrap();
+    assert!(wait_until(||row(&state,"input.preset").0==json!("glove_index"),Duration::from_secs(6)));
 }
