@@ -25,6 +25,17 @@ jobs:
         grep -a "reassembly bench BEST" native-tests.log | head -1 | while IFS= read -r line; do
           printf '::notice title=Native microbenchmark::%s\n' "${line:0:240}"
         done
+    - name: Emit native test failure evidence annotation
+      if: failure()
+      run: |
+        python3 - <<'PY'
+        from pathlib import Path
+        log = Path("native-tests.log")
+        text = log.read_text(errors="replace") if log.exists() else "No native test log captured"
+        tail = "\n".join(text.splitlines()[-30:])
+        escaped = tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error title=Native sanitizer test failure::{escaped}")
+        PY
     - name: Upload native test log on failure
       if: failure()
       uses: actions/upload-artifact@v4
