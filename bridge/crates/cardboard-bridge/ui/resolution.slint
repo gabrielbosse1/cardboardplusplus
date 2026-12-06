@@ -132,6 +132,9 @@ component ResolutionControlInner inherits VerticalLayout {
             // resolves a popup/repeater expression.
             function choose-preset(p: ResolutionPresetModel) {
                 let choice = { label: p.label, w: p.w, h: p.h };
+                root.error-text = "";
+                root.draft-w = choice.w + "";
+                root.draft-h = choice.h + "";
                 pop.close();
                 root.preset-picked(choice);
             }
@@ -437,8 +440,6 @@ component ResolutionControlInner inherits VerticalLayout {
             root.commit-h();
         }
     }
-
-
 }
 
 // Public wrapper: resolves the width/height pair from the rows array.
