@@ -13,6 +13,7 @@ import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -54,6 +55,73 @@ public class LifecycleAndTrackingIntegrationTest {
     @Rule
     public final GrantPermissionRule cameraPermRule =
             GrantPermissionRule.grant(Manifest.permission.CAMERA);
+
+    @Test
+    public void pauseWaitsForGlThreadBeforeInvalidatingCameraAndVideo() throws Exception {
+        try (ActivityScenario<VrActivity> scenario = ActivityScenario.launch(VrActivity.class)) {
+            VrActivity activity = getActivity(scenario);
+            awaitGlTextures(activity, 5000L);
+            CountDownLatch glBlocked = new CountDownLatch(1);
+            CountDownLatch releaseGl = new CountDownLatch(1);
+            AtomicReference<Throwable> pauseFailure = new AtomicReference<>();
+            Thread pauseThread = new Thread(() -> {
+                try {
+                    scenario.moveToState(Lifecycle.State.STARTED);
+                } catch (Throwable t) {
+                    pauseFailure.set(t);
+                }
+            }, "LifecyclePauseTest");
+            activity.getGlView().queueEvent(() -> {
+                glBlocked.countDown();
+                try {
+                    releaseGl.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            try {
+                assertTrue("GL thread did not reach barrier", glBlocked.await(5, TimeUnit.SECONDS));
+                pauseThread.start();
+                // Hold GL work in flight until the main thread reaches the
+                // synchronous GLSurfaceView pause barrier. The old ordering
+                // invalidated/released all three resources before this point.
+                boolean waitingForGl = false;
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!waitingForGl && System.nanoTime() < deadline) {
+                    for (StackTraceElement frame : Looper.getMainLooper().getThread().getStackTrace()) {
+                        if (frame.getClassName().equals("android.opengl.GLSurfaceView")
+                                && frame.getMethodName().equals("onPause")) {
+                            waitingForGl = true;
+                            break;
+                        }
+                    }
+                    if (!waitingForGl) {
+                        Thread.sleep(10L);
+                    }
+                }
+                assertTrue("Activity did not wait for the GL thread", waitingForGl);
+                assertTrue("Renderer invalidated while GL work was in flight",
+                        activity.getVrRenderer().isSurfaceReady());
+                assertTrue("Camera released while GL work was in flight",
+                        activity.getCameraController().isTexturePassed());
+                assertTrue("Video released while GL work was in flight",
+                        activity.getVideoManager().isSurfaceReady());
+            } finally {
+                releaseGl.countDown();
+                pauseThread.join(10000L);
+            }
+            assertFalse("Activity pause did not finish", pauseThread.isAlive());
+            if (pauseFailure.get() != null) {
+                throw new AssertionError("Activity pause failed", pauseFailure.get());
+            }
+            assertFalse("Paused renderer must not recover resources",
+                    activity.getVrRenderer().isSurfaceReady());
+            assertFalse(activity.getCameraController().isTexturePassed());
+            assertFalse(activity.getVideoManager().isSurfaceReady());
+            scenario.moveToState(Lifecycle.State.RESUMED);
+            awaitGlTextures(getActivity(scenario), 5000L);
+        }
+    }
 
     @Test
     public void vrActivitySurvivesPauseResumeRecreateModeTogglesAndExportsRedactedDiagnostics()

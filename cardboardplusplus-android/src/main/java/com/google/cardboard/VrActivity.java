@@ -244,6 +244,11 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
         super.onPause();
         DBG.i("onPause");
         sessionActive = false;
+        // Wait for the GL thread before invalidating renderer state or releasing
+        // its camera/video resources. Otherwise an in-flight onDrawFrame can
+        // interpret surfaceReady=false as a resume and rebuild them during
+        // teardown, leaving Java camera state bound to the old EGLContext.
+        glView.onPause();
         if (vrRenderer != null) {
             vrRenderer.onHostPaused();
         }
@@ -266,7 +271,6 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
 
         cameraController.onPause();
         videoManager.onPause();
-        glView.onPause();
     }
 
     @Override
