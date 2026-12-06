@@ -585,7 +585,7 @@ export component GestureEditor inherits Rectangle {
 
 // Controls: always-on bindings with independently switchable capabilities.
 export component ControlsPage inherits ScrollView {
-    property <bool> stick-settings-open: false;
+    in-out property <bool> stick-settings-open: false;
     function joystick-options() {
         BridgeState.joystick-options(BridgeState.joystick-clutch,BridgeState.joystick-radius,
             BridgeState.joystick-deadzone,BridgeState.joystick-smoothing,BridgeState.joystick-hold);
@@ -659,8 +659,7 @@ export component ControlsPage inherits ScrollView {
                 }
                 Text {text:I18n.input-preset-hint;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
                 DisclosureHeader { title:I18n.joystick-title; open <=> root.stick-settings-open; }
-                stick-settings := VerticalLayout {
-                    visible: root.stick-settings-open;
+                if root.stick-settings-open : VerticalLayout {
                     spacing: 8px;
                     Text {text:I18n.joystick-hint;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
                     Text {text:I18n.joystick-clutch;color:Theme.text-secondary;font-size:12px;}
