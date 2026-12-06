@@ -6,6 +6,9 @@ scripted here; real persistence/supervisor behavior is tested by Rust suites.
 Run: xvfb-run -a python tests/dropdown_mouse_test.py. Requires xdotool.
 """
 import argparse
+import os
+import resource
+import sys
 import pathlib
 import subprocess
 import tempfile
@@ -16,6 +19,19 @@ from slint import slint as native
 parser = argparse.ArgumentParser()
 parser.add_argument("--baseline-ref", help="replay original popup implementation from this git ref; require reproduction")
 args = parser.parse_args()
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+if args.baseline_ref and not os.environ.get("CBPP_BASELINE_CHILD"):
+    # The interpreter diagnoses the same deleted-popup lifetime as an abort
+    # (Slint #6426). Compiled Rust observed default payloads/snap-back instead.
+    # Run only the PRE-FIX reproduction in a child; never accept a fixed crash.
+    env = dict(os.environ, CBPP_BASELINE_CHILD="1")
+    result = subprocess.run([sys.executable, __file__, *sys.argv[1:]], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print(result.stdout, flush=True)
+    if result.returncode == -6 and "accessing deleted parent (issue #6426)" in result.stdout:
+        print("BASELINE_REPRODUCED: real mouse click accesses deleted popup parent (Slint #6426)", flush=True)
+        sys.exit(0)
+    sys.exit(result.returncode)
 UI = pathlib.Path(__file__).resolve().parents[1] / "ui"
 TITLE = "Cardboard dropdown mouse regression"
 # Exercise payloads used by every finite-choice category, including empty ID

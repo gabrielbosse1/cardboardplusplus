@@ -201,9 +201,7 @@ component ResolutionControlInner inherits VerticalLayout {
                                 height: 100%;
                                 mouse-cursor: MouseCursor.pointer;
                                 clicked => {
-                                    let preset = p;
-                                    pop.close();
-                                    root.apply-preset(preset);
+                                    root.choose-preset(p);
                                 }
                             }
 
@@ -428,6 +426,13 @@ component ResolutionControlInner inherits VerticalLayout {
         } else if h-dirty {
             root.commit-h();
         }
+    }
+
+    // Resolve the owner while the popup is alive, then dismiss and commit
+    // from this component, never from the destroyed popup row's context.
+    function choose-preset(p: ResolutionPresetModel) {
+        pop.close();
+        root.apply-preset(p);
     }
 
     function apply-preset(p: ResolutionPresetModel) {

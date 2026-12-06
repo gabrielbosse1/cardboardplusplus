@@ -34,6 +34,18 @@ export component Dropdown inherits Rectangle {
         ? root.item-text(root.items[root.current-index]) : root.placeholder;
     accessible-enabled: root.active;
 
+    // Enter the owner component BEFORE close(). In a popup repeater even
+    // looking up `root` after close traverses a deleted parent (Slint #6426).
+    // The owner remains alive and holds a value snapshot across dismissal.
+    public function choose-index(index: int) {
+        if index >= 0 && index < root.items.length && root.items[index].enabled {
+            let choice = root.items[index];
+            let changed = index != root.current-index;
+            pop.close();
+            if changed { root.picked(choice); }
+        }
+    }
+
     // Next/previous enabled item (skips one disabled entry), no wrapping.
     public function pick-next() {
         if (root.current-index + 1 < root.items.length && root.items[root.current-index + 1].enabled) {
@@ -142,12 +154,7 @@ export component Dropdown inherits Rectangle {
                             enabled: it.enabled;
                             mouse-cursor: it.enabled ? MouseCursor.pointer : MouseCursor.not-allowed;
                             clicked => {
-                                // close() destroys popup repeater rows. Snapshot
-                                // both the payload and comparison BEFORE closing.
-                                let choice = it;
-                                let changed = i != root.current-index;
-                                pop.close();
-                                if (changed) { root.picked(choice); }
+                                root.choose-index(i);
                             }
                         }
 
