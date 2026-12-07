@@ -2,7 +2,7 @@
 # install-mediapipe-linux.sh: installs the MediaPipe hand-tracking sidecar.
 #
 # Copies mediapipe_server.py + the hand model into the per-user data dir and
-# installs bridge/crates/cardboard-bridge/requirements.txt (mediapipe,
+# installs bridge/crates/cardboard-bridge/requirements.txt (ai-edge-litert,
 # opencv-python, numpy) into a per-user venv, which works on distros that
 # mark the system Python as externally managed.
 #

@@ -1,5 +1,11 @@
 # Bridge hand-tracking sidecar (mediapipe_server.py).
 # Install:  py -3 -m pip install -r requirements.txt
-mediapipe>=0.10.0
+#
+# ai-edge-litert is the TF Lite runtime the split palm/landmark pipeline
+# runs on (Windows-friendly; classic tflite-runtime has no Windows wheels).
+# The mediapipe package also works — the sidecar falls back to its Tasks
+# API automatically — but it is far larger; only install it if you already
+# have it or ai-edge-litert cannot be installed.
+ai-edge-litert>=2.0.0
 opencv-python>=4.8.0
 numpy>=1.26.0
