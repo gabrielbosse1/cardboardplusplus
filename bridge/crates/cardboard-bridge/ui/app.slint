@@ -266,12 +266,6 @@ export component MainWindow inherits Window {
     min-height: 600px;
     background: Theme.bg;
 
-    // Drive the window-responsive scale: 1.0 at the design width, shrinking
-    // down to 0.82 at the 900px minimum (so text reflows onto fewer lines
-    // instead of more) and growing modestly to 1.15 on larger windows. Row
-    // heights are not scaled, so the cap stays below clipping risk.
-    UiScale.factor: Math.clamp(root.width / 1px / 1180.0, 0.82, 1.15);
-
     VerticalLayout {
         TopBar {}
 
