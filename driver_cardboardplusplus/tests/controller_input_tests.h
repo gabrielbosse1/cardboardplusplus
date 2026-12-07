@@ -234,6 +234,28 @@ static void test_controller_pose_carries_wrist_rotation() {
     std::puts("== PASS controller and Full base-pose composition tests");
 }
 
+// Changing the bridge wrist anchor must translate, not rescale or rotate, the
+// driver device pose in every mode. Bone-local transforms remain unchanged.
+static void test_depth_anchor_translation() {
+    const float q[4] = {0.9238795f, 0.f, 0.38268343f, 0.f};
+    const float p1[3] = {0.1f, -0.2f, -0.4f};
+    const float p2[3] = {0.1f, -0.2f, -0.7f};
+    for (int hand = 0; hand < 2; ++hand) {
+        const auto& wrist = hand == 0 ? kOpenHandLeft[1] : kOpenHandRight[1];
+        for (const auto kind : {cbpp::HandDeviceKind::Buttons, cbpp::HandDeviceKind::Curl, cbpp::HandDeviceKind::Full}) {
+            const auto a = cbpp::ComposeHandDeviceTransform(hand, kind, p1, q, wrist.pos, wrist.rot);
+            const auto b = cbpp::ComposeHandDeviceTransform(hand, kind, p2, q, wrist.pos, wrist.rot);
+            for (int j=0; j<3; ++j)
+                Check(std::abs((b.position[j]-a.position[j])-(p2[j]-p1[j])) < 1e-6f,
+                      "depth anchor translation survives driver composition");
+            for (int j=0; j<4; ++j)
+                Check(std::abs(a.rotation[j]-b.rotation[j]) < 1e-6f,
+                      "depth anchor does not alter device orientation");
+        }
+    }
+    std::puts("== PASS depth anchor translation across all hand modes");
+}
+
 static void test_partial_skeleton_properties() {
     for (int hand = 0; hand < 2; ++hand) {
         cbpp::ControllerInput state;
@@ -518,6 +540,7 @@ static void Run() {
     test_component_sets_and_edges();
     test_ownership_and_full_suppression();
     test_controller_pose_carries_wrist_rotation();
+    test_depth_anchor_translation();
     test_partial_skeleton_properties();
     test_raw_pose_parity_and_forward_skeleton();
     std::puts("ALL CONTROLLER INPUT TESTS PASS");

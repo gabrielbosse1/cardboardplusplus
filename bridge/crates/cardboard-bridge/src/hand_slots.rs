@@ -18,6 +18,10 @@ pub struct TrackedHand {
     pub hand_id: u8,
     pub landmarks: [Landmark; 21],
     pub world_landmarks: [Landmark; 21],
+    /// Same-frame unfiltered pair for perspective fitting. Mixing the
+    /// smoothed wrist / world shape with raw image MCPs creates lag bias.
+    pub depth_image: [Landmark; 21],
+    pub depth_world: [Landmark; 21],
     /// Smoothed palm normal (world-landmark space) for the orientation math.
     pub palm: [f32; 3],
 }
@@ -620,6 +624,8 @@ impl HandSlots {
                 hand_id: s as u8,
                 landmarks: image,
                 world_landmarks: world,
+                depth_image: det.landmarks,
+                depth_world: det.world_landmarks,
                 palm: slot.smooth_palm,
             });
         }
@@ -677,6 +683,21 @@ mod tests {
             handedness: handedness.to_string(),
             score: 0.9,
         }
+    }
+
+    #[test]
+    fn depth_pair_is_from_same_unsmoothed_detection() {
+        let mut slots = HandSlots::new();
+        slots.update(&[det(0.3,0.5,"Left")]);
+        let mut next = det(0.4,0.5,"Left");
+        next.landmarks[5].x = 0.42;
+        next.world_landmarks[9].x = 0.02;
+        let (out,_) = slots.update(&[next]);
+        assert_eq!(out.len(),1);
+        assert_eq!(out[0].depth_image[0].x,0.4);
+        assert_eq!(out[0].depth_image[5].x,0.42);
+        assert_eq!(out[0].depth_world[9].x,0.02);
+        assert!(out[0].landmarks[0].x < 0.4);
     }
 
     #[test]

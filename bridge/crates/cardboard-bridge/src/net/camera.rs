@@ -58,6 +58,7 @@ pub fn spawn(
     }
     if let Ok(mut s) = state.lock() {
         s.push_log(format!("camera listener on udp {CAMERA_PORT}"));
+        s.push_log("hand depth: approximate (assumed camera FOV and MediaPipe model scale; not calibrated)".into());
     }
     let (tx, rx) = mpsc::sync_channel::<DetectJob>(DETECT_QUEUE);
     // Inference runs on its OWN thread: MediaPipe blocks for 12-28 ms per
@@ -255,6 +256,7 @@ fn inference_loop(
     // Stable hand slots: sides never flicker, labels only vote on swaps.
     let mut slots = crate::hand_slots::HandSlots::new();
     let input_epoch = Instant::now();
+    let mut depth_filters = [crate::hand_depth::DepthFilter::default(), crate::hand_depth::DepthFilter::default()];
     let session = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_nanos() as u64).unwrap_or(1);
     let mut inputs = crate::input_eval::Evaluator::new(session);
     let mut last_respawn: Option<Instant> = None;
@@ -435,6 +437,12 @@ fn inference_loop(
                         prev,
                     );
                     *prev = bones.map(|b| b.orientation);
+                    // Only replace the wrist anchor. Finger reconstruction and
+                    // the /pose/raw correction below remain exactly as before.
+                    let k = crate::hand_depth::Intrinsics::LEGACY;
+                    let depth = crate::hand_depth::estimate(&hand.depth_image, &hand.depth_world, k);
+                    let filtered = depth_filters[hand_id].update(depth, input_epoch.elapsed().as_secs_f64());
+                    bones[0].position = k.wrist_openvr(hand.landmarks[0], filtered);
                     // Tracking-space /pose/raw device pose is composed here so
                     // driver variants consume a unified controller base pose.
                     crate::ovr_bones::apply_head_pose(&mut bones, head_quat, hand_id == 1);
@@ -448,6 +456,7 @@ fn inference_loop(
                         static LOG_CNT: AtomicU64 = AtomicU64::new(0);
                         let n = LOG_CNT.fetch_add(1, Ordering::Relaxed);
                         if n % 30 == 0 {
+                            crate::debug_log!(&state, "[depth] hand={hand_id} estimate={depth:?} filtered={filtered:.3}m (assumed FOV/model scale; not calibrated)");
                             let w = &hand.world_landmarks;
                             let wr = w[0];
                             let tip = w[12];

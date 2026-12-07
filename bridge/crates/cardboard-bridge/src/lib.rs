@@ -11,6 +11,7 @@ pub mod core;
 pub mod gestures;
 pub mod input_eval;
 pub mod hand_overlay;
+pub mod hand_depth;
 pub mod hand_slots;
 pub mod net;
 pub mod net_monitor;

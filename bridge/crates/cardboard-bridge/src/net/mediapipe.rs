@@ -10,7 +10,8 @@ pub struct Landmark {
     pub z: f32,
 }
 /// One tracked hand: 21 MediaPipe landmarks (image space) plus 21 world
-/// landmarks (meters, camera-relative) and the hand identity / confidence.
+/// landmarks (model-estimated meters, hand-centered and camera-oriented),
+/// plus the hand identity / handedness confidence. No absolute translation.
 /// Produced per camera frame by detect().
 #[derive(Debug, Clone)]
 pub struct DetectedHand {

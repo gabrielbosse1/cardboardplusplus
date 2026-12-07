@@ -755,9 +755,10 @@ const RAW_WRIST_QUAT_RIGHT: [f32; 4] = [0.0551466, 0.0786082, -0.9202793, 0.3792
 
 /// Compute OpenVR bones from MediaPipe landmarks.
 ///
-/// `world_landmarks` are metric landmarks from MediaPipe (wrist-relative).
-/// `image_landmarks` are normalized [0,1] image coordinates used to recover
-/// the wrist's absolute position in camera space via a pinhole model.
+/// `world_landmarks` are MediaPipe's model-estimated hand-centered landmarks;
+/// their offsets are used for the local skeleton, not an absolute position.
+/// `image_landmarks` are normalized [0,1]. Standalone callers receive the
+/// legacy nominal anchor; the live pipeline replaces it before head composition.
 /// `is_right_hand` selects Valve's left or right bind-pose tables.
 ///
 /// Bone orientations are bind+delta: Valve's GLB bind quat pre-multiplied by
@@ -879,9 +880,9 @@ pub fn compute_world_bones_with_palm(
     });
     let w = lm[WRIST];
 
-    // Depth is fixed: apparent-size depth estimation proved too noisy
-    // (MediaPipe image z barely moves with distance and the span signal
-    // jumps frame to frame). Typical phone at arm's length.
+    // Legacy nominal anchor for standalone callers and fallback. The live
+    // inference loop replaces this with its filtered palm-based estimate
+    // before apply_head_pose. Keep the old projection for API compatibility.
     let wrist_img = &image_landmarks[0];
     let depth = 0.50_f32;
 
