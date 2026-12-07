@@ -1,4 +1,4 @@
-import { UiScale, BridgeState } from "state.slint";
+import { BridgeState } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
 import { ActionButton } from "widgets.slint";
@@ -30,7 +30,7 @@ export component AlertPopup inherits Window {
             Text {
                 text: I18n.alert-title(BridgeState.alert-kind);
                 color: Theme.text-primary;
-                font-size: 15px * UiScale.factor;
+                font-size: 15px * BridgeState.ui-scale-factor;
                 font-weight: 700;
                 wrap: word-wrap;
                 horizontal-stretch: 1;
@@ -40,14 +40,14 @@ export component AlertPopup inherits Window {
         Text {
             text: I18n.alert-body(BridgeState.alert-kind);
             color: Theme.text-secondary;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             wrap: word-wrap;
             vertical-stretch: 1;
         }
         if BridgeState.alert-detail != "" : Text {
             text: BridgeState.alert-detail;
             color: Theme.text-muted;
-            font-size: 11px * UiScale.factor;
+            font-size: 11px * BridgeState.ui-scale-factor;
             font-family: Theme.font-mono;
             wrap: word-wrap;
         }

@@ -209,14 +209,13 @@ fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
     Box::leak(Box::new(ui));
 }
 
-/// Keeps the UI scale factor (the `UiScale.factor` Slint global, which the
+/// Keeps the UI scale factor (the `BridgeState.ui-scale-factor` Slint global, which the
 /// font sizes are bound to) in sync with the live window width so text scales
 /// with the window instead of reflowing onto extra lines. Slint 1.17 cannot
 /// derive a dimensionless ratio from `root.width` (no length/length division),
 /// so the factor is computed here from the physical window size and the DPI
 /// scale factor. The timer is leaked: it runs for the whole event loop.
 fn start_ui_scale_tracker(ui: &MainWindow) {
-    use slint::Global;
     let weak = ui.as_weak();
     let timer = Box::leak(Box::new(slint::Timer::default()));
     timer.start(
@@ -229,7 +228,7 @@ fn start_ui_scale_tracker(ui: &MainWindow) {
             if scale > 0.0 {
                 let logical_width = window.size().width as f32 / scale;
                 let factor = (logical_width / 1180.0).clamp(0.82, 1.15);
-                ui.global::<UiScale>().set_factor(factor);
+                ui.global::<BridgeState>().set_ui_scale_factor(factor);
             }
         },
     );

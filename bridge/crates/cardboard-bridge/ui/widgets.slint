@@ -1,4 +1,4 @@
-import { UiScale, BridgeState, SettingsRowModel } from "state.slint";
+import { BridgeState, SettingsRowModel } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
 
@@ -18,7 +18,7 @@ export component SectionHeader inherits VerticalLayout {
         Text {
             text: root.title;
             color: Theme.text-primary;
-            font-size: 13px * UiScale.factor;
+            font-size: 13px * BridgeState.ui-scale-factor;
             font-weight: 600;
             vertical-alignment: center;
             horizontal-stretch: 1;
@@ -30,7 +30,7 @@ export component SectionHeader inherits VerticalLayout {
     if root.subtitle != "" : Text {
         text: root.subtitle;
         color: Theme.text-secondary;
-        font-size: 12px * UiScale.factor;
+        font-size: 12px * BridgeState.ui-scale-factor;
         wrap: word-wrap;
     }
 }
@@ -89,7 +89,7 @@ export component DisclosureHeader inherits Rectangle {
         Text {
             text: root.title;
             color: Theme.text-primary;
-            font-size: 13px * UiScale.factor;
+            font-size: 13px * BridgeState.ui-scale-factor;
             font-weight: 600;
             vertical-alignment: center;
         }
@@ -97,7 +97,7 @@ export component DisclosureHeader inherits Rectangle {
         if root.summary != "" : Text {
             text: root.summary;
             color: Theme.text-muted;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             font-family: Theme.font-mono;
             vertical-alignment: center;
         }
@@ -133,7 +133,7 @@ export component StateTag inherits Rectangle {
              : root.tone == "err" ? Theme.err
              : root.tone == "accent" ? Theme.accent
              : Theme.text-secondary;
-        font-size: 11px * UiScale.factor;
+        font-size: 11px * BridgeState.ui-scale-factor;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -178,7 +178,7 @@ export component InlineBanner inherits Rectangle {
         Text {
             text: root.text;
             color: Theme.text-primary;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             wrap: word-wrap;
             horizontal-stretch: 1;
             vertical-alignment: center;
@@ -240,7 +240,7 @@ export component ActionButton inherits Rectangle {
         color: !root.enabled ? Theme.text-disabled
              : root.primary ? Theme.on-accent
              : Theme.text-primary;
-        font-size: 12px * UiScale.factor;
+        font-size: 12px * BridgeState.ui-scale-factor;
         font-weight: root.primary ? 600 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -279,7 +279,7 @@ export component ThemedField inherits Rectangle {
         single-line: true;
         vertical-alignment: center;
         color: root.enabled ? Theme.text-primary : Theme.text-disabled;
-        font-size: 12px * UiScale.factor;
+        font-size: 12px * BridgeState.ui-scale-factor;
         font-family: Theme.font-mono;
         selection-background-color: Theme.accent;
         selection-foreground-color: Theme.on-accent;
@@ -399,7 +399,7 @@ export component SegmentOption inherits Rectangle {
         color: root.active ? Theme.on-accent
              : !root.enabled ? Theme.text-disabled
              : Theme.text-primary;
-        font-size: 12px * UiScale.factor;
+        font-size: 12px * BridgeState.ui-scale-factor;
         font-weight: root.active ? 600 : 500;
         vertical-alignment: center;
         horizontal-alignment: center;
@@ -502,14 +502,14 @@ export component ToggleRow inherits VerticalLayout {
             Text {
                 text: root.label;
                 color: root.enabled ? Theme.text-primary : Theme.text-disabled;
-                font-size: 13px * UiScale.factor;
+                font-size: 13px * BridgeState.ui-scale-factor;
                 font-weight: 500;
                 wrap: word-wrap;
             }
             if root.description != "" : Text {
                 text: root.description;
                 color: Theme.text-secondary;
-                font-size: 12px * UiScale.factor;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 wrap: word-wrap;
             }
         }
@@ -545,14 +545,14 @@ export component StepperRow inherits HorizontalLayout {
         Text {
             text: root.label;
             color: root.enabled ? Theme.text-primary : Theme.text-disabled;
-            font-size: 13px * UiScale.factor;
+            font-size: 13px * BridgeState.ui-scale-factor;
             font-weight: 500;
             wrap: word-wrap;
         }
         if root.description != "" : Text {
             text: root.description;
             color: Theme.text-secondary;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             wrap: word-wrap;
         }
     }
@@ -581,7 +581,7 @@ export component StepperRow inherits HorizontalLayout {
                     height: 100%;
                     text: root.unit == "" ? (root.value + "") : (root.value + " " + root.unit);
                     color: root.enabled ? Theme.text-primary : Theme.text-disabled;
-                    font-size: 12px * UiScale.factor;
+                    font-size: 12px * BridgeState.ui-scale-factor;
                     font-weight: 600;
                     font-family: Theme.font-mono;
                     vertical-alignment: center;
@@ -634,7 +634,7 @@ export component SchemaSettingRow inherits VerticalLayout {
             Text {
                 text: root.display-label;
                 color: root.setting.editable || root.setting.read-only ? Theme.text-primary : Theme.text-secondary;
-                font-size: 13px * UiScale.factor;
+                font-size: 13px * BridgeState.ui-scale-factor;
                 font-weight: 500;
                 wrap: word-wrap;
             }
@@ -662,13 +662,13 @@ export component SchemaSettingRow inherits VerticalLayout {
             if root.display-desc != "" && !root.hide-desc : Text {
                 text: root.display-desc;
                 color: Theme.text-secondary;
-                font-size: 12px * UiScale.factor;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 wrap: word-wrap;
             }
             if root.setting.depends-note != "" : Text {
                 text: root.setting.depends-note;
                 color: Theme.warn;
-                font-size: 11px * UiScale.factor;
+                font-size: 11px * BridgeState.ui-scale-factor;
                 wrap: word-wrap;
             }
         }
@@ -679,7 +679,7 @@ export component SchemaSettingRow inherits VerticalLayout {
             if root.setting.read-only : Text {
                 text: root.setting.effective;
                 color: Theme.text-primary;
-                font-size: 12px * UiScale.factor;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 font-weight: 600;
                 font-family: Theme.font-mono;
                 horizontal-alignment: right;
@@ -756,7 +756,7 @@ export component SchemaSettingRow inherits VerticalLayout {
                 color: opt.current ? Theme.on-accent
                      : !(root.setting.editable && opt.supported) ? Theme.text-disabled
                      : Theme.text-primary;
-                font-size: 11px * UiScale.factor;
+                font-size: 11px * BridgeState.ui-scale-factor;
                 font-weight: opt.current ? 600 : 500;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -770,7 +770,7 @@ export component SchemaSettingRow inherits VerticalLayout {
     if root.setting.pending && root.setting.effective != "" : Text {
         text: I18n.current-prefix + root.setting.effective;
         color: Theme.text-muted;
-        font-size: 11px * UiScale.factor;
+        font-size: 11px * BridgeState.ui-scale-factor;
         font-family: Theme.font-mono;
     }
 
@@ -778,7 +778,7 @@ export component SchemaSettingRow inherits VerticalLayout {
     if root.setting.kind == "enum" && root.setting.options-note != "" : Text {
         text: root.setting.options-note;
         color: Theme.text-muted;
-        font-size: 11px * UiScale.factor;
+        font-size: 11px * BridgeState.ui-scale-factor;
         wrap: word-wrap;
     }
 }
@@ -800,14 +800,14 @@ export component OfflineSettingRow inherits HorizontalLayout {
         Text {
             text: root.label;
             color: Theme.text-muted;
-            font-size: 13px * UiScale.factor;
+            font-size: 13px * BridgeState.ui-scale-factor;
             font-weight: 500;
             wrap: word-wrap;
         }
         if root.description != "" : Text {
             text: root.description;
             color: Theme.text-disabled;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             wrap: word-wrap;
         }
     }
@@ -831,7 +831,7 @@ export component TelemetryCell inherits VerticalLayout {
     Text {
         text: root.label;
         color: Theme.text-muted;
-        font-size: 11px * UiScale.factor;
+        font-size: 11px * BridgeState.ui-scale-factor;
         font-weight: 500;
         overflow: elide;
     }
@@ -841,7 +841,7 @@ export component TelemetryCell inherits VerticalLayout {
              : root.tone == "warn" ? Theme.warn
              : root.tone == "err" ? Theme.err
              : Theme.text-primary;
-        font-size: 13px * UiScale.factor;
+        font-size: 13px * BridgeState.ui-scale-factor;
         font-weight: 700;
         font-family: Theme.font-mono;
         overflow: elide;

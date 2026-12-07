@@ -1,6 +1,6 @@
 import { ScrollView, LineEdit } from "std-widgets.slint";
 import { Dropdown } from "dropdown.slint";
-import { BridgeState, UiScale } from "state.slint";
+import { BridgeState } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
 import {
@@ -240,7 +240,7 @@ component BindingRow inherits Rectangle {
         Text {
             text: root.label;
             color: root.skeleton-locked ? Theme.text-disabled : Theme.text-primary;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             font-weight: 600;
             vertical-alignment: center;
         }
@@ -248,7 +248,7 @@ component BindingRow inherits Rectangle {
         Text {
             text: root.summary-text;
             color: root.skeleton-locked ? Theme.text-disabled : root.is-bound ? Theme.text-secondary : Theme.text-muted;
-            font-size: 11px * UiScale.factor;
+            font-size: 11px * BridgeState.ui-scale-factor;
             font-family: Theme.font-mono;
             vertical-alignment: center;
             overflow: elide;
@@ -328,7 +328,7 @@ component HandBindingsColumn inherits VerticalLayout {
     Text {
         text: root.heading;
         color: Theme.text-primary;
-        font-size: 13px * UiScale.factor;
+        font-size: 13px * BridgeState.ui-scale-factor;
         font-weight: 600;
     }
 
@@ -374,7 +374,7 @@ export component InputInfoTip inherits Rectangle {
             Text {
                 text: I18n.input-info-label;
                 color: Theme.text-primary;
-                font-size: 12px * UiScale.factor;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 font-weight: 600;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -384,7 +384,7 @@ export component InputInfoTip inherits Rectangle {
         Text {
             text: I18n.input-full-info;
             color: Theme.text-secondary;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             wrap: word-wrap;
         }
     }
@@ -406,7 +406,7 @@ component CmStepper inherits HorizontalLayout {
         Text {
             text: I18n.cond-max-dist;
             color: Theme.text-primary;
-            font-size: 13px * UiScale.factor;
+            font-size: 13px * BridgeState.ui-scale-factor;
             font-weight: 500;
             wrap: word-wrap;
         }
@@ -436,7 +436,7 @@ component CmStepper inherits HorizontalLayout {
                     height: 100%;
                     text: Math.floor(root.value / 10) + "." + Math.mod(root.value, 10) + " cm";
                     color: Theme.text-primary;
-                    font-size: 12px * UiScale.factor;
+                    font-size: 12px * BridgeState.ui-scale-factor;
                     font-weight: 600;
                     font-family: Theme.font-mono;
                     vertical-alignment: center;
@@ -498,7 +498,7 @@ component ConditionEditor inherits VerticalLayout {
     if root.kind == 0 || root.kind == 6 || root.kind == 7 || root.kind == 8 : Text {
         text: I18n.cond-dist-hint;
         color: Theme.text-muted;
-        font-size: 11px * UiScale.factor;
+        font-size: 11px * BridgeState.ui-scale-factor;
     }
 }
 
@@ -575,7 +575,7 @@ export component GestureEditor inherits Rectangle {
                             ? root.target-names[BridgeState.sel-target]
                             : BridgeState.target-name(BridgeState.sel-target));
                     color: Theme.text-primary;
-                    font-size: 13px * UiScale.factor;
+                    font-size: 13px * BridgeState.ui-scale-factor;
                     font-weight: 600;
                 }
             }
@@ -591,7 +591,7 @@ export component GestureEditor inherits Rectangle {
         Text {
             text: I18n.editor-all-must-hold;
             color: Theme.text-secondary;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             font-weight: 600;
         }
 
@@ -626,7 +626,7 @@ export component GestureEditor inherits Rectangle {
         Text {
             text: I18n.editor-alternative;
             color: Theme.text-secondary;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             font-weight: 600;
         }
 
@@ -639,7 +639,7 @@ export component GestureEditor inherits Rectangle {
         Rectangle { height: 6px; }
         Divider {}
         SectionHeader {title: I18n.input-options;}
-        Text {text:I18n.input-source;color:Theme.text-secondary;font-size: 12px * UiScale.factor;}
+        Text {text:I18n.input-source;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;}
         Dropdown {
             items:BridgeState.input-sources;current-index:BridgeState.sel-source+1;
             accessible-name:I18n.input-source;
@@ -716,7 +716,7 @@ export component ControlsPage inherits ScrollView {
 
                 SectionHeader {title:I18n.input-title;subtitle:I18n.bindings-locked;}
                 HorizontalLayout {spacing:10px;
-                    Text {text:I18n.input-preset;color:Theme.text-secondary;font-size: 12px * UiScale.factor;vertical-alignment:center;}
+                    Text {text:I18n.input-preset;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;vertical-alignment:center;}
                     Dropdown {
                         items:BridgeState.input-preset-options;
                         current-index:BridgeState.input-preset-index;
@@ -733,12 +733,12 @@ export component ControlsPage inherits ScrollView {
                     ActionButton {text:I18n.input-preset-export;clicked=>{BridgeState.input-preset-export();}}
                     ActionButton {text:I18n.input-preset-import;clicked=>{BridgeState.input-preset-import();}}
                 }
-                Text {text:I18n.input-preset-hint;color:Theme.text-secondary;font-size: 12px * UiScale.factor;wrap:word-wrap;}
+                Text {text:I18n.input-preset-hint;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
                 DisclosureHeader { title:I18n.joystick-title; open <=> root.stick-settings-open; }
                 if root.stick-settings-open : VerticalLayout {
                     spacing: 8px;
-                    Text {text:I18n.joystick-hint;color:Theme.text-secondary;font-size: 12px * UiScale.factor;wrap:word-wrap;}
-                    Text {text:I18n.joystick-clutch;color:Theme.text-secondary;font-size: 12px * UiScale.factor;}
+                    Text {text:I18n.joystick-hint;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
+                    Text {text:I18n.joystick-clutch;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;}
                     Dropdown {
                         items: [
                             {id:"0",label:"",detail:"",enabled:true},
@@ -788,7 +788,7 @@ export component ControlsPage inherits ScrollView {
                     checked <=> BridgeState.input-full;
                     toggled(b)=>{BridgeState.input-info-open=false;BridgeState.input-info-pinned=false;BridgeState.input-capabilities(BridgeState.input-capacitive,b);}}
                 }
-                Text {text:I18n.input-full-desc;color:Theme.text-secondary;font-size: 12px * UiScale.factor;wrap:word-wrap;}
+                Text {text:I18n.input-full-desc;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
                 if BridgeState.input-conflict : InlineBanner {text:I18n.input-conflict;tone:"warn";}
                 if BridgeState.settings-status != "ready" : InlineBanner {text:I18n.input-offline;tone:"info";}
                 if BridgeState.input-error != "" : InlineBanner {text:BridgeState.input-error;tone:"err";}
@@ -843,8 +843,8 @@ export component ControlsPage inherits ScrollView {
                         }
                     }
                 }
-                Text {text:BridgeState.input-tracked ? I18n.input-live : I18n.input-waiting;color:Theme.text-secondary;font-size: 12px * UiScale.factor;wrap:word-wrap;}
-                Text {text:I18n.input-diagram-hint;color:Theme.text-secondary;font-size: 11px * UiScale.factor;wrap:word-wrap;}
+                Text {text:BridgeState.input-tracked ? I18n.input-live : I18n.input-waiting;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
+                Text {text:I18n.input-diagram-hint;color:Theme.text-secondary;font-size: 11px * BridgeState.ui-scale-factor;wrap:word-wrap;}
 
                 HorizontalLayout {
                     spacing: 14px;

@@ -8,7 +8,7 @@
 //
 // Usage: pass the full settings-rows array plus the two row ids; the
 // nested `for`/`if` resolves the pair (Slint cannot index models by id).
-import { UiScale, BridgeState, SettingsRowModel } from "state.slint";
+import { BridgeState, SettingsRowModel } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
 import { StateTag, ThemedField, ActionButton } from "widgets.slint";
@@ -172,7 +172,7 @@ component ResolutionControlInner inherits VerticalLayout {
                 height: 100%;
                 text: root.matched-label();
                 color: root.editable ? Theme.text-primary : Theme.text-disabled;
-                font-size: 12px * UiScale.factor;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -226,7 +226,7 @@ component ResolutionControlInner inherits VerticalLayout {
                                 height: 100%;
                                 text: p.label;
                                 color: Theme.text-primary;
-                                font-size: 12px * UiScale.factor;
+                                font-size: 12px * BridgeState.ui-scale-factor;
                                 font-family: Theme.font-mono;
                                 vertical-alignment: center;
                                 overflow: elide;
@@ -278,7 +278,7 @@ component ResolutionControlInner inherits VerticalLayout {
         Text {
             text: "×";
             color: Theme.text-secondary;
-            font-size: 13px * UiScale.factor;
+            font-size: 13px * BridgeState.ui-scale-factor;
             vertical-alignment: center;
         }
 
@@ -315,13 +315,13 @@ component ResolutionControlInner inherits VerticalLayout {
     if root.any-pending : Text {
         text: I18n.current-prefix + root.row-w.effective + "×" + root.row-h.effective;
         color: Theme.text-secondary;
-        font-size: 11px * UiScale.factor;
+        font-size: 11px * BridgeState.ui-scale-factor;
     }
 
     if root.error-text != "" : Text {
         text: root.error-text;
         color: Theme.err;
-        font-size: 11px * UiScale.factor;
+        font-size: 11px * BridgeState.ui-scale-factor;
     }
 
     // Dropdown label: matched preset, else "Custom: W×H" from committed

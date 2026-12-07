@@ -1,4 +1,4 @@
-import { UiScale, BridgeState, ChoiceItem } from "state.slint";
+import { BridgeState, ChoiceItem } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
 import { AudioText } from "i18n_audio.slint";
@@ -19,13 +19,13 @@ component SettingRow inherits HorizontalLayout {
         Text {
             text: root.label;
             color: Theme.text-primary;
-            font-size: 13px * UiScale.factor;
+            font-size: 13px * BridgeState.ui-scale-factor;
             font-weight: 500;
         }
         Text {
             text: root.description;
             color: Theme.text-secondary;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             wrap: word-wrap;
         }
     }
@@ -52,7 +52,7 @@ component StatusLine inherits HorizontalLayout {
         horizontal-stretch: 1;
         text: root.text;
         color: Theme.text-secondary;
-        font-size: 12px * UiScale.factor;
+        font-size: 12px * BridgeState.ui-scale-factor;
         wrap: word-wrap;
     }
 }
@@ -178,7 +178,7 @@ export component AudioSection inherits VerticalLayout {
         if BridgeState.virtual-mic-name != "" : Text {
             text: I18n.virtual-mic-prefix + BridgeState.virtual-mic-name;
             color: Theme.text-muted;
-            font-size: 11px * UiScale.factor;
+            font-size: 11px * BridgeState.ui-scale-factor;
             font-family: Theme.font-mono;
             overflow: elide;
         }
@@ -212,7 +212,7 @@ export component AudioSection inherits VerticalLayout {
     if !BridgeState.net-metrics-fresh : Text {
         text: I18n.net-no-data;
         color: Theme.text-muted;
-        font-size: 12px * UiScale.factor;
+        font-size: 12px * BridgeState.ui-scale-factor;
     }
 
     if BridgeState.net-metrics-fresh : VerticalLayout {
@@ -233,7 +233,7 @@ export component AudioSection inherits VerticalLayout {
         Text {
             text: BridgeState.net-headroom-note + " · " + AudioText.chart-gap-note;
             color: Theme.text-muted;
-            font-size: 11px * UiScale.factor;
+            font-size: 11px * BridgeState.ui-scale-factor;
             wrap: word-wrap;
         }
     }
@@ -249,7 +249,7 @@ export component AudioSection inherits VerticalLayout {
         Text {
             text: AudioText.diag-title;
             color: Theme.text-secondary;
-            font-size: 12px * UiScale.factor;
+            font-size: 12px * BridgeState.ui-scale-factor;
             font-weight: 600;
         }
         HorizontalLayout {
@@ -262,7 +262,7 @@ export component AudioSection inherits VerticalLayout {
         if BridgeState.diag-codec != "" : Text {
             text: BridgeState.diag-codec;
             color: Theme.text-muted;
-            font-size: 11px * UiScale.factor;
+            font-size: 11px * BridgeState.ui-scale-factor;
             font-family: Theme.font-mono;
             wrap: word-wrap;
         }

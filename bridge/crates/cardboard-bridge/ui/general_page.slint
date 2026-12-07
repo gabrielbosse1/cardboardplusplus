@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { UiScale, BridgeState } from "state.slint";
+import { BridgeState } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
 import {
@@ -72,13 +72,13 @@ export component GeneralPage inherits ScrollView {
                         Text {
                             text: I18n.general-title;
                             color: Theme.text-primary;
-                            font-size: 18px * UiScale.factor;
+                            font-size: 18px * BridgeState.ui-scale-factor;
                             font-weight: 600;
                         }
                         Text {
                             text: I18n.about-line;
                             color: Theme.text-muted;
-                            font-size: 11px * UiScale.factor;
+                            font-size: 11px * BridgeState.ui-scale-factor;
                             wrap: word-wrap;
                         }
 
@@ -97,13 +97,13 @@ export component GeneralPage inherits ScrollView {
                                 Text {
                                     text: I18n.theme-label;
                                     color: Theme.text-primary;
-                                    font-size: 13px * UiScale.factor;
+                                    font-size: 13px * BridgeState.ui-scale-factor;
                                     font-weight: 500;
                                 }
                                 Text {
                                     text: I18n.theme-desc;
                                     color: Theme.text-secondary;
-                                    font-size: 12px * UiScale.factor;
+                                    font-size: 12px * BridgeState.ui-scale-factor;
                                     wrap: word-wrap;
                                 }
                             }
@@ -138,13 +138,13 @@ export component GeneralPage inherits ScrollView {
                                 Text {
                                     text: I18n.language-label;
                                     color: Theme.text-primary;
-                                    font-size: 13px * UiScale.factor;
+                                    font-size: 13px * BridgeState.ui-scale-factor;
                                     font-weight: 500;
                                 }
                                 Text {
                                     text: I18n.language-desc;
                                     color: Theme.text-secondary;
-                                    font-size: 12px * UiScale.factor;
+                                    font-size: 12px * BridgeState.ui-scale-factor;
                                     wrap: word-wrap;
                                 }
                             }
@@ -193,7 +193,7 @@ export component GeneralPage inherits ScrollView {
                                     Text {
                                         text: I18n.driver-install-label;
                                         color: Theme.text-primary;
-                                        font-size: 13px * UiScale.factor;
+                                        font-size: 13px * BridgeState.ui-scale-factor;
                                         font-weight: 500;
                                         vertical-alignment: center;
                                     }
@@ -210,14 +210,14 @@ export component GeneralPage inherits ScrollView {
                                 if BridgeState.steamvr-note != "" : Text {
                                     text: BridgeState.steamvr-note;
                                     color: Theme.text-muted;
-                                    font-size: 11px * UiScale.factor;
+                                    font-size: 11px * BridgeState.ui-scale-factor;
                                     font-family: Theme.font-mono;
                                     wrap: word-wrap;
                                 }
                                 if BridgeState.install-note != "" : Text {
                                     text: BridgeState.install-note;
                                     color: Theme.text-secondary;
-                                    font-size: 12px * UiScale.factor;
+                                    font-size: 12px * BridgeState.ui-scale-factor;
                                     wrap: word-wrap;
                                 }
                             }
@@ -255,13 +255,13 @@ export component GeneralPage inherits ScrollView {
                                 Text {
                                     text: I18n.phone-setup-label;
                                     color: Theme.text-primary;
-                                    font-size: 13px * UiScale.factor;
+                                    font-size: 13px * BridgeState.ui-scale-factor;
                                     font-weight: 500;
                                 }
                                 Text {
                                     text: I18n.phone-setup-desc;
                                     color: Theme.text-secondary;
-                                    font-size: 12px * UiScale.factor;
+                                    font-size: 12px * BridgeState.ui-scale-factor;
                                     wrap: word-wrap;
                                 }
                             }
@@ -285,13 +285,13 @@ export component GeneralPage inherits ScrollView {
                                 Text {
                                     text: I18n.wizard-reopen-label;
                                     color: Theme.text-primary;
-                                    font-size: 13px * UiScale.factor;
+                                    font-size: 13px * BridgeState.ui-scale-factor;
                                     font-weight: 500;
                                 }
                                 Text {
                                     text: I18n.wizard-reopen-desc;
                                     color: Theme.text-secondary;
-                                    font-size: 12px * UiScale.factor;
+                                    font-size: 12px * BridgeState.ui-scale-factor;
                                     wrap: word-wrap;
                                 }
                             }
@@ -380,13 +380,13 @@ export component GeneralPage inherits ScrollView {
                                 Text {
                                     text: I18n.phone-uplink-label;
                                     color: Theme.text-secondary;
-                                    font-size: 12px * UiScale.factor;
+                                    font-size: 12px * BridgeState.ui-scale-factor;
                                     horizontal-stretch: 1;
                                 }
                                 Text {
                                     text: BridgeState.phone-ip + " · " + BridgeState.packets-total + " pkts · " + BridgeState.gyro-fps + " Hz";
                                     color: Theme.text-primary;
-                                    font-size: 12px * UiScale.factor;
+                                    font-size: 12px * BridgeState.ui-scale-factor;
                                     font-family: Theme.font-mono;
                                 }
                             }
@@ -396,7 +396,7 @@ export component GeneralPage inherits ScrollView {
                                 Text {
                                     text: I18n.imu-sensors-label;
                                     color: Theme.text-secondary;
-                                    font-size: 12px * UiScale.factor;
+                                    font-size: 12px * BridgeState.ui-scale-factor;
                                 }
                                 Rectangle {
                                     border-radius: Theme.radius-md;
@@ -409,21 +409,21 @@ export component GeneralPage inherits ScrollView {
                                         Text {
                                             text: "gyro  (" + BridgeState.gyro-x + ", " + BridgeState.gyro-y + ", " + BridgeState.gyro-z + ")";
                                             color: Theme.text-primary;
-                                            font-size: 11px * UiScale.factor;
+                                            font-size: 11px * BridgeState.ui-scale-factor;
                                             font-family: Theme.font-mono;
                                             horizontal-stretch: 1;
                                         }
                                         Text {
                                             text: "accel (" + BridgeState.accel-x + ", " + BridgeState.accel-y + ", " + BridgeState.accel-z + ")";
                                             color: Theme.text-primary;
-                                            font-size: 11px * UiScale.factor;
+                                            font-size: 11px * BridgeState.ui-scale-factor;
                                             font-family: Theme.font-mono;
                                             horizontal-stretch: 1;
                                         }
                                         Text {
                                             text: "mag   (" + BridgeState.mag-x + ", " + BridgeState.mag-y + ", " + BridgeState.mag-z + ")";
                                             color: Theme.text-primary;
-                                            font-size: 11px * UiScale.factor;
+                                            font-size: 11px * BridgeState.ui-scale-factor;
                                             font-family: Theme.font-mono;
                                             horizontal-stretch: 1;
                                         }
@@ -437,7 +437,7 @@ export component GeneralPage inherits ScrollView {
                                 Text {
                                     text: I18n.bridge-log-label;
                                     color: Theme.text-secondary;
-                                    font-size: 12px * UiScale.factor;
+                                    font-size: 12px * BridgeState.ui-scale-factor;
                                 }
                                 Rectangle {
                                     height: 180px;
@@ -455,7 +455,7 @@ export component GeneralPage inherits ScrollView {
                                             width: parent.width - 20px;
                                             text: BridgeState.log-text;
                                             color: Theme.text-secondary;
-                                            font-size: 11px * UiScale.factor;
+                                            font-size: 11px * BridgeState.ui-scale-factor;
                                             font-family: Theme.font-mono;
                                             wrap: word-wrap;
                                         }

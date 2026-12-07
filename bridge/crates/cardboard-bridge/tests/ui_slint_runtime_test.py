@@ -662,7 +662,7 @@ def main():
         check(m is not None, f"heading {heading} must be a Text block")
         if m:
             check("color: Theme.text-primary;" in m.group(0)
-                  and "font-size: 13px * UiScale.factor;" in m.group(0)
+                  and "font-size: 13px * BridgeState.ui-scale-factor;" in m.group(0)
                   and "font-weight: 600;" in m.group(0),
                   f"{heading} heading style drifted: {m.group(0)!r}")
     for text, fps in ((stream_text, "BridgeState.preview-driver-fps"),
@@ -681,10 +681,10 @@ def main():
           "headset preview must letterbox its 16:9 frame")
     check("width: Math.min(parent.width, parent.height * root.cam-w / root.cam-h);" in hand_text,
           "camera preview must letterbox to the camera aspect")
-    check(re.search(r"Text\s*{\s*text:\s*I18n\.preview-toggle-label;[^}]*font-size:\s*12px\s*\*\s*UiScale\.factor;",
+    check(re.search(r"Text\s*{\s*text:\s*I18n\.preview-toggle-label;[^}]*font-size:\s*12px\s*\*\s*BridgeState\.ui-scale-factor;",
                     stream_text) is not None,
           "Stream preview toggle label must be 12px secondary")
-    check(re.search(r"Text\s*{\s*text:\s*I18n\.cam-overlay-toggle;[^}]*font-size:\s*12px\s*\*\s*UiScale\.factor;",
+    check(re.search(r"Text\s*{\s*text:\s*I18n\.cam-overlay-toggle;[^}]*font-size:\s*12px\s*\*\s*BridgeState\.ui-scale-factor;",
                     hand_text) is not None,
           "Hand camera toggle label must be 12px secondary")
     check("SwitchControl {" in stream_text and "SwitchControl {" in hand_text,

@@ -67,17 +67,15 @@ export struct SettingsRowModel {
     step-value: float,
 }
 
-// Window-responsive UI scale. Set by MainWindow from its own width so fonts,
-// paddings and row heights shrink or grow with the window instead of text
-// reflowing onto extra lines. Bridged to 1.0 at the design width (1180px)
-// and clamped so the UI never becomes unreadable or absurdly large.
-export global UiScale {
-    in-out property <float> factor: 1.0;
-}
-
+// Window-responsive UI scale (sub-property of BridgeState). Set by MainWindow
+// from its own width so fonts, paddings and row heights shrink or grow with
+// the window instead of text reflowing onto extra lines. 1.0 at the design
+// width (1180px), clamped so the UI never becomes unreadable or absurdly large.
 export global BridgeState {
     //Persisted UI appearance & localization preferences ("black" | "white", "en" | "pt-BR").
     in-out property <string> theme-name: "black";
+    // Live scale factor (1.0 = design size). Driven from Rust on window resize.
+    in-out property <float> ui-scale-factor: 1.0;
     in-out property <string> language: "en";
     callback set-theme(string);
     callback set-language(string);

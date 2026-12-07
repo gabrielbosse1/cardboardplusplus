@@ -1,4 +1,4 @@
-import { UiScale, BridgeState } from "state.slint";
+import { BridgeState } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
 import {
@@ -39,7 +39,7 @@ export component WizardWindow inherits Window {
             Text {
                 text: I18n.app-name;
                 color: Theme.text-primary;
-                font-size: 15px * UiScale.factor;
+                font-size: 15px * BridgeState.ui-scale-factor;
                 font-weight: 700;
                 vertical-alignment: center;
             }
@@ -104,14 +104,14 @@ export component WizardWindow inherits Window {
                 Text {
                     text: I18n.wiz-s0-title;
                     color: Theme.text-primary;
-                    font-size: 18px * UiScale.factor;
+                    font-size: 18px * BridgeState.ui-scale-factor;
                     font-weight: 700;
                     horizontal-alignment: center;
                 }
                 Text {
                     text: I18n.wiz-s0-body;
                     color: Theme.text-secondary;
-                    font-size: 13px * UiScale.factor;
+                    font-size: 13px * BridgeState.ui-scale-factor;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -126,20 +126,20 @@ export component WizardWindow inherits Window {
                 Text {
                     text: I18n.wiz-s1-title;
                     color: Theme.text-primary;
-                    font-size: 18px * UiScale.factor;
+                    font-size: 18px * BridgeState.ui-scale-factor;
                     font-weight: 700;
                 }
                 Text {
                     text: I18n.wiz-s1-body;
                     color: Theme.text-secondary;
-                    font-size: 13px * UiScale.factor;
+                    font-size: 13px * BridgeState.ui-scale-factor;
                     wrap: word-wrap;
                 }
 
                 if BridgeState.steamvr-note != "" : Text {
                     text: BridgeState.steamvr-note;
                     color: Theme.text-muted;
-                    font-size: 11px * UiScale.factor;
+                    font-size: 11px * BridgeState.ui-scale-factor;
                     font-family: Theme.font-mono;
                     wrap: word-wrap;
                 }
@@ -185,7 +185,7 @@ export component WizardWindow inherits Window {
                 if BridgeState.install-note != "" : Text {
                     text: BridgeState.install-note;
                     color: Theme.text-secondary;
-                    font-size: 12px * UiScale.factor;
+                    font-size: 12px * BridgeState.ui-scale-factor;
                     wrap: word-wrap;
                 }
             }
@@ -202,19 +202,19 @@ export component WizardWindow inherits Window {
                     Text {
                         text: I18n.wiz-s2-title;
                         color: Theme.text-primary;
-                        font-size: 18px * UiScale.factor;
+                        font-size: 18px * BridgeState.ui-scale-factor;
                         font-weight: 700;
                     }
                     Text {
                         text: I18n.wiz-s2-body;
                         color: Theme.text-secondary;
-                        font-size: 13px * UiScale.factor;
+                        font-size: 13px * BridgeState.ui-scale-factor;
                         wrap: word-wrap;
                     }
                     Text {
                         text: "github.com/gabrielbosse1/cardboardplusplus/releases";
                         color: Theme.accent;
-                        font-size: 12px * UiScale.factor;
+                        font-size: 12px * BridgeState.ui-scale-factor;
                         font-family: Theme.font-mono;
                     }
                 }
@@ -250,13 +250,13 @@ export component WizardWindow inherits Window {
                 Text {
                     text: I18n.wiz-s3-title;
                     color: Theme.text-primary;
-                    font-size: 18px * UiScale.factor;
+                    font-size: 18px * BridgeState.ui-scale-factor;
                     font-weight: 700;
                 }
                 Text {
                     text: I18n.wiz-s3-body;
                     color: Theme.text-secondary;
-                    font-size: 13px * UiScale.factor;
+                    font-size: 13px * BridgeState.ui-scale-factor;
                     wrap: word-wrap;
                 }
 
@@ -286,7 +286,7 @@ export component WizardWindow inherits Window {
                         Text {
                             text: I18n.top-driver + ": " + (BridgeState.driver-connected ? I18n.status-online : I18n.status-offline);
                             color: Theme.text-primary;
-                            font-size: 12px * UiScale.factor;
+                            font-size: 12px * BridgeState.ui-scale-factor;
                         }
                     }
                     HorizontalLayout {
@@ -301,7 +301,7 @@ export component WizardWindow inherits Window {
                         Text {
                             text: BridgeState.phone-connected ? I18n.wiz-phone-connected : I18n.wiz-phone-waiting;
                             color: Theme.text-primary;
-                            font-size: 12px * UiScale.factor;
+                            font-size: 12px * BridgeState.ui-scale-factor;
                         }
                     }
                 }

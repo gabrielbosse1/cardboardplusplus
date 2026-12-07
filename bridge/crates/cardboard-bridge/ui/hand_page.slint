@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { BridgeState, UiScale } from "state.slint";
+import { BridgeState } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
 import {
@@ -60,7 +60,7 @@ export component HandPage inherits VerticalLayout {
                     Text {
                         text: I18n.endpoint-camera;
                         color: Theme.text-primary;
-                        font-size: 12px * UiScale.factor;
+                        font-size: 12px * BridgeState.ui-scale-factor;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -96,7 +96,7 @@ export component HandPage inherits VerticalLayout {
                     Text {
                         text: I18n.endpoint-tracker;
                         color: Theme.text-primary;
-                        font-size: 12px * UiScale.factor;
+                        font-size: 12px * BridgeState.ui-scale-factor;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -119,7 +119,7 @@ export component HandPage inherits VerticalLayout {
                 if BridgeState.hand-enabled && BridgeState.camera-connected && BridgeState.hands-detected == 0 : Text {
                     text: I18n.cam-no-hands-note;
                     color: Theme.text-secondary;
-                    font-size: 12px * UiScale.factor;
+                    font-size: 12px * BridgeState.ui-scale-factor;
                     vertical-alignment: center;
                     overflow: elide;
                     // Keeps the endpoint chain + note inside the status row
@@ -170,7 +170,7 @@ export component HandPage inherits VerticalLayout {
                 Text {
                     text: I18n.cam-preview-heading;
                     color: Theme.text-primary;
-                    font-size: 13px * UiScale.factor;
+                    font-size: 13px * BridgeState.ui-scale-factor;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
@@ -185,7 +185,7 @@ export component HandPage inherits VerticalLayout {
                     Text {
                         text: I18n.cam-overlay-toggle;
                         color: Theme.text-secondary;
-                        font-size: 12px * UiScale.factor;
+                        font-size: 12px * BridgeState.ui-scale-factor;
                         vertical-alignment: center;
                     }
                     VerticalLayout {
@@ -250,7 +250,7 @@ export component HandPage inherits VerticalLayout {
                         Text {
                             text: !BridgeState.hand-enabled ? I18n.cam-disabled-title : I18n.cam-offline-title;
                             color: Theme.viewport-text;
-                            font-size: 13px * UiScale.factor;
+                            font-size: 13px * BridgeState.ui-scale-factor;
                             font-weight: 600;
                             horizontal-alignment: center;
                         }
@@ -258,7 +258,7 @@ export component HandPage inherits VerticalLayout {
                         Text {
                             text: !BridgeState.hand-enabled ? I18n.cam-disabled-sub : I18n.cam-offline-sub;
                             color: Theme.viewport-text-dim;
-                            font-size: 12px * UiScale.factor;
+                            font-size: 12px * BridgeState.ui-scale-factor;
                             horizontal-alignment: center;
                             wrap: word-wrap;
                         }
@@ -310,7 +310,7 @@ export component HandPage inherits VerticalLayout {
                         Text {
                             text: I18n.hand-enable-label;
                             color: Theme.text-primary;
-                            font-size: 13px * UiScale.factor;
+                            font-size: 13px * BridgeState.ui-scale-factor;
                             font-weight: 500;
                             vertical-alignment: center;
                         }
@@ -331,7 +331,7 @@ export component HandPage inherits VerticalLayout {
                                     if r.effective != "" && r.effective != r.value : Text {
                                         text: I18n.current-prefix + r.effective;
                                         color: Theme.text-muted;
-                                        font-size: 11px * UiScale.factor;
+                                        font-size: 11px * BridgeState.ui-scale-factor;
                                         font-family: Theme.font-mono;
                                         vertical-alignment: center;
                                     }
@@ -350,7 +350,7 @@ export component HandPage inherits VerticalLayout {
                         Text {
                             text: I18n.hand-overlay-full-label;
                             color: Theme.text-secondary;
-                            font-size: 12px * UiScale.factor;
+                            font-size: 12px * BridgeState.ui-scale-factor;
                             vertical-alignment: center;
                         }
                         SwitchControl {
@@ -434,7 +434,7 @@ export component HandPage inherits VerticalLayout {
                 Text {
                     text: I18n.hand-palm-desc;
                     color: Theme.text-muted;
-                    font-size: 11px * UiScale.factor;
+                    font-size: 11px * BridgeState.ui-scale-factor;
                     wrap: word-wrap;
                     overflow: elide;
                 }
