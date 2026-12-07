@@ -16,6 +16,8 @@ use crate::net::mediapipe::{DetectedHand, Landmark};
 /// slot (and side) across crossings, brief losses, and label flicker.
 pub struct TrackedHand {
     pub hand_id: u8,
+    /// Detector confidence preserved through stable-slot assignment.
+    pub score: f32,
     pub landmarks: [Landmark; 21],
     pub world_landmarks: [Landmark; 21],
     /// Smoothed palm normal (world-landmark space) for the orientation math.
@@ -618,6 +620,7 @@ impl HandSlots {
             }
             out.push(TrackedHand {
                 hand_id: s as u8,
+                score: det.score,
                 landmarks: image,
                 world_landmarks: world,
                 palm: slot.smooth_palm,
