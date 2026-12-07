@@ -268,9 +268,10 @@ export component HandPage inherits VerticalLayout {
         }
     }
 
-    // ========== ROW 3: settings (~1/5 of the tab) ==========
+    // ========== ROW 3: settings (sized to content — no scroll) ==========
+    // The panel grows with its rows instead of a fixed 1/5 slice: content is
+    // always fully visible and the preview row absorbs the difference.
     Rectangle {
-        height: Math.max(110px, (root.height - 64px) * 0.2);
         border-radius: Theme.radius-lg;
         background: Theme.surface;
         border-width: 1px;
@@ -418,7 +419,6 @@ export component HandPage inherits VerticalLayout {
                     StepperRow {
                         horizontal-stretch: 1;
                         label: I18n.hand-palm-label;
-                        description: I18n.hand-palm-desc;
                         value: BridgeState.hand-palm-every;
                         min: 0;
                         max: 120;
@@ -427,6 +427,16 @@ export component HandPage inherits VerticalLayout {
                         enabled: BridgeState.hand-enabled;
                         changed(v) => { BridgeState.hand-palm-every = v; }
                     }
+                }
+
+                // Full-width explanation under the steppers (kept out of the
+                // stepper row so the line stays compact and never scrolls).
+                Text {
+                    text: I18n.hand-palm-desc;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    overflow: elide;
                 }
             }
         }

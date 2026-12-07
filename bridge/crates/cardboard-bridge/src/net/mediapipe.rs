@@ -40,11 +40,11 @@ impl MediapipeClient {
         std::thread::spawn(move || {
             let _ = tx.send(TcpStream::connect(&addr_clone));
         });
-        let stream = rx.recv_timeout(Duration::from_secs(2))
+        let stream = rx.recv_timeout(Duration::from_secs(3))
             .map_err(|_| anyhow::anyhow!("connect timed out"))?
             .map_err(|e| anyhow::anyhow!(e))?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
         eprintln!("[mediapipe] connected to {addr}");
         Ok(Self {
             stream: Arc::new(Mutex::new(stream)),
@@ -99,8 +99,8 @@ impl MediapipeClient {
     /// over instead of closing it (closing would kill the sidecar before
     /// the real client ever connects).
     pub fn from_stream(stream: TcpStream, port: u16) -> Self {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
         Self {
             stream: Arc::new(Mutex::new(stream)),
             port,
@@ -110,7 +110,7 @@ impl MediapipeClient {
     /// a 2s channel timeout, sleeping `delay` between attempts. Returns the
     /// last error after `retries` attempts.
     fn try_connect(addr: &str, retries: u32, delay: Duration) -> anyhow::Result<TcpStream> {
-        let connect_timeout = Duration::from_secs(2);
+        let connect_timeout = Duration::from_secs(3);
         for attempt in 0..retries {
             let (tx, rx) = std::sync::mpsc::channel();
             let addr_str = addr.to_owned();
@@ -119,8 +119,8 @@ impl MediapipeClient {
             });
             match rx.recv_timeout(connect_timeout) {
                 Ok(Ok(s)) => {
-                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-                    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                    let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
                     return Ok(s);
                 }
                 Ok(Err(e)) if attempt + 1 < retries => {

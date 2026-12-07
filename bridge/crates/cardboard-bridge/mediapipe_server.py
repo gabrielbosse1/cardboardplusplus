@@ -30,19 +30,28 @@ detector on every frame while any hand slot is unfilled. With two hand slots
 and only one hand in view that tax is paid forever (~2.4x per-frame cost).
 To make the palm detector run "only sometimes", the tracker drops to ONE slot
 (cheap pure landmark tracking) and a separate stateless IMAGE-mode detector
-(num_hands=2, full palm scan) runs every `palm_every` frames; when it sees a
-different hand count the tracker is recreated with the matching slot count.
-palm_every=0 keeps the tracker at two slots (MediaPipe then re-scans every
-frame by itself — maximum responsiveness, maximum cost).
+(num_hands=2, full palm scan) re-scans on a schedule; when it consistently
+sees a different hand count the tracker is replaced with the matching slot
+count. palm_every=0 keeps the tracker at two slots (MediaPipe then re-scans
+every frame by itself — maximum responsiveness, maximum cost).
 
-Usage:
-    python mediapipe_server.py
+CRITICAL LATENCY RULE (this fixed the "6 fps tracking / blinking skeleton"
+regression): the per-request path must never block on a scan or on a tracker
+rebuild. Rebuilding a landmarker loads the model and can take hundreds of ms
+to seconds on a SteamVR-loaded CPU; doing that inside a request blew the
+bridge's read timeout, the bridge dropped the connection, the sidecar exited
+(serves exactly one), and the 5 s respawn loop turned tracking into bursts —
+an average "6 fps" with the skeleton blinking in and out. So the scan AND the
+replacement-tracker build both run on a background thread; the request loop
+only performs an instant reference swap of an already-built tracker.
 """
 
 import os
+import queue
 import socket
 import struct
 import sys
+import threading
 import time
 
 import cv2
@@ -57,28 +66,45 @@ PORT = 42073
 MAX_HANDS = 2
 # Default frames between full palm re-scans (bridge can retune live).
 PALM_EVERY_DEFAULT = 15
+# Cadence of the video tracker the bridge is told about (used only to convert
+# palm_every frames into a wall-clock scan interval).
+FRAME_INTERVAL_S = 0.033
+# A slot-count switch needs this many consecutive agreeing scans and this
+# much wall-clock time since the last switch. One noisy scan (MediaPipe can
+# briefly report two overlapping detections for a single hand) must never
+# trigger a tracker rebuild storm.
+SWITCH_AGREE_SCANS = 2
+SWITCH_MIN_INTERVAL_S = 2.0
 
 # Length prefix that can never be a JPEG: selects a config frame instead.
 CONFIG_SENTINEL = 0xFFFFFFFF
 CONFIG_KIND_MODEL = 0x01
 CONFIG_BODY_LEN = 1 + 4 * 4  # kind + 4× f32 LE (detection/presence/tracking/palm_every)
 
-# The VIDEO-mode tracker. Recreated when thresholds change or a palm scan
-# finds a different hand count; only one connection is served at a time.
+# The VIDEO-mode tracker. Replaced (instant reference swap) when the scan
+# thread publishes a matching-slot replacement; recreated eagerly on config.
 landmarker = None
 # Slots the tracker currently runs with (1..=MAX_HANDS).
 tracker_hands = MAX_HANDS
 # Stateless IMAGE-mode full detector used for the periodic palm re-scan.
-# Created eagerly at startup; recreated lazily after a config change or a
-# failure, on the next due scan frame.
+# Created eagerly at startup; recreated lazily in the scan thread on config
+# changes or failures.
 scanner = None
 # Frames between palm re-scans (0 = never drop the second slot).
 palm_every = PALM_EVERY_DEFAULT
-# Live thresholds (retuned by config frames, used on every recreation).
+# Live thresholds (retuned by config frames, used on every creation).
 live_cfg = (0.5, 0.5, 0.5)
 # Hands the tracker reported on the previous frame: while both slots are
 # filled there is nothing to re-scan for.
 last_count = 0
+
+# Newest frame handed to the scan thread (latest-wins, size 1).
+scan_queue = queue.Queue(maxsize=1)
+# A ready-built replacement tracker published by the scan thread, plus the
+# slot count it was built for. Swapped into `landmarker` by the request loop.
+swap_lock = threading.Lock()
+pending_tracker = None
+pending_tracker_hands = 0
 
 # VIDEO mode requires strictly increasing timestamps, and `landmarker` outlives
 # the connection that created it. A per-connection counter restarts at 0 and
@@ -116,6 +142,7 @@ def create_landmarker(min_detection=0.5, min_presence=0.5, min_tracking=0.5,
 def handle_config(conn):
     """One sentinel-selected config frame: recreate models, ack 0x00."""
     global landmarker, scanner, palm_every, live_cfg, last_count, tracker_hands
+    global pending_tracker, pending_tracker_hands
     body = recv_exact(conn, CONFIG_BODY_LEN)
     if body is None:
         return
@@ -129,10 +156,14 @@ def handle_config(conn):
         live_cfg = (det, pres, track)
         # Reset to full capability: with palm_every=0 the tracker must keep
         # both slots forever (MediaPipe re-scans every frame by itself); with
-        # palm_every>0 the first scan trims the count back down if only one
+        # palm_every>0 the scan thread trims the count back down if only one
         # hand is in view. Never let a stale slot count survive a config.
         tracker_hands = MAX_HANDS
         landmarker = create_landmarker(det, pres, track, tracker_hands)
+        # Discard any in-flight replacement built with the old thresholds.
+        with swap_lock:
+            pending_tracker = None
+            pending_tracker_hands = 0
         # The scanner picks the new thresholds up on its next lazy rebuild.
         scanner = None
         last_count = 0
@@ -145,36 +176,89 @@ def handle_config(conn):
         pass
 
 
-def maybe_palm_rescan(mp_image):
-    """On a due scan frame, run the full-frame palm detector and match the
-    tracker's slot count to what is actually in view. Costs one extra
-    IMAGE-mode inference only when at least one hand slot is unfilled."""
-    global scanner, landmarker, tracker_hands
-    if palm_every <= 0 or frame_idx % palm_every != 0 or last_count >= MAX_HANDS:
-        return
-    if scanner is None:
+def scan_loop():
+    """Background palm re-scan: owns the scanner AND builds replacement
+    trackers, so neither ever blocks the request path. Reads the newest
+    offered frame (latest-wins), runs the full-frame detector on its own
+    cadence, and publishes a ready-built replacement tracker only after the
+    scan consistently disagrees with the current slot count."""
+    global scanner, pending_tracker, pending_tracker_hands
+    last_offer_seen = None
+    agree = 0
+    last_switch = 0.0
+    while True:
         try:
-            scanner = create_landmarker(*live_cfg, MAX_HANDS, RunningMode.IMAGE)
+            mp_image = scan_queue.get(timeout=0.25)
+        except queue.Empty:
+            continue
+        if palm_every <= 0:
+            # Never drop the second slot; drop any stale offer.
+            agree = 0
+            continue
+        if last_offer_seen is mp_image:
+            continue
+        last_offer_seen = mp_image
+        if scanner is None:
+            try:
+                scanner = create_landmarker(*live_cfg, MAX_HANDS, RunningMode.IMAGE)
+            except Exception as exc:
+                print(f"[mediapipe] palm scanner creation failed: {exc!r}", file=sys.stderr)
+                sys.stderr.flush()
+                time.sleep(1.0)
+                continue
+        try:
+            scan = scanner.detect(mp_image)
         except Exception as exc:
-            print(f"[mediapipe] palm scanner creation failed: {exc!r}", file=sys.stderr)
+            print(f"[mediapipe] palm scan failed: {exc!r}", file=sys.stderr)
             sys.stderr.flush()
-            return
-    try:
-        scan = scanner.detect(mp_image)
-    except Exception as exc:
-        print(f"[mediapipe] palm scan failed: {exc!r}", file=sys.stderr)
-        sys.stderr.flush()
-        scanner = None
-        return
-    count = len(scan.hand_landmarks or [])
-    want = MAX_HANDS if count >= MAX_HANDS else 1
-    if want != tracker_hands:
-        det, pres, track = live_cfg
-        landmarker = create_landmarker(det, pres, track, want)
-        tracker_hands = want
-        print(f"[mediapipe] palm scan found {count} hand(s); tracker now tracks up to {want}",
+            scanner = None
+            continue
+        count = len(scan.hand_landmarks or [])
+        want = MAX_HANDS if count >= MAX_HANDS else 1
+        if want == tracker_hands:
+            agree = 0
+            continue
+        agree += 1
+        now_s = time.monotonic()
+        if agree < SWITCH_AGREE_SCANS or now_s - last_switch < SWITCH_MIN_INTERVAL_S:
+            continue
+        # Build the replacement HERE (model load happens off the request
+        # path); the request loop swaps it in with zero cost.
+        try:
+            replacement = create_landmarker(*live_cfg, want, RunningMode.VIDEO)
+        except Exception as exc:
+            print(f"[mediapipe] tracker rebuild failed: {exc!r}", file=sys.stderr)
+            sys.stderr.flush()
+            time.sleep(1.0)
+            continue
+        with swap_lock:
+            pending_tracker = replacement
+            pending_tracker_hands = want
+        last_switch = now_s
+        agree = 0
+        print(f"[mediapipe] palm scan found {count} hand(s); publishing {want}-slot tracker",
               file=sys.stderr)
         sys.stderr.flush()
+
+
+def maybe_swap_tracker():
+    """Instantly adopt a replacement tracker the scan thread finished
+    building. O(1): never loads a model, never runs inference."""
+    global landmarker, tracker_hands, pending_tracker, pending_tracker_hands
+    with swap_lock:
+        if pending_tracker is None:
+            return
+        replacement = pending_tracker
+        want = pending_tracker_hands
+        # Consume the offer so a stale tracker is never kept alive or
+        # re-checked; the scan thread publishes a fresh one when needed.
+        pending_tracker = None
+        pending_tracker_hands = 0
+    # Reference swap is atomic under the GIL and the request thread is the
+    # only writer of `landmarker`.
+    if want != tracker_hands:
+        landmarker = replacement
+        tracker_hands = want
 
 
 def recv_exact(conn, n):
@@ -189,6 +273,7 @@ def recv_exact(conn, n):
 
 def handle_connection(conn):
     global landmarker, frame_idx, timestamp_ms, last_infer_time, last_count
+    last_scan_offer = 0.0
     try:
         while True:
             # Read length-prefixed JPEG frame
@@ -222,9 +307,21 @@ def handle_connection(conn):
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             mp_image = __import__("mediapipe").Image(image_format=__import__("mediapipe").ImageFormat.SRGB, data=rgb)
 
-            # Periodic full palm re-scan (see module docstring). Runs before
-            # the tracker so a slot-count change takes effect this frame.
-            maybe_palm_rescan(mp_image)
+            # Adopt a ready-built replacement tracker, if the scan thread
+            # published one (instant reference swap).
+            maybe_swap_tracker()
+
+            # Offer the newest frame to the scan thread on its cadence.
+            # Non-blocking latest-wins: the scan thread is never allowed to
+            # stall this loop.
+            now_s = time.monotonic()
+            if palm_every > 0 and last_count < MAX_HANDS \
+                    and now_s - last_scan_offer >= palm_every * FRAME_INTERVAL_S:
+                last_scan_offer = now_s
+                try:
+                    scan_queue.put_nowait(mp_image)
+                except queue.Full:
+                    pass
 
             # Monotonic per-frame timestamp (VIDEO mode requires non-decreasing
             # timestamps; wall-clock can jump on NTP/sleep adjustments). The
@@ -290,7 +387,7 @@ def main():
     print(f"[mediapipe] loading model from {MODEL_PATH}", file=sys.stderr)
     landmarker = create_landmarker()
     try:
-        # Eager: a lazy first scan would otherwise pay the ~125 ms model load
+        # Eager: a lazy first scan would otherwise pay the model load
         # mid-session as a one-frame skeleton freeze.
         scanner = create_landmarker(*live_cfg, MAX_HANDS, RunningMode.IMAGE)
     except Exception as exc:
@@ -298,6 +395,9 @@ def main():
         print(f"[mediapipe] palm scanner unavailable: {exc!r}", file=sys.stderr)
     print(f"[mediapipe] model loaded, listening on 127.0.0.1:{PORT}", file=sys.stderr)
     sys.stderr.flush()
+
+    worker = threading.Thread(target=scan_loop, daemon=True)
+    worker.start()
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
