@@ -25,6 +25,11 @@ pub struct RotationSample {
     pub timestamp_ms: u64,
     pub quat: [f32; 4],
 }
+/// Camera2 factory intrinsics after active-array crop and resize to the JPEG.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CameraIntrinsicsSample {
+    pub width: f32, pub height: f32, pub fx: f32, pub fy: f32, pub cx: f32, pub cy: f32, pub skew: f32,
+}
 /// Phone decode health (tag 0x13, ~every 2s). Drives the adaptive-bitrate
 /// decision: rising `stalls` means the driver should lower the bitrate.
 #[derive(Debug, Clone, Copy, Default)]
@@ -78,6 +83,7 @@ pub enum TelemetryPacket {
     Gyro(GyroSample),
     Hand(HandFrame),
     Rotation(RotationSample),
+    CameraIntrinsics(CameraIntrinsicsSample),
     NetStats(NetStats),
     MicStatus(MicStatus),
     AudioStats(AudioStats),
@@ -89,6 +95,7 @@ pub enum TelemetryPacket {
 const GYRO_PACKET_LEN: usize = 45;
 const HAND_PACKET_LEN: usize = 15;
 const ROTATION_PACKET_LEN: usize = 25;
+const CAMERA_INTRINSICS_PACKET_LEN: usize = 29;
 const NET_STATS_PACKET_LEN: usize = 21;
 const MIC_STATUS_PACKET_LEN: usize = 13;
 const AUDIO_STATS_PACKET_LEN: usize = 21;
@@ -103,6 +110,10 @@ pub fn parse_packet(buf: &[u8]) -> TelemetryPacket {
         0x10 if buf.len() >= GYRO_PACKET_LEN => TelemetryPacket::Gyro(parse_gyro(buf)),
         0x11 if buf.len() >= HAND_PACKET_LEN => TelemetryPacket::Hand(parse_hand(buf)),
         0x12 if buf.len() >= ROTATION_PACKET_LEN => TelemetryPacket::Rotation(parse_rotation(buf)),
+        0x23 if buf.len() == CAMERA_INTRINSICS_PACKET_LEN => TelemetryPacket::CameraIntrinsics(CameraIntrinsicsSample {
+            width: read_f32(buf, 1), height: read_f32(buf, 5), fx: read_f32(buf, 9), fy: read_f32(buf, 13),
+            cx: read_f32(buf, 17), cy: read_f32(buf, 21), skew: read_f32(buf, 25),
+        }),
         0x13 if buf.len() >= NET_STATS_PACKET_LEN => TelemetryPacket::NetStats(parse_net_stats(buf)),
         0x14 if buf.len() >= MIC_STATUS_PACKET_LEN => TelemetryPacket::MicStatus(parse_mic_status(buf)),
         0x15 if buf.len() >= AUDIO_STATS_PACKET_LEN => TelemetryPacket::AudioStats(parse_audio_stats(buf)),
@@ -290,6 +301,23 @@ mod tests {
         buf.extend_from_slice(&3u32.to_le_bytes());
         buf.extend_from_slice(&58.5f32.to_le_bytes());
         buf
+    }
+    #[test]
+    fn parses_camera_intrinsics_and_rejects_wrong_length() {
+        let mut packet = vec![0x23];
+        for value in [256.0f32, 192.0, 180.0, 179.0, 127.5, 95.5, 0.25] {
+            packet.extend_from_slice(&value.to_le_bytes());
+        }
+        match parse_packet(&packet) {
+            TelemetryPacket::CameraIntrinsics(k) => {
+                assert_eq!(k.width, 256.0); assert_eq!(k.height, 192.0);
+                assert_eq!(k.fx, 180.0); assert_eq!(k.fy, 179.0);
+                assert_eq!(k.cx, 127.5); assert_eq!(k.cy, 95.5); assert_eq!(k.skew, 0.25);
+            }
+            other => panic!("expected camera intrinsics, got {other:?}"),
+        }
+        packet.pop();
+        assert!(matches!(parse_packet(&packet), TelemetryPacket::Unknown));
     }
     #[test]
     fn net_stats_packet_length_matches_the_wire_contract() {

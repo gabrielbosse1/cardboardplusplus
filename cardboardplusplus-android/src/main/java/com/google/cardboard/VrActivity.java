@@ -121,6 +121,7 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
 
         telemetrySender = new TelemetrySender(this, appSettings);
         telemetrySender.setPeerAddressResolver(peerResolver);
+        cameraStreamer.setTelemetrySender(telemetrySender);
 
         permissionManager = new PermissionManager(this);
         cameraController = new CameraController(this, this);

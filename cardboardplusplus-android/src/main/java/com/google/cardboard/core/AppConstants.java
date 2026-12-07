@@ -41,6 +41,8 @@ public final class AppConstants {
   public static final byte TELEMETRY_TAG_PING = 0x20;
   public static final byte TELEMETRY_TAG_ECHO_REQ = 0x21;
   public static final byte TELEMETRY_TAG_ECHO_RESP = 0x22;
+  // Camera2 intrinsics mapped to the downscaled JPEG: 7 little-endian f32 values.
+  public static final byte TELEMETRY_TAG_CAMERA_INTRINSICS = 0x23;
   // Bridge -> phone mic control datagram ("CBMC" + 1 byte desired state),
   // sent to this phone's telemetry socket. A request, not an order: the
   // phone still runs its own RECORD_AUDIO permission flow.

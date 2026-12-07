@@ -2225,6 +2225,26 @@ let (_, wrot) = compose_chain(&bones);
         assert_eq!(bones[BONE_WRIST].orientation, RAW_WRIST_QUAT_LEFT);
     }
 
+    /// The metric root anchor survives the bridge's /pose/raw -> wrist bind
+    /// composition used by the driver; this guards against applying depth twice
+    /// or losing it when the submitted skeleton root is reset to identity.
+    #[test]
+    fn estimated_camera_anchor_reaches_final_wrist_pose_once() {
+        let anchor = [0.14f32, -0.08, -0.73];
+        let mut bones = world_bones(&image_hand(), &metric_hand());
+        bones[BONE_ROOT].position = anchor;
+        apply_head_pose(&mut bones, [1.0, 0.0, 0.0, 0.0], false);
+        let raw_root = bones[BONE_ROOT].position;
+        let raw_q = bones[BONE_ROOT].orientation;
+        // HandDriver submits root pose as the device pose and resets skeleton
+        // bone 0 to identity; wrist bind translation is then composed once.
+        let wrist = add3(raw_root, quat_rot_vec(raw_q, bones[BONE_WRIST].position));
+        for axis in 0..3 {
+            assert!((wrist[axis] - anchor[axis]).abs() < 1e-5,
+                "camera-relative metric anchor changed on axis {axis}: {:?} != {:?}", wrist, anchor);
+        }
+    }
+
     /// apply_head_pose composes head rotation with pitch correction and preserves
     /// the exact world-space position and orientation of all 30 hand and aux bones.
     #[test]

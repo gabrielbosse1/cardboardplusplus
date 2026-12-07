@@ -16,6 +16,8 @@ import com.google.cardboard.diagnostics.RollingLatencyTracker;
 import com.google.cardboard.network.NetworkUtils;
 import com.google.cardboard.network.PeerAddressResolver;
 import com.google.cardboard.settings.AppSettings;
+import com.google.cardboard.telemetry.TelemetrySender;
+import java.nio.ByteOrder;
 import java.io.ByteArrayOutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -75,6 +77,9 @@ public class CameraStreamer implements CameraController.FrameCallback {
 
     private final AppSettings appSettings;
     private volatile PeerAddressResolver peerResolver;
+    private volatile TelemetrySender telemetrySender;
+    private volatile float[] cameraIntrinsics; // width,height,fx,fy,cx,cy,skew in JPEG pixels
+    private volatile long lastIntrinsicsSendMs;
     private volatile int destinationPort = AppConstants.CAMERA_PORT;
 
     private final Object transportLock = new Object();
@@ -199,6 +204,41 @@ public class CameraStreamer implements CameraController.FrameCallback {
 
     public void setPeerAddressResolver(PeerAddressResolver resolver) {
         this.peerResolver = resolver;
+    }
+
+    public void setTelemetrySender(TelemetrySender sender) { this.telemetrySender = sender; }
+
+    @Override
+    public void onCameraIntrinsics(int width, int height, float fx, float fy, float cx, float cy, float skew) {
+        if (width > 0 && height > 0 && Float.isFinite(fx) && Float.isFinite(fy)
+                && fx > 1 && fy > 1 && Float.isFinite(cx) && Float.isFinite(cy) && Float.isFinite(skew)) {
+            cameraIntrinsics = new float[] {width, height, fx, fy, cx, cy, skew};
+            lastIntrinsicsSendMs = 0;
+        } else {
+            cameraIntrinsics = null;
+        }
+    }
+
+    @Override
+    public void onCameraIntrinsicsUnavailable() {
+        cameraIntrinsics = null;
+        lastIntrinsicsSendMs = 0;
+    }
+
+    private void maybeSendIntrinsics() {
+        float[] k = cameraIntrinsics;
+        TelemetrySender sender = telemetrySender;
+        long now = SystemClock.elapsedRealtime();
+        if (k == null || sender == null || now - lastIntrinsicsSendMs < 1000L) return;
+        if (sender.sendDatagram(encodeIntrinsicsPacket(k))) lastIntrinsicsSendMs = now;
+    }
+
+    static byte[] encodeIntrinsicsPacket(float[] k) {
+        if (k == null || k.length != 7) return new byte[0];
+        ByteBuffer packet = ByteBuffer.allocate(29).order(ByteOrder.LITTLE_ENDIAN);
+        packet.put(AppConstants.TELEMETRY_TAG_CAMERA_INTRINSICS);
+        for (float v : k) packet.putFloat(v);
+        return packet.array();
     }
 
     public void setDestinationPort(int port) {
@@ -471,6 +511,7 @@ public class CameraStreamer implements CameraController.FrameCallback {
             reusablePacket.setAddress(addr);
             reusablePacket.setPort(destinationPort);
             sock.send(reusablePacket);
+            maybeSendIntrinsics();
 
             long tAfterSendNs = SystemClock.elapsedRealtimeNanos();
             udpSendLatencyUs.recordNs(tAfterSendNs - tAfterJpegNs);

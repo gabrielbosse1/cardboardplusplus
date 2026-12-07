@@ -261,6 +261,7 @@ fn inference_loop(
     // Last frame's bone orientations per hand, for quaternion sign continuity.
     let mut prev_orientations: [Option<[[f32; 4]; NUM_BONES]>; 2] = [None, None];
     let mut prev_root_quat: [Option<[f32; 4]>; 2] = [None, None];
+    let mut depth_filters = [crate::depth_estimator::DepthFilter::default(), crate::depth_estimator::DepthFilter::default()];
     loop {
         let mut job = match rx.recv() {
             Ok(j) => j,
@@ -270,9 +271,9 @@ fn inference_loop(
             job = newer;
         }
         let (seq, jpeg) = job;
-        let (overlay, head_quat) = match state.lock() {
-            Ok(s) => (s.hand_overlay, s.head_quat),
-            Err(_) => (true, [1.0, 0.0, 0.0, 0.0]),
+        let (overlay, head_quat, camera_intrinsics) = match state.lock() {
+            Ok(s) => (s.hand_overlay, s.head_quat, s.camera_intrinsics),
+            Err(_) => (true, [1.0, 0.0, 0.0, 0.0], None),
         };
         // A sidecar that died leaves `client` holding a dead TCP stream, so the
         // lazy-connect branch below would never run again. try_wait() is the
@@ -377,6 +378,7 @@ fn inference_loop(
             }) {
                 prev_orientations[id] = None;
                 prev_root_quat[id] = None;
+                depth_filters[id].reset();
             }
         }
         for w in slot_warnings {
@@ -434,6 +436,19 @@ fn inference_loop(
                         Some(hand.palm),
                         prev,
                     );
+                    // Landmark-derived wrist-relative bones remain untouched;
+                    // only replace the absolute root anchor when calibrated
+                    // Camera2 intrinsics and robust palm geometry agree.
+                    if let Some(k) = camera_intrinsics {
+                        let depth_now = Instant::now();
+                        let anchor = depth_filters[hand_id].estimate(
+                            &hand.landmarks, &hand.world_landmarks, hand.score, k, depth_now)
+                            .map(|estimate| estimate.camera_point)
+                            .or_else(|| depth_filters[hand_id].recent_anchor(&hand.landmarks, k, depth_now));
+                        if let Some(anchor) = anchor { bones[0].position = anchor; }
+                    } else {
+                        depth_filters[hand_id].reset();
+                    }
                     *prev = bones.map(|b| b.orientation);
                     // Tracking-space /pose/raw device pose is composed here so
                     // driver variants consume a unified controller base pose.

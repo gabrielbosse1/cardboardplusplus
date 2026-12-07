@@ -45,6 +45,10 @@ public class CameraController {
         /** Step 1 notification invoked before listener detach so new frames exit early. */
         default void onCaptureStopping() {}
 
+        /** Camera2 intrinsics mapped to the exact downscaled JPEG geometry. */
+        default void onCameraIntrinsics(int width, int height, float fx, float fy, float cx, float cy, float skew) {}
+        default void onCameraIntrinsicsUnavailable() {}
+
         /**
          * Steps 3-6 hook: cancels queued work, joins consumer threads, finishes
          * in-flight {@code Plane}/DirectByteBuffer reads, and closes pending
@@ -243,6 +247,17 @@ public class CameraController {
                         map, AppConstants.CAMERA_STREAM_WIDTH, AppConstants.CAMERA_STREAM_HEIGHT);
                 streamWidth = yuvChosen.getWidth();
                 streamHeight = yuvChosen.getHeight();
+                FrameCallback frameCb = frameCallback;
+                float[] k = CameraUtils.intrinsicsForStreamAndJpeg(characteristics,
+                        streamWidth, streamHeight, AppConstants.CAMERA_STREAM_WIDTH,
+                        AppConstants.CAMERA_STREAM_HEIGHT);
+                if (frameCb != null && k != null) {
+                    int outW = Math.min(streamWidth, AppConstants.CAMERA_STREAM_WIDTH) & ~1;
+                    int outH = Math.min(streamHeight, AppConstants.CAMERA_STREAM_HEIGHT) & ~1;
+                    frameCb.onCameraIntrinsics(outW, outH, k[0], k[1], k[2], k[3], k[4]);
+                } else if (frameCb != null) {
+                    frameCb.onCameraIntrinsicsUnavailable();
+                }
 
                 SurfaceTexture st = cameraSurfaceTexture;
                 if (st != null) {

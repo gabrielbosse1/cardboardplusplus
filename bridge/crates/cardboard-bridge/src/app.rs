@@ -153,6 +153,9 @@ pub struct AppState {
     pub latest_mag: [f32; 3],
     pub latest_timestamp_ms: u64,
     pub head_quat: [f32; 4],
+    /// Camera2 intrinsics mapped to the 256x192-or-smaller JPEG sent to MediaPipe.
+    /// None means metric depth is not observable from current camera metadata.
+    pub camera_intrinsics: Option<crate::depth_estimator::CameraIntrinsics>,
     pub net_frames_decoded: u32,
     pub net_stalls: u32,
     pub net_decoded_fps: f32,
@@ -268,6 +271,7 @@ impl Default for AppState {
             latest_mag: [0.0; 3],
             latest_timestamp_ms: 0,
             head_quat: [1.0, 0.0, 0.0, 0.0],
+            camera_intrinsics: None,
             net_frames_decoded: 0,
             net_stalls: 0,
             net_decoded_fps: 0.0,

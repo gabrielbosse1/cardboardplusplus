@@ -97,7 +97,7 @@ an IDR; Linux blocks on the condition variable.
 | TCP 42075 | bridge ↔ driver | settings protocol v2 (`ControlServer`): hello, schema, state, set/reset/preset/profile, `changed`/`restart_required`/`stream_stats` broadcasts. Unauthenticated, binds all interfaces |
 | UDP 42070 | phone ↔ driver, bridge ↔ driver | discovery beacon/ACK, CARDBOARD_CAP clamp, BRIDGE_HELLO/ACK v1 + STATS, BRIDGE_CFG, BRIDGE_PREVIEW, KEYFRAME_REQ |
 | UDP 42074 | bridge → driver | sensor forward: gyro 0x10, rotation 0x12, skeleton 0x13; controller snapshot 0x14 receiver (bridge evaluation not implemented) |
-| UDP 42071 | phone ↔ bridge | telemetry tags 0x10/0x11/0x12/0x13/0x14/0x15/0x20/0x22; bridge → phone echo probe 0x21 and `CBMC` mic control |
+| UDP 42071 | phone ↔ bridge | telemetry tags 0x10/0x11/0x12/0x13/0x14/0x15/0x20/0x22/0x23; 0x23 is mapped Camera2 intrinsics for the JPEG hand-depth estimator; bridge → phone echo probe 0x21 and `CBMC` mic control |
 | UDP 42076 | bridge → phone | PC system audio, Opus (see docs/AUDIO.md) |
 | UDP 42077 | phone → bridge | phone microphone, Opus, opt-in |
 | UDP 42072 | phone → bridge | camera JPEG |
@@ -229,8 +229,12 @@ gesture policy suppresses both booleans and thresholdable gameplay scalars,
 except system click. Controller base poses compose the measured wrist transform so rotation is not
 lost when no Full skeleton is published. The Partial skeleton is generated only from curls and
 fixed bind/fist transforms, not passed through as measured Full joint poses.
-The existing Full camera algorithm is unchanged and still needs the planned
-orientation/degeneracy fixture audit. Full single-interface ownership is
+Full camera finger reconstruction and driver mode behavior are unchanged. Its
+absolute wrist root now uses anthropometric/pinhole depth only when Camera2
+intrinsics are available and landmark geometry passes quality gates; otherwise
+the old nominal 0.50 m placement remains explicitly uncalibrated. See
+[HAND_DEPTH_ESTIMATION.md](docs/HAND_DEPTH_ESTIMATION.md) for the complete
+pipeline audit, model/uncertainty, camera-to-head limitation and validation. Full single-interface ownership is
 structural: while `input.full_tracking` is on, the driver suppresses every
 gesture-derived boolean and action scalar except the system click and the
 finger-curl telemetry, unconditionally — no setting or preset can re-enable a

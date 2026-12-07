@@ -151,6 +151,7 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
                     s.push_log(format!("phone version {version}"));
                 }
                 s.phone_connected = true;
+                s.camera_intrinsics = None;
                 // The telemetry socket is the phone's control channel target
                 // (echo probes, mic control datagrams).
                 s.phone_addr = Some(src);
@@ -194,6 +195,21 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
                         sample.quat[0], sample.quat[1], sample.quat[2], sample.quat[3],
                         sample.timestamp_ms
                     ));
+                }
+            }
+            TelemetryPacket::CameraIntrinsics(sample) => {
+                if s.phone_connected && s.phone_ip == src.ip().to_string() {
+                    let intrinsics = crate::depth_estimator::CameraIntrinsics {
+                        width: sample.width, height: sample.height, fx: sample.fx, fy: sample.fy,
+                        cx: sample.cx, cy: sample.cy, skew: sample.skew,
+                    };
+                    if intrinsics.valid() {
+                        s.camera_intrinsics = Some(intrinsics);
+                        debug_msg = Some(format!("[camera] Camera2 intrinsics {}x{} fx={:.1} fy={:.1} (metric hand depth enabled)",
+                            sample.width as u32, sample.height as u32, sample.fx, sample.fy));
+                    }
+                } else {
+                    debug_msg = Some(format!("[camera] ignored intrinsics from {src} (not the connected phone)"));
                 }
             }
             TelemetryPacket::NetStats(stats) => {
@@ -362,6 +378,21 @@ mod tests {
         apply_packet(&state, TelemetryPacket::Hello("1".into()), fake_src());
         let count_second = state.lock().unwrap().log.len();
         assert_eq!(count_first, count_second);
+    }
+    #[test]
+    fn camera_intrinsics_are_adopted_only_from_connected_phone() {
+        let state = fresh_state();
+        let trusted = fake_src();
+        apply_packet(&state, TelemetryPacket::Hello("1".into()), trusted);
+        apply_packet(&state, TelemetryPacket::CameraIntrinsics(telemetry::CameraIntrinsicsSample {
+            width: 256., height: 192., fx: 180., fy: 179., cx: 128., cy: 96., skew: 0.,
+        }), trusted);
+        assert_eq!(state.lock().unwrap().camera_intrinsics.unwrap().fx, 180.);
+        let rogue = "192.168.1.99:1234".parse().unwrap();
+        apply_packet(&state, TelemetryPacket::CameraIntrinsics(telemetry::CameraIntrinsicsSample {
+            width: 256., height: 192., fx: 500., fy: 500., cx: 128., cy: 96., skew: 0.,
+        }), rogue);
+        assert_eq!(state.lock().unwrap().camera_intrinsics.unwrap().fx, 180.);
     }
     #[test]
     fn gyro_sets_phone_connected() {
