@@ -56,12 +56,18 @@ pub fn estimate(image: &[Landmark; 21], world: &[Landmark; 21], k: Intrinsics) -
             candidates[count] = z; count += 1;
         }
     }}
-    if count < 3 { return None; }
-    candidates[..count].sort_unstable_by(|a,b| a.total_cmp(b));
-    let median = candidates[count/2];
-    // Disagreement is a sign of self-occlusion, stale/incorrect 3-D shape or
-    // severe distortion. Do not turn an inconsistent fit into metric depth.
-    if candidates[..count].iter().filter(|&&v| (v-median).abs() <= 0.25*median).count() < 3 { return None; }
+    consensus(&mut candidates[..count])
+}
+
+// A strict majority is essential: with six pairs, one corrupted landmark can
+// contribute three agreeing but biased pairs, while the other three agree on
+// the true depth. Do not choose either group when evidence splits evenly.
+fn consensus(candidates: &mut [f32]) -> Option<f32> {
+    if candidates.len() < 3 { return None; }
+    candidates.sort_unstable_by(|a,b| a.total_cmp(b));
+    let median = candidates[candidates.len()/2];
+    let support = candidates.iter().filter(|&&v| (v-median).abs() <= 0.25*median).count();
+    if support < 3 || support <= candidates.len()/2 { return None; }
     Some(median)
 }
 
@@ -113,6 +119,24 @@ mod tests {
             let (im,w)=fixture(z,tilt,1.,k); let out=estimate(&im,&w,k).unwrap(); assert!((out-z).abs()<0.0001,"{z} {tilt} {out}");
         }}
     }
+    #[test] fn off_axis_projections_and_compound_rotations() {
+        let k=Intrinsics {fx:0.72,fy:1.08,cx:0.43,cy:0.48};
+        for depth in [0.4f32,0.7,1.2] { for angle in [-0.65f32,0.0,0.65] {
+            let mut image=[Landmark::default();21]; let mut world=image;
+            let (c,s)=(angle.cos(),angle.sin());
+            for (i,x,y) in [(0,0.,0.),(5,-0.035,-0.065),(9,0.,-0.075),(17,0.035,-0.055)] {
+                // Rotate in the image plane and then out of it; project using
+                // noncentral principal point, unequal fx/fy and an off-axis wrist.
+                let xr=c*x-s*y; let yr=s*x+c*y;
+                let point=Landmark{x:xr,y:yr*c,z:yr*s};
+                world[i]=point;
+                image[i]=Landmark{x:k.cx+k.fx*(0.06+point.x)/(depth+point.z),
+                    y:k.cy+k.fy*(-0.03+point.y)/(depth+point.z),z:0.};
+            }
+            let result=estimate(&image,&world,k).unwrap();
+            assert!((result-depth).abs()<1e-4,"depth {depth}, angle {angle}: {result}");
+        }}
+    }
     #[test] fn scale_ambiguity_and_intrinsics() {
         let k=Intrinsics {fx:0.7,fy:1.1,cx:0.4,cy:0.6};
         let (im, mut w)=fixture(0.6,0.4,1.,k);
@@ -145,6 +169,34 @@ mod tests {
         // Image and 3-D palm disagree: each pair has a large angular residual.
         let c=im[0]; for i in [5,9,17] { let x=im[i].x-c.x; let y=im[i].y-c.y; im[i].x=c.x-y; im[i].y=c.y+x; }
         assert!(estimate(&im,&w,k).is_none());
+    }
+    #[test] fn ambiguous_split_consensus_is_rejected() {
+        assert_eq!(consensus(&mut [0.5, 0.5, 0.5, 1.0, 1.0, 1.0]), None);
+        assert_eq!(consensus(&mut [0.5, 0.5, 0.5, 0.5, 1.0, 1.0]), Some(0.5));
+        assert_eq!(consensus(&mut [0.5, 0.5]), None);
+    }
+    #[test] fn single_bad_landmark_cannot_produce_a_confident_distant_hand() {
+        let k=Intrinsics::LEGACY;
+        let (image,world)=fixture(0.5,0.3,1.,k);
+        // Perturb one MCP over a range of plausible image localization errors.
+        // Rejection is acceptable; any accepted fit must remain near the truth.
+        for i in [5,9,17] { for delta in [-0.10,-0.05,0.05,0.10] {
+            let mut im=image; im[i].x+=delta;
+            if let Some(z)=estimate(&im,&world,k) {
+                assert!((z-0.5).abs()<0.13,"landmark {i} delta {delta} produced {z}");
+            }
+        }}
+    }
+    #[test] fn filter_rejects_invalid_samples_and_limits_one_frame_spikes() {
+        let mut f=DepthFilter::default();
+        assert_eq!(f.update(Some(0.5),0.),0.5);
+        let x=f.update(Some(1.9),1./30.);
+        assert!(x>0.5 && x<0.55,"one bad frame moved depth to {x}");
+        let held=f.update(Some(f32::NAN),2./30.);
+        assert_eq!(held,x);
+        assert_eq!(f.update(Some(f32::INFINITY),3./30.),x);
+        assert_eq!(f.update(Some(0.05),4./30.),x);
+        assert_eq!(f.update(Some(0.7),1.),0.7, "reacquisition starts fresh");
     }
     #[test] fn filter_is_time_aware_and_reacquires() {
         let mut f=DepthFilter::default(); assert_eq!(f.update(Some(0.5),0.),0.5);

@@ -299,6 +299,9 @@ pub struct FakeSidecar {
     stop: Arc<AtomicBool>,
     hands: Arc<AtomicUsize>,
     detects: Arc<AtomicUsize>,
+    /// Zero uses the legacy fake. Nonzero selects a perspective-projected
+    /// synthetic hand at this optical-axis depth in millimetres.
+    depth_mm: Arc<AtomicUsize>,
 }
 /// Process-global sidecar: every fake-mode bridge connects to this one.
 pub fn sidecar() -> &'static FakeSidecar {
@@ -327,14 +330,15 @@ impl FakeSidecar {
         let stop = Arc::new(AtomicBool::new(false));
         let hands = Arc::new(AtomicUsize::new(0));
         let detects = Arc::new(AtomicUsize::new(0));
+        let depth_mm = Arc::new(AtomicUsize::new(0));
         {
-            let (stop, hands, detects) = (stop.clone(), hands.clone(), detects.clone());
+            let (stop, hands, detects, depth_mm) = (stop.clone(), hands.clone(), detects.clone(), depth_mm.clone());
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     match accept_side.accept() {
                         Ok((stream, _)) => {
-                            let (hands, detects, stop) = (hands.clone(), detects.clone(), stop.clone());
-                            std::thread::spawn(move || serve_conn(stream, hands, detects, stop));
+                            let (hands, detects, stop, depth_mm) = (hands.clone(), detects.clone(), stop.clone(), depth_mm.clone());
+                            std::thread::spawn(move || serve_conn(stream, hands, detects, stop, depth_mm));
                         }
                         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(20));
@@ -344,7 +348,7 @@ impl FakeSidecar {
                 }
             });
         }
-        FakeSidecar { listener, stop, hands, detects }
+        FakeSidecar { listener, stop, hands, detects, depth_mm }
     }
     /// Hands the sidecar reports per detect (1 also drives a skeleton packet
     /// to the driver sensor port).
@@ -354,6 +358,9 @@ impl FakeSidecar {
     pub fn detects(&self) -> usize {
         self.detects.load(Ordering::Relaxed)
     }
+    pub fn set_depth_mm(&self, depth: usize) {
+        self.depth_mm.store(depth, Ordering::Relaxed);
+    }
 }
 /// One sidecar connection: config sentinel -> 0x00 ack; jpeg request ->
 /// fake-hand records; runs until EOF, disconnect, or stop. Read timeouts are
@@ -361,12 +368,12 @@ impl FakeSidecar {
 /// closes normally at the end of the loop; the TIME_WAIT entries its closes
 /// create on 42073 are harmless because the sidecar listener binds with
 /// SO_REUSEADDR (see `FakeSidecar::new`).
-fn serve_conn(stream: TcpStream, hands: Arc<AtomicUsize>, detects: Arc<AtomicUsize>, stop: Arc<AtomicBool>) {
+fn serve_conn(stream: TcpStream, hands: Arc<AtomicUsize>, detects: Arc<AtomicUsize>, stop: Arc<AtomicBool>, depth_mm: Arc<AtomicUsize>) {
     let mut stream = stream;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-    serve_loop(&mut stream, &hands, &detects, &stop);
+    serve_loop(&mut stream, &hands, &detects, &stop, &depth_mm);
 }
-fn serve_loop(stream: &mut TcpStream, hands: &Arc<AtomicUsize>, detects: &Arc<AtomicUsize>, stop: &Arc<AtomicBool>) {
+fn serve_loop(stream: &mut TcpStream, hands: &Arc<AtomicUsize>, detects: &Arc<AtomicUsize>, stop: &Arc<AtomicBool>, depth_mm: &Arc<AtomicUsize>) {
     while !stop.load(Ordering::Relaxed) {
         let mut head = [0u8; 4];
         match fill(stream, &mut head, &stop) {
@@ -399,17 +406,27 @@ fn serve_loop(stream: &mut TcpStream, hands: &Arc<AtomicUsize>, detects: &Arc<At
         for h in 0..n {
             resp.push(h as u8);
             resp.extend_from_slice(&0.9f32.to_le_bytes());
+            let depth = depth_mm.load(Ordering::Relaxed) as f32 / 1000.0;
+            let world = synthetic_palm();
             for i in 0..21 {
-                let img = [0.5f32, 0.9 - 0.03 * i as f32, 0.001 * i as f32];
-                for v in img {
-                    resp.extend_from_slice(&v.to_le_bytes());
-                }
+                let img = if depth > 0.0 {
+                    // Identical normalized intrinsics to the production legacy
+                    // assumption; wrist remains at (0.35, 0.55) as depth varies.
+                    let fx = 1.0 / (2.0 * 0.839);
+                    let fy = 1.0 / (2.0 * 0.58);
+                    let x = (0.35 - 0.5) * depth / fx;
+                    [0.5 + fx * (x + world[i][0]) / (depth + world[i][2]),
+                     0.55 + fy * world[i][1] / (depth + world[i][2]), 0.0]
+                } else {
+                    [0.5f32, 0.9 - 0.03 * i as f32, 0.001 * i as f32]
+                };
+                for v in img { resp.extend_from_slice(&v.to_le_bytes()); }
             }
             for i in 0..21 {
-                let world = [0.01 * i as f32, -0.02 * i as f32, -0.3 + 0.001 * i as f32];
-                for v in world {
-                    resp.extend_from_slice(&v.to_le_bytes());
-                }
+                let point = if depth > 0.0 { world[i] } else {
+                    [0.01 * i as f32, -0.02 * i as f32, -0.3 + 0.001 * i as f32]
+                };
+                for v in point { resp.extend_from_slice(&v.to_le_bytes()); }
             }
         }
         if stream.write_all(&resp).is_err() {
@@ -418,6 +435,18 @@ fn serve_loop(stream: &mut TcpStream, hands: &Arc<AtomicUsize>, detects: &Arc<At
         let _ = stream.flush();
     }
 }
+/// Non-collapsed, intentionally synthetic palm and fingers. This is a
+/// geometry/transport fixture, not a MediaPipe recording or accuracy claim.
+fn synthetic_palm() -> [[f32; 3]; 21] {
+    [
+        [0.,0.,0.], [-0.025,-0.02,0.], [-0.04,-0.035,0.], [-0.052,-0.05,0.], [-0.06,-0.065,0.],
+        [-0.035,-0.065,0.01], [-0.035,-0.09,0.01], [-0.035,-0.11,0.01], [-0.035,-0.13,0.01],
+        [0.,-0.075,0.012], [0.,-0.105,0.012], [0.,-0.13,0.012], [0.,-0.15,0.012],
+        [0.018,-0.07,0.01], [0.018,-0.098,0.01], [0.018,-0.12,0.01], [0.018,-0.14,0.01],
+        [0.035,-0.055,0.008], [0.035,-0.078,0.008], [0.035,-0.095,0.008], [0.035,-0.11,0.008],
+    ]
+}
+
 /// Reads buf completely. Ok(true)=full, Ok(false)=timeout with 0 bytes read
 /// (retry at the boundary), Err=disconnect/partial frame.
 fn fill(stream: &mut TcpStream, buf: &mut [u8], stop: &AtomicBool) -> Result<bool, ()> {

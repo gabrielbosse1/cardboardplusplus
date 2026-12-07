@@ -112,8 +112,9 @@ This eliminates unknown wrist X/Y, uses per-axis normalized focal lengths,
 accounts for relative depth/foreshortening predicted by the model, and reduces
 to `Z=f*W/w` for a transverse segment at equal depth. Lens distortion is not
 removed. Six non-independent palm pairs are evaluated; a median is accepted
-only with at least three mutually agreeing geometrically plausible pairs.
-This is a heuristic consistency check, **not** a confidence interval or proof
+only with at least three mutually agreeing geometrically plausible pairs and
+a strict majority of the accepted pairs. A three-versus-three split is rejected,
+rather than letting one corrupted landmark determine the result. This is a heuristic consistency check, **not** a confidence interval or proof
 of accuracy. The model could be consistently wrong. Wrist and MCP pairs are
 not statistically independent. No sex, age, or population classification is
 inferred. The position is in meters only conditional on the model's own
@@ -190,7 +191,7 @@ environment limitations.
 
 ### Checks run in this environment
 
-* `scripts/test-hand-depth-standalone.sh`: **82 passed**, one unrelated
+* `scripts/test-hand-depth-standalone.sh`: **86 passed**, one unrelated
   `input_eval`-dependent test deliberately skipped. This uses the real Rust
   depth/slot/bone modules with small mock landmark types, not a built bridge or
   live transport. Rust compiler was provisioned separately because this image
@@ -201,9 +202,15 @@ environment limitations.
   **passed**, including controller/Full `/pose/raw` and skeleton checks.
 * `scripts/run-android-native-tests.sh`: **8 suites passed** (video/Opus,
   not camera calibration); existing bundled Opus compiler warnings occurred.
-* Bridge `cargo test --offline -p cardboard-bridge --lib hand_depth`: **blocked**:
-  the Cargo cache lacks the `windows` crate; the environment cannot fetch the
-  crates.io registry. Full bridge/network/sidecar integration not run.
-* `./gradlew :cardboardplusplus-android:testDebugUnitTest --offline`: **blocked**:
-  no Java runtime. Driver Linux full build: **blocked** because SteamVR is not
-  installed (and the environment also lacks CMake). No device was available.
+* At the initial PR commit `c600f55`, GitHub Actions passed the full bridge
+  suites on Windows and Linux, Android lint/unit/replay/APK and emulator jobs,
+  and the Windows and Linux driver builds and tests. These are CI results, not
+  local hardware tests. Follow-up tests add a fake-phone JPEG → real bridge →
+  fake sidecar → driver UDP regression at two synthetic distances, checking
+  wrist reconstruction and local finger translations. Check the current PR
+  run for the results of those additional tests.
+* Local bridge `cargo test --offline -p cardboard-bridge --lib hand_depth` was
+  **blocked**: the Cargo cache lacks the `windows` crate; this environment
+  cannot fetch the crates.io registry. Local Gradle tests were **blocked** by
+  missing Java; a local full driver build was **blocked** by missing SteamVR
+  and CMake. No physical device was available.

@@ -203,6 +203,59 @@ fn camera_frames_drive_hand_detection_and_skeleton_forward() {
     assert_eq!(skel.len(), 879, "skeleton packet must be tag+ts+hand+31 bones");
     bridge.wait_log("skeleton -> driver udp 42074", Duration::from_secs(2));
 }
+/// Synthetic perspective test across the real bridge process and UDP wire.
+/// The fake sidecar returns corresponding image/world landmarks; this verifies
+/// transport and skeleton anchoring, not MediaPipe or physical accuracy.
+#[test]
+fn camera_depth_moves_the_driver_wrist_without_rescaling_fingers() {
+    let _gate = serial();
+    if live_mode() { return; }
+    let fake = sidecar();
+    // Keep the process-global fake clean even when an assertion panics.
+    struct Reset(&'static fakes::FakeSidecar);
+    impl Drop for Reset { fn drop(&mut self) { self.0.set_hands(0); self.0.set_depth_mm(0); } }
+    let _reset = Reset(fake);
+    fake.set_depth_mm(400);
+    fake.set_hands(1);
+    let bridge = start_bridge();
+    let driver = FakeDriver::new();
+    let phone = Phone::new();
+    phone.hello("1.0");
+    bridge.wait_status("phone_connected", serde_json::json!(true), Duration::from_secs(5));
+    let jpeg = fakes::test_jpeg();
+    let mut seq = 0u16;
+    let mut send_frames = |count: usize| {
+        for _ in 0..count {
+            phone.camera(seq, &jpeg);
+            seq = seq.wrapping_add(1);
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    // /pose/raw is not the wrist: reconstruct the wrist from root and bone 1.
+    fn wrist_z(packet: &[u8]) -> Option<f32> {
+        if packet.first() != Some(&0x13) { return None; }
+        let (_,_,b)=cardboard_bridge::ovr_bones::deserialize_bones_udp(&packet[1..])?;
+        let q=b[0].orientation; let p=b[1].position;
+        let z=2.0*(q[1]*q[3]-q[0]*q[2])*p[0]
+            +2.0*(q[2]*q[3]+q[0]*q[1])*p[1]
+            +(1.0-2.0*(q[1]*q[1]+q[2]*q[2]))*p[2];
+        Some(b[0].position[2]+z)
+    }
+    send_frames(25);
+    let near=driver.wait_sensor(Duration::from_secs(5), |p| wrist_z(p).is_some_and(|z|(z+0.4).abs()<0.04));
+    fake.set_depth_mm(800);
+    send_frames(35);
+    let far=driver.wait_sensor(Duration::from_secs(5), |p| wrist_z(p).is_some_and(|z|(z+0.8).abs()<0.04));
+    let (_,_,near_bones)=cardboard_bridge::ovr_bones::deserialize_bones_udp(&near[1..]).unwrap();
+    let (_,_,far_bones)=cardboard_bridge::ovr_bones::deserialize_bones_udp(&far[1..]).unwrap();
+    // Pose is the same in both frames, so changing camera distance must not
+    // rescale the parent-relative finger bones. Check all local translations.
+    for i in 2..26 { for axis in 0..3 {
+        assert!((near_bones[i].position[axis]-far_bones[i].position[axis]).abs()<1e-4,
+                "bone {i} axis {axis} changed length/shape");
+    }}
+}
+
 #[test]
 fn phone_rotation_and_gyro_relay_verbatim_to_driver() {
     let _gate = serial();
