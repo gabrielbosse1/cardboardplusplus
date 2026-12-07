@@ -361,7 +361,7 @@ pub(crate) fn spawn_mediapipe_server(state: &SharedState) -> (Option<MediapipeCl
             s.hand_min_tracking as f32 / 100.0,
             s.hand_palm_every as f32,
         ),
-        Err(_) => (0.5, 0.5, 0.5, 15.0),
+        Err(_) => (0.5, 0.5, 0.5, 1.0),
     };
     if let Some(client) = MediapipeClient::connect_healthy(MEDIAPIPE_PORT, d, p, t, mh) {
         if let Ok(mut s) = state.lock() {
@@ -1333,7 +1333,7 @@ impl AppCore {
             s.hand_min_detection = det.clamp(1, 100);
             s.hand_min_presence = pres.clamp(1, 100);
             s.hand_min_tracking = track.clamp(1, 100);
-            s.hand_palm_every = palm_every.clamp(0, 120);
+            s.hand_palm_every = palm_every.clamp(1, 4);
             let (di, pi, ti, pe) = (s.hand_min_detection, s.hand_min_presence, s.hand_min_tracking, s.hand_palm_every);
             s.push_log(format!(
                 "hand model: detection {di}%, presence {pi}%, tracking {ti}%, palm scan every {pe} frame(s)"

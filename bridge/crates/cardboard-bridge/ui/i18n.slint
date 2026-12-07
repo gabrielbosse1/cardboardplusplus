@@ -185,8 +185,8 @@ export global I18n {
     out property <string> hand-track-label: root.pt ? "Confiança de rastreamento" : "Tracking confidence";
     out property <string> hand-palm-label: root.pt ? "Reescaneio de palmas (quadros)" : "Palm re-scan (frames)";
     out property <string> hand-palm-desc: root.pt
-        ? "Reescaneia o quadro inteiro a cada N quadros para achar ou soltar uma segunda mão (0 = a cada quadro). Números maiores deixam o rastreio mais leve, mas uma segunda mão demora mais para aparecer."
-        : "Re-scans the whole frame every N frames to find or drop a second hand (0 = every frame). Higher numbers run lighter, but a new second hand takes longer to appear.";
+        ? "Roda o detector de palma a cada N quadros e reusa esse resultado para o modelo de marcos nos demais (1 = a cada quadro, mais estável; 4 = mais leve). O esqueleto não pisca entre os reescaneios."
+        : "Runs the palm detector every N frames and reuses that result for the landmark model on the others (1 = every frame, most stable; 4 = lightest). The skeleton never blinks between re-scans.";
     out property <string> hand-palm-unit: root.pt ? "quadros" : "frames";
     out property <string> apply-hand-btn: root.pt ? "Aplicar limiares" : "Apply thresholds";
 

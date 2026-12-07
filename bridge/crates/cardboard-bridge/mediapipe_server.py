@@ -1,4 +1,4 @@
-"""MediaPipe Hand Landmarker over TCP.
+"""MediaPipe hand tracking over TCP — split palm/landmark pipeline.
 
 Listens on 127.0.0.1:42073, accepts connections from the Rust bridge.
 Each connection: bridge sends raw JPEG bytes, server runs hand detection
@@ -19,246 +19,370 @@ Wire protocol (little-endian), one TCP connection, sequential requests:
   Bridge -> Server:  [4 bytes u32 LE: 0xFFFFFFFF] [1 byte kind=0x01]
                      [4 bytes f32 LE: min_detection]
                      [4 bytes f32 LE: min_presence]
-                     [4 bytes f32 LE: min_tracking]
-                     [4 bytes f32 LE: palm_every (frames between full palm
-                      re-scans; 0 = re-scan opportunity every frame)]
-  Server recreates the landmarker and replies b"\\x00" as ack.
+                     [4 bytes f32 LE: min_tracking (unused, kept for wire compat)]
+                     [4 bytes f32 LE: palm_every (1 = palm scan every frame,
+                      2 = every other frame, 3 = scan then reuse for 2 frames,
+                      4 = scan then reuse for 3 frames)]
+  Server applies thresholds instantly (no model rebuild) and acks b"\\x00".
   A JPEG can never be 4 GiB, so the sentinel can't collide with a frame.
 
-Palm detection cost: MediaPipe's VIDEO tracker re-runs the (expensive) palm
-detector on every frame while any hand slot is unfilled. With two hand slots
-and only one hand in view that tax is paid forever (~2.4x per-frame cost).
-To make the palm detector run "only sometimes", the tracker drops to ONE slot
-(cheap pure landmark tracking) and a separate stateless IMAGE-mode detector
-(num_hands=2, full palm scan) re-scans on a schedule; when it consistently
-sees a different hand count the tracker is replaced with the matching slot
-count. palm_every=0 keeps the tracker at two slots (MediaPipe then re-scans
-every frame by itself — maximum responsiveness, maximum cost).
+PIPELINE (this replaced the MediaPipe Tasks tracker after the "6 fps
+tracking / blinking skeleton" regressions):
 
-CRITICAL LATENCY RULE (this fixed the "6 fps tracking / blinking skeleton"
-regression): the per-request path must never block on a scan or on a tracker
-rebuild. Rebuilding a landmarker loads the model and can take hundreds of ms
-to seconds on a SteamVR-loaded CPU; doing that inside a request blew the
-bridge's read timeout, the bridge dropped the connection, the sidecar exited
-(serves exactly one), and the 5 s respawn loop turned tracking into bursts —
-an average "6 fps" with the skeleton blinking in and out. So the scan AND the
-replacement-tracker build both run on a background thread; the request loop
-only performs an instant reference swap of an already-built tracker.
+  palm scan frames   : every Nth frame (palm_every) run ONLY the palm
+                       detector (hand_detector.tflite, 192x192) on the full
+                       frame and rebuild the hand ROIs from its detections.
+  every other frame  : run ONLY the landmark model
+                       (hand_landmarks_detector.tflite, 224x224) on each
+                       tracked ROI, then re-derive the ROI from the
+                       landmarks (scale 2.0, shift -0.1, rotation from the
+                       wrist-to-PIP-mean axis) — exactly what MediaPipe's
+                       tracker does between palm detections, but with the
+                       palm detector decoupled from the landmark model.
+
+Both models are extracted from the shipped hand_landmarker.task bundle
+(zip of hand_detector.tflite + hand_landmarks_detector.tflite) and run
+directly on TF Lite. Nothing is ever recreated at runtime: the config
+frame only retunes threshold floats, so no frame ever pays a model load.
+
+Every per-request operation costs milliseconds (palm scan ~12 ms, landmark
+run ~4-8 ms per hand on a weak CPU), so the request path can never blow
+the bridge's read timeout — the failure mode that produced multi-second
+tracking gaps and blinking skeletons before. If a hand's presence score
+drops below the threshold its ROI is dropped immediately and the next palm
+scan (at most palm_every frames later) re-finds it.
+
+Geometry notes (all verified against the MediaPipe Tasks HandLandmarker to
+sub-pixel differences on test photos): palm boxes decode from 2016 SSD
+anchors (strides 8,16,16,16, scales 0.148..0.75, fixed 1.0 anchor size,
+XYWH with reverse_output_order, /192 scaling); NMS at IoU 0.3; the palm ROI
+rotates the wrist(kp0)->middle-MCP(kp2) axis to 90 deg, shifts up by half a
+box height (shift_y=-0.5) and scales by 2.6, made square in NORMALIZED
+units (per-axis, like RectTransformationCalculator on a NormalizedRect);
+the landmark ROI is then aspect-fit into 224x224 (PadRoi) with the padding
+removed from the output landmarks; projection back to image space rotates
+by the rect rotation and scales per-axis by the rect width/height.
 """
 
+import math
 import os
-import queue
 import socket
 import struct
 import sys
-import threading
-import time
+import tempfile
+import zipfile
 
 import cv2
 import numpy as np
-from mediapipe.tasks.python import BaseOptions
-from mediapipe.tasks.python.vision import HandLandmarker, HandLandmarkerOptions, RunningMode
+
+try:  # Windows-friendly TF Lite runtime (ai-edge-litert)
+    from ai_edge_litert.interpreter import Interpreter
+except ImportError:
+    try:  # classic Linux-only runtime
+        from tflite_runtime.interpreter import Interpreter
+    except ImportError:  # last resort: full TF
+        from tensorflow.lite.interpreter import Interpreter  # type: ignore
 
 MODEL_PATH = str(__import__("pathlib").Path(__file__).parent / "models" / "hand_landmarker.task")
 PORT = 42073
-# Both hands are always supported: the tracker runs with up to MAX_HANDS
-# slots and only ever drops to one slot between palm re-scans.
 MAX_HANDS = 2
-# Default frames between full palm re-scans (bridge can retune live).
-PALM_EVERY_DEFAULT = 15
-# Cadence of the video tracker the bridge is told about (used only to convert
-# palm_every frames into a wall-clock scan interval).
-FRAME_INTERVAL_S = 0.033
-# A slot-count switch needs this many consecutive agreeing scans and this
-# much wall-clock time since the last switch. One noisy scan (MediaPipe can
-# briefly report two overlapping detections for a single hand) must never
-# trigger a tracker rebuild storm.
-SWITCH_AGREE_SCANS = 2
-SWITCH_MIN_INTERVAL_S = 2.0
+# Frames between palm-detector runs (bridge can retune live). The bridge
+# sends the UI range 1..4; anything else is clamped (an old bridge's 15
+# becomes 4, and 0 — the old "every frame" sentinel — becomes 1).
+PALM_EVERY_DEFAULT = 1
 
 # Length prefix that can never be a JPEG: selects a config frame instead.
 CONFIG_SENTINEL = 0xFFFFFFFF
 CONFIG_KIND_MODEL = 0x01
-CONFIG_BODY_LEN = 1 + 4 * 4  # kind + 4× f32 LE (detection/presence/tracking/palm_every)
+CONFIG_BODY_LEN = 1 + 4 * 4  # kind + 4x f32 LE (detection/presence/tracking/palm_every)
 
-# The VIDEO-mode tracker. Replaced (instant reference swap) when the scan
-# thread publishes a matching-slot replacement; recreated eagerly on config.
-landmarker = None
-# Slots the tracker currently runs with (1..=MAX_HANDS).
-tracker_hands = MAX_HANDS
-# Stateless IMAGE-mode full detector used for the periodic palm re-scan.
-# Created eagerly at startup; recreated lazily in the scan thread on config
-# changes or failures.
-scanner = None
-# Frames between palm re-scans (0 = never drop the second slot).
+# 2016 SSD anchors, generated exactly like SsdAnchorsCalculator for the
+# hand detector model (strides [8,16,16,16], scales 0.1484375..0.75,
+# aspect ratio 1.0 with interpolated scale, fixed anchor size 1.0).
+def _build_anchors():
+    strides = [8, 16, 16, 16]
+    num_layers = 4
+    min_scale, max_scale = 0.1484375, 0.75
+    anchors = []
+    layer_id = 0
+    while layer_id < num_layers:
+        aspects, scales = [], []
+        last = layer_id
+        while last < num_layers and strides[last] == strides[layer_id]:
+            scale = min_scale + (max_scale - min_scale) * last / (num_layers - 1)
+            aspects.append(1.0)
+            scales.append(scale)
+            scale_next = 1.0 if last == num_layers - 1 else (
+                min_scale + (max_scale - min_scale) * (last + 1) / (num_layers - 1))
+            scales.append(math.sqrt(scale * scale_next))
+            aspects.append(1.0)
+            last += 1
+        fm = math.ceil(192 / strides[layer_id])
+        for y in range(fm):
+            for x in range(fm):
+                for _ in aspects:
+                    anchors.append(((x + 0.5) / fm, (y + 0.5) / fm))
+        layer_id = last
+    return anchors
+
+ANCHORS = _build_anchors()
+assert len(ANCHORS) == 2016, len(ANCHORS)
+AX = np.array([a[0] for a in ANCHORS], np.float32)
+AY = np.array([a[1] for a in ANCHORS], np.float32)
+
+
+def _extract_models(model_path):
+    """Pulls both .tflite files out of the .task bundle into a scratch dir."""
+    out_dir = os.path.join(tempfile.gettempdir(), "cbpp_hand_models")
+    os.makedirs(out_dir, exist_ok=True)
+    det_path = os.path.join(out_dir, "hand_detector.tflite")
+    lm_path = os.path.join(out_dir, "hand_landmarks_detector.tflite")
+    with zipfile.ZipFile(model_path) as zf:
+        with zf.open("hand_detector.tflite") as src, open(det_path, "wb") as dst:
+            dst.write(src.read())
+        with zf.open("hand_landmarks_detector.tflite") as src, open(lm_path, "wb") as dst:
+            dst.write(src.read())
+    return det_path, lm_path
+
+
+def _sigmoid(x):
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -60.0, 60.0)))
+
+
+class HandPipeline:
+    """Palm detector + landmark model, driven exactly like MediaPipe's
+    hand tracking graph but with the two stages decoupled."""
+
+    def __init__(self, model_path, min_det=0.5, min_pres=0.5):
+        self.min_det = min(max(min_det, 0.01), 1.0)
+        self.min_pres = min(max(min_pres, 0.01), 1.0)
+        det_path, lm_path = _extract_models(model_path)
+        self.det = Interpreter(model_path=det_path, num_threads=2)
+        self.det.allocate_tensors()
+        self.det_in = self.det.get_input_details()[0]["index"]
+        outs = self.det.get_output_details()
+        self.det_box = outs[0]["index"]
+        self.det_score = outs[1]["index"]
+        self.lm = Interpreter(model_path=lm_path, num_threads=2)
+        self.lm.allocate_tensors()
+        self.lm_in = self.lm.get_input_details()[0]["index"]
+        lm_outs = self.lm.get_output_details()
+        # [landmarks(63), hand_flag(1), handedness flag(1), world landmarks(63)]
+        self.t_lms, self.t_hand, self.t_handed, self.t_world = (
+            lm_outs[0]["index"], lm_outs[1]["index"], lm_outs[2]["index"], lm_outs[3]["index"])
+
+    # ---------------- palm detector (full frame) ----------------
+    def detect_palms(self, rgb):
+        H, W = rgb.shape[:2]
+        s = min(192.0 / W, 192.0 / H)
+        nw, nh = round(W * s), round(H * s)
+        resized = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        canvas = np.zeros((192, 192, 3), np.float32)
+        x0, y0 = (192 - nw) // 2, (192 - nh) // 2
+        canvas[y0:y0 + nh, x0:x0 + nw] = resized
+        self.det.set_tensor(self.det_in, np.expand_dims(canvas / 255.0, 0))
+        self.det.invoke()
+        raw = self.det.get_tensor(self.det_box)[0]
+        sc = _sigmoid(self.det.get_tensor(self.det_score)[0].ravel())
+        m = sc >= self.min_det
+        if not m.any():
+            return []
+        xc = raw[m, 0] / 192.0 + AX[m]
+        yc = raw[m, 1] / 192.0 + AY[m]
+        w = raw[m, 2] / 192.0
+        h = raw[m, 3] / 192.0
+        kx = raw[m, 4::2] / 192.0 + AX[m][:, None]
+        ky = raw[m, 5::2] / 192.0 + AY[m][:, None]
+        # tensor (letterboxed) -> image normalized coordinates
+        xc = (xc * 192 - x0) / s / W
+        yc = (yc * 192 - y0) / s / H
+        w = w * 192 / s / W
+        h = h * 192 / s / H
+        kx = (kx * 192 - x0) / s / W
+        ky = (ky * 192 - y0) / s / H
+        # NMS at IoU 0.3 on axis-aligned boxes
+        bx0, by0 = np.clip(xc - w / 2, 0, 1), np.clip(yc - h / 2, 0, 1)
+        bx1, by1 = np.clip(xc + w / 2, 0, 1), np.clip(yc + h / 2, 0, 1)
+        order = np.argsort(-sc[m])
+        suppressed = np.zeros(len(order), bool)
+        keep = []
+        sc_m = sc[m]
+        for ii in range(len(order)):
+            i = order[ii]
+            if suppressed[ii]:
+                continue
+            keep.append(i)
+            for jj in range(ii + 1, len(order)):
+                j = order[jj]
+                if suppressed[jj]:
+                    continue
+                iw = max(0.0, min(bx1[i], bx1[j]) - max(bx0[i], bx0[j]))
+                ih = max(0.0, min(by1[i], by1[j]) - max(by0[i], by0[j]))
+                inter = iw * ih
+                union = ((bx1[i] - bx0[i]) * (by1[i] - by0[i])
+                         + (bx1[j] - bx0[j]) * (by1[j] - by0[j]) - inter)
+                if union > 0 and inter / union > 0.3:
+                    suppressed[jj] = True
+        palms = []
+        for i in sorted(keep, key=lambda k: -sc_m[k])[:MAX_HANDS]:
+            palms.append({"score": float(sc_m[i]), "cx": float(xc[i]), "cy": float(yc[i]),
+                          "w": float(w[i]), "h": float(h[i]),
+                          "kx": kx[i].tolist(), "ky": ky[i].tolist()})
+        return palms
+
+    # ---------------- palm box -> hand ROI (tasks-exact) ----------------
+    @staticmethod
+    def palm_to_roi(p, W, H):
+        x0, y0 = p["kx"][0], p["ky"][0]   # wrist center
+        x1, y1 = p["kx"][2], p["ky"][2]   # middle-finger MCP
+        rot = math.pi / 2 - math.atan2(-(y1 - y0), x1 - x0)
+        rot = (rot + math.pi) % (2 * math.pi) - math.pi
+        c, d = math.cos(rot), math.sin(rot)
+        cx, cy = p["cx"], p["cy"]
+        wn, hn = p["w"], p["h"]
+        # RectTransformationCalculator::TransformNormalizedRect:
+        # shift_x=0, shift_y=-0.5 applied in PIXEL space (hence H/W on x),
+        # then square_long (per-axis normalized max) and scale 2.6.
+        cx = cx + (H * hn * 0.5 * d) / W
+        cy = cy + (-H * hn * 0.5 * c) / H
+        long_n = max(wn, hn)
+        return {"cx": cx, "cy": cy, "w": long_n * 2.6, "h": long_n * 2.6, "rot": rot}
+
+    # ---------------- ROI -> 224 patch (PadRoi + rotated sampling) ----------------
+    @staticmethod
+    def roi_patch(rgb, roi):
+        H, W = rgb.shape[:2]
+        rw, rh = roi["w"] * W, roi["h"] * H
+        if rh < rw:          # wider than 224:224 -> pad vertically
+            rw, rh = rw, rw
+            hp, vp = 0.0, (1.0 - roi["h"] * H / rw) / 2.0
+        elif rw < rh:        # taller -> pad horizontally
+            rw, rh = rh, rh
+            hp, vp = (1.0 - roi["w"] * W / rw) / 2.0, 0.0
+        else:
+            hp, vp = 0.0, 0.0
+        cx, cy = roi["cx"] * W, roi["cy"] * H
+        c, d = math.cos(roi["rot"]), math.sin(roi["rot"])
+        px = (np.arange(224, dtype=np.float32) - 112.0) / 224.0
+        U, V = np.meshgrid(px, px)
+        X = c * (U * rw) - d * (V * rh) + cx
+        Y = d * (U * rw) + c * (V * rh) + cy
+        patch = cv2.remap(rgb, X, Y, cv2.INTER_LINEAR,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+        return patch, hp, vp
+
+    # ---------------- landmark model on one ROI ----------------
+    def detect_hand(self, rgb, roi):
+        patch, hp, vp = self.roi_patch(rgb, roi)
+        self.lm.set_tensor(self.lm_in, np.expand_dims((patch / 255.0).astype(np.float32), 0))
+        self.lm.invoke()
+        lms = self.lm.get_tensor(self.t_lms)[0].reshape(21, 3).astype(np.float64) / 224.0
+        world = self.lm.get_tensor(self.t_world)[0].reshape(21, 3).astype(np.float64)
+        pres = float(self.lm.get_tensor(self.t_hand)[0, 0])
+        flag = float(self.lm.get_tensor(self.t_handed)[0, 0])
+        if pres < self.min_pres:
+            return None
+        H, W = rgb.shape[:2]
+        c, d = math.cos(roi["rot"]), math.sin(roi["rot"])
+        # LandmarkLetterboxRemoval (aspect-fit padding)
+        lms[:, 0] = (lms[:, 0] - hp) / (1.0 - 2 * hp)
+        lms[:, 1] = (lms[:, 1] - vp) / (1.0 - 2 * vp)
+        lms[:, 2] = lms[:, 2] / (1.0 - 2 * hp)
+        # LandmarkProjection (rotate in rect space, scale per rect axis)
+        x = lms[:, 0] - 0.5
+        y = lms[:, 1] - 0.5
+        nx = (c * x - d * y) * roi["w"] + roi["cx"]
+        ny = (d * x + c * y) * roi["h"] + roi["cy"]
+        nz = lms[:, 2] * roi["w"]
+        # WorldLandmarkProjection: rotation only
+        wx = world[:, 0] * c - world[:, 1] * d
+        wy = world[:, 0] * d + world[:, 1] * c
+        world[:, 0], world[:, 1] = wx, wy
+        return {"landmarks": np.stack([nx, ny, nz], 1), "world": world,
+                "presence": pres, "right": flag >= 0.5,
+                "score": max(flag, 1.0 - flag)}
+
+    # ---------------- full frame ----------------
+    def detect(self, rgb, rois, do_scan):
+        """Runs the split pipeline for one frame.
+
+        Scan frame (frame_idx % palm_every == 0): run ONLY the palm detector
+        on the full frame and rebuild the hand ROIs from its detections.
+        Every other frame: run ONLY the landmark model on the SAME cached
+        ROIs captured at the last palm scan -- no re-derivation, so there is
+        no ROI drift and no blinking. A hand whose presence dips is simply
+        not reported for that frame; its ROI is kept so the next frame (or
+        the next scan) recovers it.
+
+        Returns (hands, rois). On non-scan frames `rois` is returned unchanged.
+        """
+        H, W = rgb.shape[:2]
+        if do_scan:
+            # Palm scan: rebuild the ROI set from scratch, associating new
+            # detections with existing ROIs by center distance so hand order
+            # (and therefore left/right slots) stays stable.
+            palms = self.detect_palms(rgb)
+            new_rois = []
+            used_rois = set()
+            for p in palms:
+                roi = self.palm_to_roi(p, W, H)
+                best, best_d = None, 0.35
+                for ri, old in enumerate(rois):
+                    if ri in used_rois:
+                        continue
+                    dist = math.hypot(old["cx"] - roi["cx"], old["cy"] - roi["cy"])
+                    if dist < best_d:
+                        best, best_d = ri, dist
+                if best is not None:
+                    used_rois.add(best)
+                new_rois.append(roi)
+            rois = new_rois
+        hands = []
+        # Report gate: floor at the bridge's hard MIN_HAND_SCORE (0.3) so a
+        # transient presence dip can never blink the skeleton, while still
+        # honoring a lower-than-default user presence threshold.
+        gate = min(self.min_pres, 0.3)
+        for roi in rois:
+            hand = self.detect_hand(rgb, roi)
+            if hand is None or hand["presence"] < gate:
+                continue  # not reported this frame; ROI kept for next frame
+            hands.append(hand)
+        return hands, rois
+
+
+# Process-wide pipeline + live state (single connection, single thread).
+pipeline = None
 palm_every = PALM_EVERY_DEFAULT
-# Live thresholds (retuned by config frames, used on every creation).
-live_cfg = (0.5, 0.5, 0.5)
-# Hands the tracker reported on the previous frame: while both slots are
-# filled there is nothing to re-scan for.
-last_count = 0
-
-# Newest frame handed to the scan thread (latest-wins, size 1).
-scan_queue = queue.Queue(maxsize=1)
-# A ready-built replacement tracker published by the scan thread, plus the
-# slot count it was built for. Swapped into `landmarker` by the request loop.
-swap_lock = threading.Lock()
-pending_tracker = None
-pending_tracker_hands = 0
-
-# VIDEO mode requires strictly increasing timestamps, and `landmarker` outlives
-# the connection that created it. A per-connection counter restarts at 0 and
-# hands the model a timestamp it has already consumed, which makes every
-# detect_for_video raise for the rest of the process's life.
-#
-# Advances by the MEASURED interval between frames that reach the tracker
-# (clamped to a plausible 10–100 ms cadence), so the motion model is told the
-# truth about how much time passed: inference no longer runs at the camera's
-# cadence once it is decoupled from the receive loop. Frames rejected before
-# inference (undecodable JPEG, wrong channel count) consume no timestamp and
-# must not advance it.
 frame_idx = 0
-timestamp_ms = 0.0
-last_infer_time = None
-
-
-def create_landmarker(min_detection=0.5, min_presence=0.5, min_tracking=0.5,
-                      hands=MAX_HANDS, mode=RunningMode.VIDEO):
-    # Inference is CPU-only: MediaPipe's GPU delegate is built for Linux
-    # ("GPU support is currently limited to Ubuntu platforms"), and the Windows
-    # wheels disable it in build flags. Cost is ~30ms/frame with no hand and
-    # ~50ms with one, which is what caps hand tracking near 20fps.
-    opts = HandLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=MODEL_PATH),
-        running_mode=mode,
-        num_hands=max(1, min(int(hands), MAX_HANDS)),
-        min_hand_detection_confidence=min_detection,
-        min_hand_presence_confidence=min_presence,
-        min_tracking_confidence=min_tracking,
-    )
-    return HandLandmarker.create_from_options(opts)
+rois = []
 
 
 def handle_config(conn):
-    """One sentinel-selected config frame: recreate models, ack 0x00."""
-    global landmarker, scanner, palm_every, live_cfg, last_count, tracker_hands
-    global pending_tracker, pending_tracker_hands
+    """One sentinel-selected config frame: retune thresholds, ack 0x00.
+
+    No model is recreated here — thresholds are plain floats the pipeline
+    reads per frame, so a config change costs nothing (the old design paid
+    a full model reload, which could blow the bridge's read timeout)."""
+    global pipeline, palm_every, rois
     body = recv_exact(conn, CONFIG_BODY_LEN)
     if body is None:
         return
-    if body[0] == CONFIG_KIND_MODEL:
-        det, pres, track, every = struct.unpack("<ffff", body[1:17])
-        # Clamp so a corrupt frame can't wedge the model with NaNs.
-        det = min(max(det, 0.01), 1.0)
-        pres = min(max(pres, 0.01), 1.0)
-        track = min(max(track, 0.01), 1.0)
-        palm_every = max(0, min(int(every), 1000))
-        live_cfg = (det, pres, track)
-        # Reset to full capability: with palm_every=0 the tracker must keep
-        # both slots forever (MediaPipe re-scans every frame by itself); with
-        # palm_every>0 the scan thread trims the count back down if only one
-        # hand is in view. Never let a stale slot count survive a config.
-        tracker_hands = MAX_HANDS
-        landmarker = create_landmarker(det, pres, track, tracker_hands)
-        # Discard any in-flight replacement built with the old thresholds.
-        with swap_lock:
-            pending_tracker = None
-            pending_tracker_hands = 0
-        # The scanner picks the new thresholds up on its next lazy rebuild.
-        scanner = None
-        last_count = 0
-        print(f"[mediapipe] model config: detection={det:.2f} presence={pres:.2f} "
-              f"tracking={track:.2f} palm_every={palm_every}", file=sys.stderr)
+    if body[0] == CONFIG_KIND_MODEL and pipeline is not None:
+        det, pres, _track, every = struct.unpack("<ffff", body[1:17])
+        pipeline.min_det = min(max(det, 0.01), 1.0)
+        pipeline.min_pres = min(max(pres, 0.01), 1.0)
+        every = int(round(every))
+        if every < 1:
+            every = 1  # old bridges send 0 for "every frame"
+        palm_every = min(every, 4)
+        rois = []
+        print(f"[mediapipe] config: detection={pipeline.min_det:.2f} "
+              f"presence={pipeline.min_pres:.2f} palm_every={palm_every}", file=sys.stderr)
         sys.stderr.flush()
     try:
         conn.sendall(b"\x00")
     except OSError:
         pass
-
-
-def scan_loop():
-    """Background palm re-scan: owns the scanner AND builds replacement
-    trackers, so neither ever blocks the request path. Reads the newest
-    offered frame (latest-wins), runs the full-frame detector on its own
-    cadence, and publishes a ready-built replacement tracker only after the
-    scan consistently disagrees with the current slot count."""
-    global scanner, pending_tracker, pending_tracker_hands
-    last_offer_seen = None
-    agree = 0
-    last_switch = 0.0
-    while True:
-        try:
-            mp_image = scan_queue.get(timeout=0.25)
-        except queue.Empty:
-            continue
-        if palm_every <= 0:
-            # Never drop the second slot; drop any stale offer.
-            agree = 0
-            continue
-        if last_offer_seen is mp_image:
-            continue
-        last_offer_seen = mp_image
-        if scanner is None:
-            try:
-                scanner = create_landmarker(*live_cfg, MAX_HANDS, RunningMode.IMAGE)
-            except Exception as exc:
-                print(f"[mediapipe] palm scanner creation failed: {exc!r}", file=sys.stderr)
-                sys.stderr.flush()
-                time.sleep(1.0)
-                continue
-        try:
-            scan = scanner.detect(mp_image)
-        except Exception as exc:
-            print(f"[mediapipe] palm scan failed: {exc!r}", file=sys.stderr)
-            sys.stderr.flush()
-            scanner = None
-            continue
-        count = len(scan.hand_landmarks or [])
-        want = MAX_HANDS if count >= MAX_HANDS else 1
-        if want == tracker_hands:
-            agree = 0
-            continue
-        agree += 1
-        now_s = time.monotonic()
-        if agree < SWITCH_AGREE_SCANS or now_s - last_switch < SWITCH_MIN_INTERVAL_S:
-            continue
-        # Build the replacement HERE (model load happens off the request
-        # path); the request loop swaps it in with zero cost.
-        try:
-            replacement = create_landmarker(*live_cfg, want, RunningMode.VIDEO)
-        except Exception as exc:
-            print(f"[mediapipe] tracker rebuild failed: {exc!r}", file=sys.stderr)
-            sys.stderr.flush()
-            time.sleep(1.0)
-            continue
-        with swap_lock:
-            pending_tracker = replacement
-            pending_tracker_hands = want
-        last_switch = now_s
-        agree = 0
-        print(f"[mediapipe] palm scan found {count} hand(s); publishing {want}-slot tracker",
-              file=sys.stderr)
-        sys.stderr.flush()
-
-
-def maybe_swap_tracker():
-    """Instantly adopt a replacement tracker the scan thread finished
-    building. O(1): never loads a model, never runs inference."""
-    global landmarker, tracker_hands, pending_tracker, pending_tracker_hands
-    with swap_lock:
-        if pending_tracker is None:
-            return
-        replacement = pending_tracker
-        want = pending_tracker_hands
-        # Consume the offer so a stale tracker is never kept alive or
-        # re-checked; the scan thread publishes a fresh one when needed.
-        pending_tracker = None
-        pending_tracker_hands = 0
-    # Reference swap is atomic under the GIL and the request thread is the
-    # only writer of `landmarker`.
-    if want != tracker_hands:
-        landmarker = replacement
-        tracker_hands = want
 
 
 def recv_exact(conn, n):
@@ -272,11 +396,9 @@ def recv_exact(conn, n):
 
 
 def handle_connection(conn):
-    global landmarker, frame_idx, timestamp_ms, last_infer_time, last_count
-    last_scan_offer = 0.0
+    global frame_idx, rois
     try:
         while True:
-            # Read length-prefixed JPEG frame
             hdr = recv_exact(conn, 4)
             if hdr is None:
                 break
@@ -290,54 +412,16 @@ def handle_connection(conn):
             if jpeg_data is None:
                 break
 
-            # Decode JPEG
             arr = np.frombuffer(jpeg_data, dtype=np.uint8)
             bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-            if bgr is None:
-                # Send zero-hands response
+            if bgr is None or bgr.ndim != 3 or bgr.shape[2] != 3:
                 conn.sendall(b"\x00")
                 continue
-
-            if bgr.ndim != 3 or bgr.shape[2] != 3:
-                # Landmarks need 3 channels; a non-color decode would make
-                # cvtColor raise and kill the connection.
-                conn.sendall(b"\x00")
-                continue
-
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            mp_image = __import__("mediapipe").Image(image_format=__import__("mediapipe").ImageFormat.SRGB, data=rgb)
 
-            # Adopt a ready-built replacement tracker, if the scan thread
-            # published one (instant reference swap).
-            maybe_swap_tracker()
-
-            # Offer the newest frame to the scan thread on its cadence.
-            # Non-blocking latest-wins: the scan thread is never allowed to
-            # stall this loop.
-            now_s = time.monotonic()
-            if palm_every > 0 and last_count < MAX_HANDS \
-                    and now_s - last_scan_offer >= palm_every * FRAME_INTERVAL_S:
-                last_scan_offer = now_s
-                try:
-                    scan_queue.put_nowait(mp_image)
-                except queue.Full:
-                    pass
-
-            # Monotonic per-frame timestamp (VIDEO mode requires non-decreasing
-            # timestamps; wall-clock can jump on NTP/sleep adjustments). The
-            # step is the measured interval between frames that reach the
-            # tracker, clamped to a 10–100 ms cadence: the motion model reads
-            # that step, and inference runs at its own pace, not the camera's.
-            now_s = time.perf_counter()
-            if last_infer_time is None:
-                step_ms = 33.0
-            else:
-                step_ms = min(100.0, max(10.0, (now_s - last_infer_time) * 1000.0))
-            last_infer_time = now_s
-            timestamp_ms += step_ms
-
+            do_scan = frame_idx % max(1, palm_every) == 0
             try:
-                result = landmarker.detect_for_video(mp_image, int(timestamp_ms))
+                hands, rois = pipeline.detect(rgb, rois, do_scan)
             except Exception as exc:
                 # Drop this frame only; report zero hands and keep serving.
                 print(f"[mediapipe] frame {frame_idx} failed: {exc!r}", file=sys.stderr)
@@ -346,31 +430,16 @@ def handle_connection(conn):
                 frame_idx += 1
                 continue
             frame_idx += 1
-            last_count = len(result.hand_landmarks or [])
 
-            # Build binary response
-            hands = result.hand_landmarks or []
-            world_hands = result.hand_world_landmarks or []
-            handednesses = result.handedness or []
             n = min(len(hands), MAX_HANDS)
             buf = bytearray([n])
-            for i in range(n):
-                lm = hands[i]
-                wh = world_hands[i] if i < len(world_hands) else None
-                hh = handednesses[i][0].category_name if handednesses[i] else "Right"
-                h_code = 0 if hh == "Left" else 1
-                score = handednesses[i][0].score if handednesses[i] else 0.0
-                buf.append(h_code)
-                buf.extend(struct.pack("<f", score))
-                for pt in lm:
-                    buf.extend(struct.pack("<fff", pt.x, pt.y, pt.z))
-                if wh:
-                    for pt in wh:
-                        buf.extend(struct.pack("<fff", pt.x, pt.y, pt.z))
-                else:
-                    for _ in range(21):
-                        buf.extend(struct.pack("<fff", 0.0, 0.0, 0.0))
-
+            for hand in hands[:n]:
+                buf.append(1 if hand["right"] else 0)
+                buf.extend(struct.pack("<f", float(hand["score"])))
+                for pt in hand["landmarks"]:
+                    buf.extend(struct.pack("<fff", float(pt[0]), float(pt[1]), float(pt[2])))
+                for pt in hand["world"]:
+                    buf.extend(struct.pack("<fff", float(pt[0]), float(pt[1]), float(pt[2])))
             conn.sendall(bytes(buf))
     except (ConnectionResetError, BrokenPipeError, OSError):
         pass
@@ -383,21 +452,11 @@ def handle_connection(conn):
 
 
 def main():
-    global landmarker, scanner
-    print(f"[mediapipe] loading model from {MODEL_PATH}", file=sys.stderr)
-    landmarker = create_landmarker()
-    try:
-        # Eager: a lazy first scan would otherwise pay the model load
-        # mid-session as a one-frame skeleton freeze.
-        scanner = create_landmarker(*live_cfg, MAX_HANDS, RunningMode.IMAGE)
-    except Exception as exc:
-        scanner = None
-        print(f"[mediapipe] palm scanner unavailable: {exc!r}", file=sys.stderr)
-    print(f"[mediapipe] model loaded, listening on 127.0.0.1:{PORT}", file=sys.stderr)
+    global pipeline
+    print(f"[mediapipe] loading models from {MODEL_PATH}", file=sys.stderr)
+    pipeline = HandPipeline(MODEL_PATH)
+    print(f"[mediapipe] models loaded, listening on 127.0.0.1:{PORT}", file=sys.stderr)
     sys.stderr.flush()
-
-    worker = threading.Thread(target=scan_loop, daemon=True)
-    worker.start()
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

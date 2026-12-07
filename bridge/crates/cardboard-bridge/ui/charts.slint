@@ -1,5 +1,5 @@
 import { Theme } from "tokens.slint";
-import { ChartData, ChartSeries } from "state.slint";
+import {BridgeState,  ChartData, ChartSeries } from "state.slint";
 import { AudioText } from "i18n_audio.slint";
 
 // Theme colour of a series tone (ui_model.rs `tone`).
@@ -34,7 +34,7 @@ export component TimeChart inherits VerticalLayout {
         Text {
             text: AudioText.chart-title(root.data.key);
             color: Theme.text-secondary;
-            font-size: 12px;
+            font-size: 12px * BridgeState.ui-scale-factor;
             font-weight: 600;
             horizontal-stretch: 1;
             overflow: elide;
@@ -51,7 +51,7 @@ export component TimeChart inherits VerticalLayout {
                 height: 100%;
                 text: root.hover-index >= 0 ? ("−" + (root.bins - 1 - root.hover-index) + " s") : AudioText.chart-window;
                 color: Theme.text-muted;
-                font-size: 11px;
+                font-size: 11px * BridgeState.ui-scale-factor;
                 font-family: Theme.font-mono;
                 horizontal-alignment: right;
                 vertical-alignment: center;
@@ -77,7 +77,7 @@ export component TimeChart inherits VerticalLayout {
             Text {
                 text: AudioText.series-label(s.key);
                 color: Theme.text-muted;
-                font-size: 11px;
+                font-size: 11px * BridgeState.ui-scale-factor;
             }
             Rectangle {
                 min-width: 68px;
@@ -90,7 +90,7 @@ export component TimeChart inherits VerticalLayout {
                     height: 100%;
                     text: root.hover-index >= 0 && root.hover-index < s.values.length ? s.values[root.hover-index] : s.latest;
                     color: Theme.text-primary;
-                    font-size: 11px;
+                    font-size: 11px * BridgeState.ui-scale-factor;
                     font-family: Theme.font-mono;
                     vertical-alignment: center;
                     overflow: elide;
@@ -111,7 +111,7 @@ export component TimeChart inherits VerticalLayout {
                 width: parent.width;
                 text: root.data.y-max-label;
                 color: Theme.text-muted;
-                font-size: 10px;
+                font-size: 10px * BridgeState.ui-scale-factor;
                 font-family: Theme.font-mono;
                 horizontal-alignment: right;
             }
@@ -121,7 +121,7 @@ export component TimeChart inherits VerticalLayout {
                 width: parent.width;
                 text: root.data.y-mid-label;
                 color: Theme.text-muted;
-                font-size: 10px;
+                font-size: 10px * BridgeState.ui-scale-factor;
                 font-family: Theme.font-mono;
                 horizontal-alignment: right;
             }
@@ -131,7 +131,7 @@ export component TimeChart inherits VerticalLayout {
                 width: parent.width;
                 text: "0";
                 color: Theme.text-muted;
-                font-size: 10px;
+                font-size: 10px * BridgeState.ui-scale-factor;
                 font-family: Theme.font-mono;
                 horizontal-alignment: right;
             }
@@ -179,7 +179,7 @@ export component TimeChart inherits VerticalLayout {
                 height: 100%;
                 text: AudioText.chart-no-data;
                 color: Theme.text-muted;
-                font-size: 11px;
+                font-size: 11px * BridgeState.ui-scale-factor;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -199,14 +199,14 @@ export component TimeChart inherits VerticalLayout {
         Text {
             text: "−120 s";
             color: Theme.text-muted;
-            font-size: 10px;
+            font-size: 10px * BridgeState.ui-scale-factor;
             font-family: Theme.font-mono;
             horizontal-stretch: 1;
         }
         Text {
             text: "−60 s";
             color: Theme.text-muted;
-            font-size: 10px;
+            font-size: 10px * BridgeState.ui-scale-factor;
             font-family: Theme.font-mono;
             horizontal-stretch: 1;
             horizontal-alignment: center;
@@ -214,7 +214,7 @@ export component TimeChart inherits VerticalLayout {
         Text {
             text: AudioText.chart-now;
             color: Theme.text-muted;
-            font-size: 10px;
+            font-size: 10px * BridgeState.ui-scale-factor;
             font-family: Theme.font-mono;
             horizontal-stretch: 1;
             horizontal-alignment: right;

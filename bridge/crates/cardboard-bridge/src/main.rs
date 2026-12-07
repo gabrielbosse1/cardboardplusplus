@@ -205,7 +205,33 @@ fn open_main(core: &Arc<AppCore>, reopen: &WizardHandle) {
         slint::CloseRequestResponse::HideWindow
     });
     ui.show().expect("show bridge UI");
+    start_ui_scale_tracker(&ui);
     Box::leak(Box::new(ui));
+}
+
+/// Keeps the UI scale factor (the `BridgeState.ui-scale-factor` Slint global, which the
+/// font sizes are bound to) in sync with the live window width so text scales
+/// with the window instead of reflowing onto extra lines. Slint 1.17 cannot
+/// derive a dimensionless ratio from `root.width` (no length/length division),
+/// so the factor is computed here from the physical window size and the DPI
+/// scale factor. The timer is leaked: it runs for the whole event loop.
+fn start_ui_scale_tracker(ui: &MainWindow) {
+    let weak = ui.as_weak();
+    let timer = Box::leak(Box::new(slint::Timer::default()));
+    timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(200),
+        move || {
+            let Some(ui) = weak.upgrade() else { return; };
+            let window = ui.window();
+            let scale = window.scale_factor();
+            if scale > 0.0 {
+                let logical_width = window.size().width as f32 / scale;
+                let factor = (logical_width / 1180.0).clamp(0.82, 1.15);
+                ui.global::<BridgeState>().set_ui_scale_factor(factor);
+            }
+        },
+    );
 }
 /// Connects every hub callback to the core: wizard reopen, driver install,
 /// stream settings apply, audio switches, hand-tracking toggles, model retune, and

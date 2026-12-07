@@ -33,13 +33,13 @@ component TopStatusItem inherits HorizontalLayout {
     Text {
         text: root.label;
         color: Theme.text-muted;
-        font-size: 12px;
+        font-size: 12px * BridgeState.ui-scale-factor;
         vertical-alignment: center;
     }
     Text {
         text: root.value;
         color: Theme.text-primary;
-        font-size: 12px;
+        font-size: 12px * BridgeState.ui-scale-factor;
         font-weight: 600;
         font-family: Theme.font-mono;
         vertical-alignment: center;
@@ -69,14 +69,14 @@ component TopBar inherits Rectangle {
             Text {
                 text: I18n.app-name;
                 color: Theme.text-primary;
-                font-size: 15px;
+                font-size: 15px * BridgeState.ui-scale-factor;
                 font-weight: 700;
                 vertical-alignment: center;
             }
             Text {
                 text: I18n.app-subtitle;
                 color: Theme.text-muted;
-                font-size: 12px;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 vertical-alignment: center;
             }
         }
@@ -184,7 +184,7 @@ component NavItem inherits Rectangle {
         Text {
             text: root.label;
             color: root.active ? Theme.accent : Theme.text-primary;
-            font-size: 13px;
+            font-size: 13px * BridgeState.ui-scale-factor;
             font-weight: root.active ? 600 : 500;
             vertical-alignment: center;
             overflow: elide;
@@ -378,7 +378,7 @@ export component MainWindow inherits Window {
                     Text {
                         text: I18n.modal-restart-title;
                         color: Theme.text-primary;
-                        font-size: 18px;
+                        font-size: 18px * BridgeState.ui-scale-factor;
                         font-weight: 700;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
@@ -392,14 +392,14 @@ export component MainWindow inherits Window {
                 Text {
                     text: I18n.modal-restart-body;
                     color: Theme.text-secondary;
-                    font-size: 13px;
+                    font-size: 13px * BridgeState.ui-scale-factor;
                     wrap: word-wrap;
                 }
 
                 if BridgeState.steamvr-note != "" : Text {
                     text: BridgeState.steamvr-note;
                     color: Theme.warn;
-                    font-size: 12px;
+                    font-size: 12px * BridgeState.ui-scale-factor;
                     wrap: word-wrap;
                 }
 

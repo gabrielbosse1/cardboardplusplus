@@ -57,3 +57,6 @@ venv/
 # Generated Vulkan SPIR-V headers (scripts/build-spirv.ps1)
 driver_cardboardplusplus/include/shaders/spirv/
 .cache/
+
+# Local validation fixtures (not part of the build)
+image-search/

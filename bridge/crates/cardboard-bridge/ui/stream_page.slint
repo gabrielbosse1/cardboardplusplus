@@ -70,14 +70,14 @@ component StreamStatusCard inherits Rectangle {
             Text {
                 text: I18n.endpoint-driver;
                 color: Theme.text-primary;
-                font-size: 12px;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 font-weight: 600;
                 vertical-alignment: center;
             }
             Text {
                 text: BridgeState.driver-connected ? I18n.status-online : I18n.status-offline;
                 color: BridgeState.driver-connected ? Theme.ok : Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 vertical-alignment: center;
             }
 
@@ -95,7 +95,7 @@ component StreamStatusCard inherits Rectangle {
             Text {
                 text: BridgeState.encoder-active ? BridgeState.encoder-name : I18n.status-idle;
                 color: BridgeState.encoder-active ? Theme.text-secondary : Theme.text-muted;
-                font-size: 12px;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 vertical-alignment: center;
             }
 
@@ -113,14 +113,14 @@ component StreamStatusCard inherits Rectangle {
             Text {
                 text: I18n.endpoint-phone;
                 color: Theme.text-primary;
-                font-size: 12px;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 font-weight: 600;
                 vertical-alignment: center;
             }
             Text {
                 text: BridgeState.phone-connected ? BridgeState.phone-ip : I18n.status-offline;
                 color: BridgeState.phone-connected ? Theme.ok : Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px * BridgeState.ui-scale-factor;
                 vertical-alignment: center;
             }
             VerticalLayout {
@@ -223,7 +223,7 @@ component PreviewFrame inherits Rectangle {
         Text {
             text: BridgeState.driver-connected ? I18n.preview-waiting-title : I18n.preview-offline-title;
             color: Theme.viewport-text;
-            font-size: 13px;
+            font-size: 13px * BridgeState.ui-scale-factor;
             font-weight: 600;
             horizontal-alignment: center;
         }
@@ -231,7 +231,7 @@ component PreviewFrame inherits Rectangle {
         Text {
             text: BridgeState.driver-connected ? I18n.preview-waiting-sub : I18n.preview-offline-sub;
             color: Theme.viewport-text-dim;
-            font-size: 12px;
+            font-size: 12px * BridgeState.ui-scale-factor;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
@@ -261,7 +261,7 @@ component StreamPreviewSection inherits VerticalLayout {
         Text {
             text: I18n.preview-heading;
             color: Theme.text-primary;
-            font-size: 13px;
+            font-size: 13px * BridgeState.ui-scale-factor;
             font-weight: 600;
             vertical-alignment: center;
         }
@@ -285,7 +285,7 @@ component StreamPreviewSection inherits VerticalLayout {
                     Text {
                         text: I18n.preview-toggle-label;
                         color: Theme.text-secondary;
-                        font-size: 12px;
+                        font-size: 12px * BridgeState.ui-scale-factor;
                         vertical-alignment: center;
                     }
                     VerticalLayout {
@@ -527,7 +527,7 @@ component StreamSettingsColumn inherits VerticalLayout {
         Text {
             text: BridgeState.bandwidth-management ? I18n.bitrate-managed-note : I18n.bitrate-manual-note;
             color: Theme.text-secondary;
-            font-size: 12px;
+            font-size: 12px * BridgeState.ui-scale-factor;
             wrap: word-wrap;
         }
     }
@@ -615,7 +615,7 @@ component StreamSettingsColumn inherits VerticalLayout {
                     Text {
                         text: I18n.encoder-mode-label;
                         color: Theme.text-primary;
-                        font-size: 13px;
+                        font-size: 13px * BridgeState.ui-scale-factor;
                         font-weight: 500;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
