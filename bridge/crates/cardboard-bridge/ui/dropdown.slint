@@ -1,5 +1,5 @@
 import { Theme } from "tokens.slint";
-import { ChoiceItem } from "state.slint";
+import { UiScale, ChoiceItem } from "state.slint";
 
 // Themed single-choice dropdown for backend-enumerated options (devices,
 // presets). The selected entry is whatever the backend reports
@@ -106,7 +106,7 @@ export component Dropdown inherits Rectangle {
         color: !root.active ? Theme.text-disabled
              : (root.current-index >= 0 && root.current-index < root.items.length && !root.items[root.current-index].enabled) ? Theme.warn
              : Theme.text-primary;
-        font-size: 12px;
+        font-size: 12px * UiScale.factor;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -167,7 +167,7 @@ export component Dropdown inherits Rectangle {
                             height: 100%;
                             text: root.item-text(it);
                             color: it.enabled ? Theme.text-primary : Theme.text-disabled;
-                            font-size: 12px;
+                            font-size: 12px * UiScale.factor;
                             vertical-alignment: center;
                             overflow: elide;
                         }

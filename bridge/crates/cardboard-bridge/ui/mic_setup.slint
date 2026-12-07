@@ -1,4 +1,4 @@
-import { BridgeState } from "state.slint";
+import { UiScale, BridgeState } from "state.slint";
 import { Theme } from "tokens.slint";
 import { AudioText } from "i18n_audio.slint";
 import { ActionButton, InlineBanner } from "widgets.slint";
@@ -6,14 +6,14 @@ import { ActionButton, InlineBanner } from "widgets.slint";
 // Body paragraph.
 component Para inherits Text {
     color: Theme.text-secondary;
-    font-size: 13px;
+    font-size: 13px * UiScale.factor;
     wrap: word-wrap;
 }
 
 // Monospace fact line (file path, signer, device name).
 component Fact inherits Text {
     color: Theme.text-muted;
-    font-size: 11px;
+    font-size: 11px * UiScale.factor;
     font-family: Theme.font-mono;
     wrap: word-wrap;
 }
@@ -38,7 +38,7 @@ component StepDots inherits HorizontalLayout {
         Text {
             text: i + 1;
             color: i + 1 == root.viewing ? Theme.on-accent : Theme.text-secondary;
-            font-size: 12px;
+            font-size: 12px * UiScale.factor;
             font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -125,7 +125,7 @@ export component MicSetupModal inherits Rectangle {
                 Text {
                     text: root.windows ? AudioText.guide-title : AudioText.linux-title;
                     color: Theme.text-primary;
-                    font-size: 18px;
+                    font-size: 18px * UiScale.factor;
                     font-weight: 700;
                     horizontal-stretch: 1;
                     vertical-alignment: center;
@@ -165,7 +165,7 @@ export component MicSetupModal inherits Rectangle {
                 Text {
                     text: AudioText.step-prefix + root.viewing + AudioText.of + "6 — " + AudioText.step-name(root.viewing);
                     color: Theme.text-primary;
-                    font-size: 14px;
+                    font-size: 14px * UiScale.factor;
                     font-weight: 600;
                 }
 

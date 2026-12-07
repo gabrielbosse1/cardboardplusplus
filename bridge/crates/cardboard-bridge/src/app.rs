@@ -303,7 +303,7 @@ impl Default for AppState {
             hand_min_detection: 50,
             hand_min_presence: 50,
             hand_min_tracking: 50,
-            hand_palm_every: 15,
+            hand_palm_every: 1,
             install_busy: false,
             install_note: String::new(),
             install_progress: 0.0,
