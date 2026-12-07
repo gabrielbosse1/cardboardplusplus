@@ -70,18 +70,36 @@ import socket
 import struct
 import sys
 import tempfile
+import time
 import zipfile
 
-import cv2
-import numpy as np
+try:
+    import cv2
+    import numpy as np
+except ImportError as exc:  # keep the bridge log actionable, not a raw traceback
+    sys.exit(
+        f"[mediapipe] FATAL: {exc}\n"
+        "[mediapipe] Fix: py -3 -m pip install -r requirements.txt\n"
+        "[mediapipe] Hand tracking stays idle until then.")
 
+# TF Lite runtime selection. The split palm/landmark pipeline needs a bare
+# TF Lite Interpreter; pick the first runtime that imports. If none does,
+# the mediapipe package (with its bundled runtime behind the Tasks API) is
+# used as a fallback pipeline instead — see TasksPipeline below.
+HAVE_LITERT = False
 try:  # Windows-friendly TF Lite runtime (ai-edge-litert)
     from ai_edge_litert.interpreter import Interpreter
+    HAVE_LITERT = True
 except ImportError:
     try:  # classic Linux-only runtime
         from tflite_runtime.interpreter import Interpreter
-    except ImportError:  # last resort: full TF
-        from tensorflow.lite.interpreter import Interpreter  # type: ignore
+        HAVE_LITERT = True
+    except ImportError:
+        try:  # last resort: full TF
+            from tensorflow.lite.interpreter import Interpreter  # type: ignore
+            HAVE_LITERT = True
+        except ImportError:
+            Interpreter = None  # only the mediapipe Tasks fallback can save us
 
 MODEL_PATH = str(__import__("pathlib").Path(__file__).parent / "models" / "hand_landmarker.task")
 PORT = 42073
@@ -357,6 +375,78 @@ frame_idx = 0
 rois = []
 
 
+class TasksPipeline:
+    """mediapipe-package fallback: the Tasks API HandLandmarker.
+
+    Used when no bare TF Lite runtime is importable but the full mediapipe
+    package is (machines provisioned before the split pipeline existed).
+    Functionally identical output to HandPipeline.detect: same hand dicts,
+    same detect() signature, same wire serialization. Runs the classic
+    VIDEO-mode tracker on every frame — no ROI caching, no palm_every
+    (the palm/landmark split only exists in the bare-TF-Lite pipeline).
+    """
+
+    def __init__(self, model_path, min_det=0.5, min_pres=0.5):
+        import mediapipe as mp
+        from mediapipe.tasks.python import BaseOptions
+        from mediapipe.tasks.python.vision import (
+            HandLandmarker, HandLandmarkerOptions, RunningMode)
+
+        self.min_det = min(max(min_det, 0.01), 1.0)
+        self.min_pres = min(max(min_pres, 0.01), 1.0)
+        self._mp = mp
+        # Permissive model thresholds: the Tasks API exposes no detection /
+        # presence score we could gate on (handedness score is the only
+        # confidence), so thresholds are applied as result filters below and
+        # config changes never pay a model recreation.
+        self.landmarker = HandLandmarker.create_from_options(HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=model_path),
+            running_mode=RunningMode.VIDEO,
+            num_hands=MAX_HANDS,
+            min_hand_detection_confidence=0.01,
+            min_hand_presence_confidence=0.01,
+            min_tracking_confidence=0.01,
+        ))
+        self._last_infer = None
+        self._ts_ms = 0.0
+
+    def detect(self, rgb, rois, do_scan):
+        # VIDEO mode needs strictly increasing timestamps; step with real
+        # frame time clamped to 10..100 ms like the pre-split sidecar did.
+        now_s = time.perf_counter()
+        step = 33.0 if self._last_infer is None else min(
+            100.0, max(10.0, (now_s - self._last_infer) * 1000.0))
+        self._last_infer = now_s
+        self._ts_ms += step
+        mp_image = self._mp.Image(
+            image_format=self._mp.ImageFormat.SRGB, data=rgb)
+        result = self.landmarker.detect_for_video(mp_image, int(self._ts_ms))
+
+        hands = []
+        lms_all = result.hand_landmarks or []
+        world_all = result.hand_world_landmarks or []
+        handed_all = result.handedness or []
+        for i, lm in enumerate(lms_all):
+            hh = (handed_all[i][0].category_name
+                  if i < len(handed_all) and handed_all[i] else "Right")
+            score = float(handed_all[i][0].score
+                          if i < len(handed_all) and handed_all[i] else 0.0)
+            if score < self.min_det:
+                continue
+            wh = (world_all[i] if i < len(world_all) else None)
+            hands.append({
+                "landmarks": np.array([[p.x, p.y, p.z] for p in lm]),
+                "world": (np.array([[p.x, p.y, p.z] for p in wh])
+                          if wh else np.zeros((21, 3))),
+                # No presence score in the Tasks output; treat found hands
+                # as present (matches the pre-split sidecar's behavior).
+                "presence": 1.0,
+                "right": hh != "Left",  # pre-split mapping: "Left"->0, else 1
+                "score": score,
+            })
+        return hands, rois
+
+
 def handle_config(conn):
     """One sentinel-selected config frame: retune thresholds, ack 0x00.
 
@@ -453,9 +543,22 @@ def handle_connection(conn):
 
 def main():
     global pipeline
-    print(f"[mediapipe] loading models from {MODEL_PATH}", file=sys.stderr)
-    pipeline = HandPipeline(MODEL_PATH)
-    print(f"[mediapipe] models loaded, listening on 127.0.0.1:{PORT}", file=sys.stderr)
+    if HAVE_LITERT:
+        print(f"[mediapipe] loading models from {MODEL_PATH}", file=sys.stderr)
+        pipeline = HandPipeline(MODEL_PATH)
+        print(f"[mediapipe] split pipeline loaded, listening on 127.0.0.1:{PORT}",
+              file=sys.stderr)
+    else:
+        try:
+            pipeline = TasksPipeline(MODEL_PATH)
+        except ImportError:
+            sys.exit(
+                "[mediapipe] FATAL: no TF Lite runtime (ai-edge-litert, tflite-runtime,\n"
+                "[mediapipe] tensorflow) and no mediapipe package are importable.\n"
+                "[mediapipe] Fix: py -3 -m pip install -r requirements.txt\n"
+                "[mediapipe] (installs ai-edge-litert). Hand tracking stays idle until then.")
+        print(f"[mediapipe] mediapipe Tasks fallback pipeline, listening on "
+              f"127.0.0.1:{PORT}", file=sys.stderr)
     sys.stderr.flush()
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
