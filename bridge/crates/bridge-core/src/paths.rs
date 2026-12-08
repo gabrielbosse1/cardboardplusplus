@@ -354,6 +354,14 @@ pub fn gesture_bindings_path() -> PathBuf {
     user_data_dir().join("gesture_bindings.json")
 }
 
+/// Per-user gamepad bindings file: `<user_data_dir>/gamepad_bindings.json`
+/// (Controller Mode: one row per Knuckles leaf, plus per-device overrides).
+/// Deliberately separate from `gesture_bindings.json` so switching the input
+/// mode never rewrites the other mode's configuration.
+pub fn gamepad_bindings_path() -> PathBuf {
+    user_data_dir().join("gamepad_bindings.json")
+}
+
 /// User-saved input preset library: `<user_data_dir>/input_presets.json`
 /// (Controls tab: custom presets CRUD + import/export).
 pub fn input_presets_path() -> PathBuf {

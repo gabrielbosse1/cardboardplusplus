@@ -72,6 +72,17 @@ pub struct AudioStats {
 pub struct EchoResp {
     pub nonce: u64,
 }
+/// Phone-attached gamepad frame (tag 0x16) or its device descriptor.
+///
+/// Decoding is delegated to `crate::gamepad::android_wire`, which owns the
+/// layout; this enum only carries the result so the rest of the bridge treats
+/// phone pads exactly like PC pads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PadTelemetry {
+    Frame(crate::gamepad::android_wire::PadFrame),
+    Descriptor(crate::gamepad::android_wire::PadDescriptor),
+}
+
 /// One decoded datagram from the telemetry socket.
 #[derive(Debug, Clone)]
 pub enum TelemetryPacket {
@@ -82,6 +93,7 @@ pub enum TelemetryPacket {
     MicStatus(MicStatus),
     AudioStats(AudioStats),
     EchoResp(EchoResp),
+    Pad(PadTelemetry),
     Hello(String),
     Ping,
     Unknown,
@@ -107,6 +119,15 @@ pub fn parse_packet(buf: &[u8]) -> TelemetryPacket {
         0x14 if buf.len() >= MIC_STATUS_PACKET_LEN => TelemetryPacket::MicStatus(parse_mic_status(buf)),
         0x15 if buf.len() >= AUDIO_STATS_PACKET_LEN => TelemetryPacket::AudioStats(parse_audio_stats(buf)),
         0x22 if buf.len() >= ECHO_PACKET_LEN => TelemetryPacket::EchoResp(EchoResp { nonce: read_u64(&buf[1..9]) }),
+        0x16 => match crate::gamepad::android_wire::decode(buf) {
+            Some(crate::gamepad::android_wire::PhonePadPacket::Frame(f)) => {
+                TelemetryPacket::Pad(PadTelemetry::Frame(f))
+            }
+            Some(crate::gamepad::android_wire::PhonePadPacket::Descriptor(d)) => {
+                TelemetryPacket::Pad(PadTelemetry::Descriptor(d))
+            }
+            None => TelemetryPacket::Unknown,
+        },
         0x20 => TelemetryPacket::Ping,
         _ => {
             if let Some(version) = phone_hello_version(buf) {

@@ -30,6 +30,7 @@ import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -49,6 +50,7 @@ import com.google.cardboard.network.PeerAddressResolver;
 import com.google.cardboard.permissions.PermissionManager;
 import com.google.cardboard.render.VrRenderer;
 import com.google.cardboard.settings.AppSettings;
+import com.google.cardboard.gamepad.GamepadSource;
 import com.google.cardboard.settings.SettingsMenuController;
 import com.google.cardboard.streaming.CameraStreamer;
 import com.google.cardboard.telemetry.TelemetrySender;
@@ -78,6 +80,7 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
     private AppSettings appSettings;
     private CameraStreamer cameraStreamer;
     private TelemetrySender telemetrySender;
+    private GamepadSource gamepadSource;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
     private SensorManager sensorManager;
@@ -136,6 +139,10 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
                 telemetrySender,
                 listener -> new MicStreamer(peerResolver::resolveUnicastPeer, listener));
         telemetrySender.setControlListener(micCoordinator::onBridgeDesired);
+        gamepadSource = new GamepadSource(telemetrySender);
+        // The listener needs a context, so registration happens here rather
+        // than inside the sender.
+        gamepadSource.attach(this);
 
         Thread capProbe = new Thread(
                 () -> {
@@ -256,6 +263,7 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
         micCoordinator.onPause();
         audioReceiver.stop();
         discoveryManager.stopDiscovery();
+        gamepadSource.stop();
         telemetrySender.stop();
 
         if (sensorManager != null && proximitySensor != null) {
@@ -325,6 +333,7 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
         videoManager.start();
         audioReceiver.start();
         telemetrySender.start();
+        gamepadSource.start();
         micCoordinator.onResume();
 
         if (permissionManager != null && permissionManager.isCameraGranted()) {
@@ -385,6 +394,28 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
         return false;
     }
 
+    /**
+     * Gamepad key reports. Nothing else in the activity reads them, so a real
+     * button press is consumed here; anything that is not a pad control falls
+     * through to the normal handling.
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (gamepadSource != null && gamepadSource.onKeyEvent(event)) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    /** Analog stick, trigger and hat reports. */
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (gamepadSource != null && gamepadSource.onMotionEvent(event)) {
+            return true;
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
@@ -392,6 +423,7 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
         unregisterDiagnosticsSections();
         micCoordinator.shutdown();
         audioReceiver.stop();
+        gamepadSource.stop();
         telemetrySender.stop();
         discoveryManager.stopDiscovery();
         cameraController.release();

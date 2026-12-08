@@ -752,6 +752,109 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
                 push_input_state(&core,&s);}
         });
     }
+    register_pad_pure_callbacks(&ui);
+    // ---- Controller Mode: pad page wiring --------------------------------
+    // Every handler follows the same shape: mutate through AppCore (which owns
+    // persistence), then push the rebuilt view models. No handler keeps its own
+    // copy of the binding set.
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_set_controller_mode(move|mode| {
+            // The mode is a driver setting like any other: the bridge pushes it
+            // and the driver's hot-apply hook flips the selected variant. Hand
+            // tracking is never touched by this: it is the other value of the
+            // same enum.
+            let name = cardboard_bridge::gamepad::index_to_mode(mode);
+            core.settings_set_json_async("input.controller_mode", serde_json::json!(name));
+            if let Some(u)=weak.upgrade(){push_pad_state(&core,&u.global::<BridgeState>());}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_hand_changed(move|hand| {
+            core.pad_set_hand(hand);
+            if let Some(u)=weak.upgrade(){push_pad_state(&core,&u.global::<BridgeState>());}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_select_device(move|key| {
+            core.pad_select_device(key.to_string());
+            if let Some(u)=weak.upgrade(){push_pad_state(&core,&u.global::<BridgeState>());}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_hover(move|kind,id,direction| {
+            // Hover only repaints: the tooltip reads the region back through
+            // `pad-region-for`, so the numbers it shows are the same ones the
+            // tester drew, not a second computation.
+            if kind < 0 { if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                s.set_pad_hover_kind(-1);s.set_pad_hover_id(-1);s.set_pad_hover_direction(0);} return; }
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                s.set_pad_hover_kind(kind);s.set_pad_hover_id(id);s.set_pad_hover_direction(direction);}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_listen_start(move|target| {
+            core.pad_listen_start(target, true);
+            if let Some(u)=weak.upgrade(){push_pad_state(&core,&u.global::<BridgeState>());}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_listen_accept(move|| {
+            let _ = core.pad_listen_accept();
+            if let Some(u)=weak.upgrade(){push_pad_state(&core,&u.global::<BridgeState>());}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_listen_cancel(move|| {
+            core.pad_listen_cancel();
+            if let Some(u)=weak.upgrade(){push_pad_state(&core,&u.global::<BridgeState>());}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_unbind_row(move|target| {
+            let _ = core.pad_unbind(target);
+            if let Some(u)=weak.upgrade(){push_pad_state(&core,&u.global::<BridgeState>());}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_reset_row(move|target| {
+            let _ = core.pad_reset(target);
+            if let Some(u)=weak.upgrade(){push_pad_state(&core,&u.global::<BridgeState>());}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_reset_all(move|| {
+            let _ = core.pad_reset(-1);
+            if let Some(u)=weak.upgrade(){push_pad_state(&core,&u.global::<BridgeState>());}
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_row_options(move|target,mode,deadzone,invert,gain,curve| {
+            // A shape edit never rebinds: the row keeps its physical source and
+            // only the transform changes, so a user tuning a deadzone cannot
+            // accidentally clear the binding.
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                let Some(binding)=core.pad_binding(target) else {return;};
+                let _=core.pad_bind(target, binding.input,
+                    if mode==1 {cardboard_bridge::gamepad::bindings::PadMode::Analog} else {cardboard_bridge::gamepad::bindings::PadMode::Digital},
+                    deadzone, binding.threshold as i32, binding.hysteresis as i32, invert,
+                    gain as i32,
+                    cardboard_bridge::gamepad::ui_model::curve_from_index(curve), false);
+                push_pad_state(&core,&s);}
+        });
+    }
+    // ---- end Controller Mode wiring -------------------------------------
+
     {
         let core=core.clone();let weak=ui.as_weak();
         ui.global::<BridgeState>().on_input_preset_apply(move|name| {
@@ -1038,6 +1141,128 @@ fn push_input_state(core:&AppCore,state:&BridgeState) {
     state.set_gesture_generation(state.get_gesture_generation()+1);
     push_calibration_state(core, state);
 }
+/// Pushes the Controller Mode view models. Rebuilt from `AppCore` on every
+/// tick so the page never holds a stale copy of the binding set; the models are
+/// content-compared before `set`, because a fresh `Rc<VecModel>` per tick is
+/// pointer-unequal and would destroy an open Dropdown popup mid-click.
+fn push_pad_state(core:&AppCore, state:&BridgeState) {
+    let (mode, page, hand, listen) = core.pad_page_ui();
+    state.set_input_controller_mode(mode);
+    state.set_pad_hand(hand);
+    state.set_pad_connected(page.has_device);
+    state.set_pad_family(page.family);
+    state.set_pad_active_name(page.active_name.clone().into());
+    state.set_pad_active_key(page.active_key.clone().into());
+    state.set_pad_listening(listen);
+    state.set_pad_listen_target(page.listen_target);
+    // A code, not a sentence: the page picks the localised wording.
+    state.set_pad_listen_state(page.listen_state);
+    state.set_pad_notice(page.notice);
+
+    let devices:Vec<PadDeviceItem>=page.devices.iter().map(|d|PadDeviceItem{
+        key:d.list_key.clone().into(),name:d.name.clone().into(),family:d.family,
+        connection:d.connection,source:d.source,connected:d.connected,active:d.active,
+        button_count:d.button_count,axis_count:d.axis_count,has_dpad:d.has_dpad,
+        has_triggers:d.has_triggers}).collect();
+    let current = state.get_pad_devices();
+    let current: Vec<PadDeviceItem> = current.iter().collect();
+    if !same_pad_devices(&current,&devices) {
+        state.set_pad_devices(std::rc::Rc::new(slint::VecModel::from(devices)).into());
+    }
+    let regions:Vec<PadRegionItem>=page.regions.iter().map(|r|PadRegionItem{
+        input_kind:r.input_kind,input_id:r.input_id,direction:r.direction,
+        x:r.x,y:r.y,w:r.w,h:r.h,travel:r.travel,label:r.label.clone().into(),
+        bound_rows:r.bound_rows,value:r.value,active:r.active,selected:r.selected}).collect();
+    let current = state.get_pad_regions();
+    let current: Vec<PadRegionItem> = current.iter().collect();
+    if !same_pad_regions(&current,&regions) {
+        state.set_pad_regions(std::rc::Rc::new(slint::VecModel::from(regions)).into());
+    }
+    let rows:Vec<PadRowItem>=page.rows.iter().map(|r|PadRowItem{
+        target:r.target,output:r.output,source_kind:r.source_kind,source_id:r.source_id,
+        direction:r.direction,mode:r.mode,deadzone:r.deadzone,threshold:r.threshold,
+        hysteresis:r.hysteresis,invert:r.invert,gain:r.gain,curve:r.curve,value:r.value,
+        label:r.label.clone().into(),target_label:r.target_label.clone().into(),bound:r.bound})
+        .collect();
+    let current = state.get_pad_rows();
+    let current: Vec<PadRowItem> = current.iter().collect();
+    if !same_pad_rows(&current,&rows) {
+        state.set_pad_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
+    }
+    let cleared:Vec<i32>=page.cleared_rows.clone();
+    if state.get_pad_cleared_rows().iter().collect::<Vec<i32>>() != cleared {
+        state.set_pad_cleared_rows(std::rc::Rc::new(slint::VecModel::from(cleared)).into());
+    }
+    let conflicts:Vec<i32>=page.conflict_targets.clone();
+    if state.get_pad_conflict_targets().iter().collect::<Vec<i32>>() != conflicts {
+        state.set_pad_conflict_targets(std::rc::Rc::new(slint::VecModel::from(conflicts)).into());
+    }
+}
+
+/// Registers the pure (side-effect-free) gamepad callbacks. They read the
+/// already-pushed models rather than the engine, because they run inside the
+/// layout pass and must not take the state lock there.
+fn register_pad_pure_callbacks(ui:&MainWindow) {
+    {
+        // Reads the shared model instead of the engine: the pure callback runs
+        // every frame and must not take the state lock.
+        let ui_weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_region_for(move|kind,id| {
+            let _=kind;_=id;
+            if let Some(u)=ui_weak.upgrade(){let s=u.global::<BridgeState>();
+                if let Some(r)=s.get_pad_regions().iter().find(|r|r.input_kind==kind&&r.input_id==id){
+                    return r.clone();
+                }
+            }
+            PadRegionItem{input_kind:kind,input_id:id,direction:0,x:0.0,y:0.0,w:0.0,h:0.0,
+                travel:0.0,label:"".into(),bound_rows:0,value:0.0,active:false,selected:false}
+        });
+    }
+    {
+        let ui_weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_row_for(move|target| {
+            if let Some(u)=ui_weak.upgrade(){let s=u.global::<BridgeState>();
+                if let Some(r)=s.get_pad_rows().iter().find(|r|r.target==target){
+                    return r.clone();
+                }
+            }
+            PadRowItem{target,output:-1,source_kind:-1,source_id:-1,direction:0,mode:0,
+                deadzone:0,threshold:0,hysteresis:0,invert:false,gain:100,curve:0,value:0.0,
+                label:"".into(),target_label:"".into(),bound:false}
+        });
+    }
+    {
+        let ui_weak=ui.as_weak();
+        ui.global::<BridgeState>().on_pad_conflict_target(move|target| {
+            if let Some(u)=ui_weak.upgrade(){let s=u.global::<BridgeState>();
+                return s.get_pad_conflict_targets().iter().any(|t|t==target);
+            }
+            false
+        });
+    }
+}
+
+fn same_pad_devices(a:&[PadDeviceItem],b:&[PadDeviceItem])->bool {
+    a.len()==b.len()&&a.iter().zip(b).all(|(x,y)|x.key==y.key&&x.name==y.name
+        &&x.family==y.family&&x.connection==y.connection&&x.source==y.source
+        &&x.connected==y.connected&&x.active==y.active&&x.button_count==y.button_count
+        &&x.axis_count==y.axis_count&&x.has_dpad==y.has_dpad&&x.has_triggers==y.has_triggers)
+}
+fn same_pad_regions(a:&[PadRegionItem],b:&[PadRegionItem])->bool {
+    a.len()==b.len()&&a.iter().zip(b).all(|(x,y)|x.input_kind==y.input_kind
+        &&x.input_id==y.input_id&&x.direction==y.direction&&x.x==y.x&&x.y==y.y
+        &&x.w==y.w&&x.h==y.h&&x.label==y.label&&x.bound_rows==y.bound_rows
+        &&x.value==y.value&&x.active==y.active&&x.selected==y.selected)
+}
+fn same_pad_rows(a:&[PadRowItem],b:&[PadRowItem])->bool {
+    a.len()==b.len()&&a.iter().zip(b).all(|(x,y)|x.target==y.target
+        &&x.source_kind==y.source_kind&&x.source_id==y.source_id&&x.direction==y.direction
+        &&x.mode==y.mode&&x.deadzone==y.deadzone&&x.threshold==y.threshold
+        &&x.hysteresis==y.hysteresis&&x.invert==y.invert&&x.gain==y.gain
+        &&x.curve==y.curve&&x.label==y.label&&x.target_label==y.target_label
+        &&x.bound==y.bound&&(x.value-y.value).abs()<0.005)
+}
+
 /// Starts the two hub pollers: a 50ms fast loop for stats/preview frames and
 /// a 1s slow loop for the log view plus driver presence. Both leaked timers.
 fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
@@ -1048,6 +1273,9 @@ fn start_state_poller(core: Arc<AppCore>, weak: slint::Weak<MainWindow>) {
         fast.start(TimerMode::Repeated, Duration::from_millis(50), move || {
             poll_stats(&fast_core, &weak);
             if let Some(u)=weak.upgrade(){push_input_state(&fast_core,&u.global::<BridgeState>());}
+            // The tester and the row list need the live values, so the pad page
+            // rides the same 50 ms tick as the gesture page.
+            if let Some(u)=weak.upgrade(){push_pad_state(&fast_core,&u.global::<BridgeState>());}
         });
     }
     Box::leak(Box::new(fast));

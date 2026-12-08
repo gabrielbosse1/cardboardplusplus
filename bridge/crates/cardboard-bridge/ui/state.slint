@@ -19,6 +19,68 @@ export struct ChoiceItem {
     enabled: bool,
 }
 
+// One connected (or remembered) controller, for the Device list.
+export struct PadDeviceItem {
+    key: string,
+    name: string,
+    // 0 Xbox, 1 PlayStation, 2 Switch, 3 generic.
+    family: int,
+    // 0 USB, 1 Bluetooth/wireless, 2 phone USB, 3 phone Bluetooth, 4 unknown.
+    connection: int,
+    // 0 this PC, 1 the phone.
+    source: int,
+    connected: bool,
+    active: bool,
+    button-count: int,
+    axis-count: int,
+    has-dpad: bool,
+    has-triggers: bool,
+}
+
+// One drawn control of the controller illustration. Coordinates are normalized
+// to the body box (0..1, origin top-left) so the component scales with its
+// container instead of hardcoding pixels.
+export struct PadRegionItem {
+    // 0 button, 1 axis.
+    input-kind: int,
+    input-id: int,
+    // -1 negative, 0 none, 1 positive, for a two-sided axis.
+    direction: int,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    travel: float,
+    label: string,
+    bound-rows: int,
+    value: float,
+    active: bool,
+    selected: bool,
+}
+
+// One binding row: source, output leaf, transform and live value.
+export struct PadRowItem {
+    target: int,
+    // Wire leaf this row publishes (input_eval::OUTPUTS).
+    output: int,
+    source-kind: int,
+    source-id: int,
+    direction: int,
+    // 0 digital, 1 analog.
+    mode: int,
+    deadzone: int,
+    threshold: int,
+    hysteresis: int,
+    invert: bool,
+    gain: int,
+    // 0 linear, 1 smooth, 2 aggressive.
+    curve: int,
+    value: float,
+    label: string,
+    target-label: string,
+    bound: bool,
+}
+
 // One line of a time chart. `commands` is an SVG path in a 120 x 100
 // viewbox built in Rust (gaps = new "M" segments, never zeros); `key` names
 // the legend entry (translated in Slint); `values` = one read-out per bin.
@@ -205,6 +267,61 @@ export global BridgeState {
     in-out property <int> sel-alt-kind: -1;
     in-out property <int> sel-alt-thresh: 70;
     in-out property <int> gesture-generation: 0;
+
+    // ---- Controller Mode -------------------------------------------------
+    // 0 = hand tracking, 1 = gamepad. The two modes keep separate binding
+    // files, so switching never rewrites the other mode's configuration.
+    in-out property <int> input-controller-mode: 0;
+    callback set-controller-mode(int);
+    // The pad the user picked, by list key ("pc:045e:0b12:1"); empty means
+    // "whatever is connected".
+    in-out property <[PadDeviceItem]> pad-devices: [];
+    in-out property <string> pad-active-key: "";
+    in-out property <string> pad-active-name: "";
+    in-out property <bool> pad-connected: false;
+    in-out property <int> pad-family: 0;
+    // 0 left, 1 right, 2 both.
+    in-out property <int> pad-hand: 1;
+    callback pad-hand-changed(int);
+    // Drawn controls, already filtered by the device's capabilities; an input
+    // the pad does not have is never in this list.
+    in-out property <[PadRegionItem]> pad-regions: [];
+    // One row per Knuckles leaf target.
+    in-out property <[PadRowItem]> pad-rows: [];
+    // Hover/highlighting: the input under the pointer, so the tester can show
+    // which binding a control drives and the binding table can highlight it.
+    in-out property <int> pad-hover-kind: -1;
+    in-out property <int> pad-hover-id: -1;
+    in-out property <int> pad-hover-direction: 0;
+    callback pad-hover(int, int, int);
+    // Listen for input.
+    in-out property <bool> pad-listening: false;
+    in-out property <int> pad-listen-target: -1;
+    /// Listen session state, from `gamepad::listen_state_code`: 0 none, 1 waiting,
+    /// 2 candidate, 3 already bound, 4 ambiguous, 5 timed out, 6 device lost,
+    /// 7 assigned. The page maps it to a translated string.
+    in-out property <int> pad-listen-state: 0;
+    callback pad-listen-start(int);
+    callback pad-listen-accept();
+    callback pad-listen-cancel();
+    callback pad-unbind-row(int);
+    callback pad-reset-row(int);
+    callback pad-reset-all();
+    callback pad-select-device(string);
+    /// True for one push after the active pad disconnected.
+    in-out property <bool> pad-notice: false;
+    in-out property <[int]> pad-cleared-rows: [];
+    // Row whose inline transform controls are expanded, -1 for none.
+    in-out property <int> pad-editing-target: -1;
+    // Rows that share an input with another row, so the table can flag them.
+    in-out property <[int]> pad-conflict-targets: [];
+    /// The row's current physical source, so a transform edit keeps the binding
+    /// and only changes its shape. Returns a `PadRowItem` because Slint has no
+    /// tuple return; only the source fields are read.
+    pure callback pad-row-for(int) -> PadRowItem;
+    pure callback pad-conflict-target(int) -> bool;
+    pure callback pad-region-for(int, int) -> PadRegionItem;
+    callback pad-row-options(int, int, int, bool, int, int);
 
     // Stream staged settings.
     in-out property <int> video-width: 2880;

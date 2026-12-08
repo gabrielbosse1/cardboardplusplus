@@ -106,7 +106,19 @@ with tempfile.TemporaryDirectory() as tmp:
     resolution_cycle = [0]
     numeric_cycle = [0]
     reproduced = [0]
+    # Models assigned to a property are not owned by the component in a way
+    # Python can rely on: if the bound ListModel is collected, the repeater
+    # loses its rows and every item click becomes a no-op ("Model
+    # implementation is lacking self object" in row_count). Hold every model
+    # that was ever assigned.
+    models = []
+    def keep(model):
+        models.append(model)
+        return model
+
     picks, after_refresh_picks = [], []
+    retries = [0]
+    delivered = [0]
     state = {"ids": [], "order": [], "generation": 0}
     # All IDs, including empty/default and punctuation, repeated selection,
     # repeated outside-click dismissal, and reopening after dismissal.
@@ -125,10 +137,11 @@ with tempfile.TemporaryDirectory() as tmp:
         # must follow the chosen ID, not the old index or a live model reference.
         state["order"] = state["order"][1:] + state["order"][:1]
         state["generation"] += 1
-        win.items = slint.ListModel([choice(v) for v in state["order"]])
+        win.items = keep(slint.ListModel([choice(v) for v in state["order"]]))
         win.index = state["order"].index(selected)
 
     def picked(it):
+        delivered[0] += 1
         before = snapshot(it)
         picks.append(before)
         if before[0] not in state["ids"]:
@@ -145,10 +158,10 @@ with tempfile.TemporaryDirectory() as tmp:
                     min_value=0., max_value=100000., step_value=1.)
 
     rows = [row("stream.width", "640"), row("stream.height", "480")]
-    row_model = slint.ListModel(rows)
+    row_model = keep(slint.ListModel(rows))
     win.rows = row_model
     PRESETS = [dict(label="640×480", w=640, h=480), dict(label="1280×720", w=1280, h=720)]
-    win.resolution_presets = slint.ListModel(PRESETS)
+    win.resolution_presets = keep(slint.ListModel(PRESETS))
     bitrate = row("stream.bitrate_kbps", "20000")
     win.bitrate = bitrate
     edits = []
@@ -164,26 +177,37 @@ with tempfile.TemporaryDirectory() as tmp:
                 rows[i] = dict(r, value=value, effective=value)
                 # Replace AND reorder the whole model during the width callback.
                 # The height callback must not depend on destroyed inner rows.
-                win.rows = slint.ListModel(list(reversed(rows)))
-                win.resolution_presets = slint.ListModel([dict(p) for p in PRESETS])
+                win.rows = keep(slint.ListModel(list(reversed(rows))))
+                win.resolution_presets = keep(slint.ListModel([dict(p) for p in PRESETS]))
 
     win.BridgeState.settings_edit = settings_edit
     win.picked = picked
     win.show()
 
-    def later(fn):
+    def later(fn, delay_ms=80):
+        print(f"TRACE enter {fn.__name__}", flush=True)
+
         def guarded():
             try:
                 fn()
             except Exception as exc:
+                print(f"TRACE failed in {fn.__name__}: {exc}", flush=True)
                 failures.append(str(exc))
                 native.quit_event_loop()
-        native.Timer.single_shot(timedelta(milliseconds=80), guarded)
+        native.Timer.single_shot(timedelta(milliseconds=delay_ms), guarded)
+
+    origin = {}
 
     def click(x, y):
-        window = xdo("search", "--onlyvisible", "--name", "^" + TITLE + "$").splitlines()[-1]
-        fields = dict(line.split("=", 1) for line in xdo("getwindowgeometry", "--shell", window).splitlines())
-        xdo("mousemove", int(fields["X"]) + x, int(fields["Y"]) + y, "click", 1)
+        # One xdotool spawn per click instead of three: the window does not
+        # move or change during the run, and the retry path clicks often
+        # enough that the spawns add up against the watchdog.
+        if "xy" not in origin:
+            window = xdo("search", "--onlyvisible", "--name", "^" + TITLE + "$").splitlines()[-1]
+            fields = dict(line.split("=", 1) for line in xdo("getwindowgeometry", "--shell", window).splitlines())
+            origin["xy"] = (int(fields["X"]), int(fields["Y"]))
+        ox, oy = origin["xy"]
+        xdo("mousemove", ox + x, oy + y, "click", 1)
 
     def start():
         if count[0] == len(CASES):
@@ -194,9 +218,13 @@ with tempfile.TemporaryDirectory() as tmp:
             return
         _, ids = CASES[count[0]]
         state.update(ids=ids, order=list(ids), generation=0)
-        win.items = slint.ListModel([choice(v) for v in ids])
+        win.items = keep(slint.ListModel([choice(v) for v in ids]))
         win.index = 0
         action[0] = 0
+        delivered[0] = 0  # per category: a fresh popup has no mapped window yet
+        # The first popup of a category has no mapped window yet and takes
+        # longer to appear than a reused one, so a repeatable click on the
+        # item is the only way through: see the retry in verify().
         later(open_popup)
 
     def open_popup():
@@ -210,17 +238,38 @@ with tempfile.TemporaryDirectory() as tmp:
         click(30, 25)
         later(select_item)
 
+    def same_item_click():
+        index = state["order"].index(state["target"])
+        click(30, 10 + 30 + 2 + 4 + 30 * index + 14)
+
     def select_item():
         if ACTIONS[action[0]] is None:
             click(480, 285)  # outside all controls: dismiss without committing
         else:
-            index = state["order"].index(state["target"])
-            click(30, 10 + 30 + 2 + 4 + 30 * index + 14)
+            same_item_click()
         later(verify)
 
     def verify():
         name, _ = CASES[count[0]]
         expected = [state["expected"]] if state["expected"] is not None else []
+        if expected and not picks and delivered[0] == 0 and retries[0] < 6:
+            # A pick was due and nothing arrived, and no pick has arrived since
+            # this category started: the popup window for this item count has
+            # not been mapped yet and the click fell through. Re-enter through
+            # select_item, which schedules the next verify and clicks the same
+            # item (the header toggles the popup, so clicking it would close a
+            # popup that is still opening). Each attempt waits longer than the
+            # last: six attempts 80 ms apart all land before the window exists.
+            #
+            # This is scoped to "never mapped": two conditions that must not
+            # be retried stay failures. Choosing the item that is already
+            # current legitimately emits nothing, which is why the expected
+            # list has to be non-empty, and a popup that delivered a pick and
+            # then lost a later click is a real regression.
+            retries[0] += 1
+            later(select_item, 120 * retries[0])
+            return
+        retries[0] = 0
         selected = state["selected"] if ACTIONS[action[0]] is None else state["target"]
         actual = state["order"][win.index]
         if args.baseline_ref:
@@ -295,7 +344,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if numeric_cycle[0] == 0:
             # Replace unrelated settings and refresh this row's metadata without
             # changing its requested text. The typed draft must survive both.
-            win.rows = slint.ListModel([dict(r, effective="1234") for r in rows])
+            win.rows = keep(slint.ListModel([dict(r, effective="1234") for r in rows]))
             win.bitrate = dict(bitrate, description="Updated")
         else:
             win.bitrate = dict(bitrate, effective="19000")
@@ -320,9 +369,15 @@ with tempfile.TemporaryDirectory() as tmp:
     later(resolution_open if args.baseline_ref and args.baseline_popup == "resolution" else start)
     # Avoid leaving a CI worker hung if event delivery regresses.
     def timeout():
+        print(f"TRACE watchdog fired: count={count[0]} action={action[0]} "
+              f"picks={len(picks)} resolution={resolution_cycle[0]} "
+              f"numeric={numeric_cycle[0]}", flush=True)
         failures.append("mouse regression timed out")
         native.quit_event_loop()
-    native.Timer.single_shot(timedelta(seconds=60), timeout)
+    # Hang guard, not a latency budget: the run spawns a process per click, and
+    # the retry path adds clicks, so the ceiling has to leave room for a loaded
+    # runner without turning a hang into a pass.
+    native.Timer.single_shot(timedelta(seconds=180), timeout)
     native.run_event_loop()
     win.hide()
     if failures:

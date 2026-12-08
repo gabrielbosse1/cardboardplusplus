@@ -80,6 +80,13 @@ bool HmdDriver::SettingsApplyHook(const std::string& id, const cbpp::Json& value
         return true;
     }
     if (id == "input.preset") return true;
+    if (id == "input.controller_mode") {
+        const std::string mode = value.IsString() ? value.text : "";
+        const bool gamepad = mode == "gamepad";
+        m_controllerMode.store(gamepad ? 1 : 0, std::memory_order_relaxed);
+        DriverLog("settings: controller mode %s", gamepad ? "gamepad" : "hand tracking");
+        return true;
+    }
     if (id == "input.capacitive_sensing" || id == "input.full_tracking") {
         const uint32_t bit = id == "input.capacitive_sensing" ? 1u : 2u;
         if (value.boolean) m_inputFlags.fetch_or(bit, std::memory_order_relaxed);
@@ -612,7 +619,9 @@ cbpp::InputCapabilities HmdDriver::GetInputCapabilities() const
 {
     const uint32_t flags = m_inputFlags.load(std::memory_order_relaxed);
     return {m_handsEnabled.load(std::memory_order_relaxed), (flags & 1) != 0,
-            (flags & 2) != 0};
+            (flags & 2) != 0,
+            m_controllerMode.load(std::memory_order_relaxed) ? cbpp::ControllerMode::Gamepad
+                                                            : cbpp::ControllerMode::HandTracking};
 }
 bool HmdDriver::GetControllerInput(int handId, cbpp::ControllerInput& out, double& timeOffset)
 {

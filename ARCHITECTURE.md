@@ -96,8 +96,8 @@ an IDR; Linux blocks on the condition variable.
 | SHM `Local\cardboard_pp_bridge` / `/cardboard_pp_bridge` | driver → bridge | 64×256-byte slot ring. The driver publishes only MT_TELEMETRY (encoder samples plus a 1 Hz status republish); the other message types in `BridgeProtocol.h` are defined but never published |
 | TCP 42075 | bridge ↔ driver | settings protocol v2 (`ControlServer`): hello, schema, state, set/reset/preset/profile, `changed`/`restart_required`/`stream_stats` broadcasts. Unauthenticated, binds all interfaces |
 | UDP 42070 | phone ↔ driver, bridge ↔ driver | discovery beacon/ACK, CARDBOARD_CAP clamp, BRIDGE_HELLO/ACK v1 + STATS, BRIDGE_CFG, BRIDGE_PREVIEW, KEYFRAME_REQ |
-| UDP 42074 | bridge → driver | sensor forward: gyro 0x10, rotation 0x12, skeleton 0x13; controller snapshot 0x14 receiver (bridge evaluation not implemented) |
-| UDP 42071 | phone ↔ bridge | telemetry tags 0x10/0x11/0x12/0x13/0x14/0x15/0x20/0x22; bridge → phone echo probe 0x21 and `CBMC` mic control |
+| UDP 42074 | bridge → driver | sensor forward: gyro 0x10, rotation 0x12, skeleton 0x13, controller snapshot 0x14 (80 B, 350 ms keepalive; frame layout in `gamepad/mod.rs` `wire`) |
+| UDP 42071 | phone ↔ bridge | telemetry tags 0x10/0x11/0x12/0x13/0x14/0x15/0x16/0x20/0x22; bridge → phone echo probe 0x21 and `CBMC` mic control. 0x16 is Controller Mode phone gamepad state |
 | UDP 42076 | bridge → phone | PC system audio, Opus (see docs/AUDIO.md) |
 | UDP 42077 | phone → bridge | phone microphone, Opus, opt-in |
 | UDP 42072 | phone → bridge | camera JPEG |

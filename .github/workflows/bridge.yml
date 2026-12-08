@@ -26,6 +26,13 @@ jobs:
         cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 --locked > $null
         python scripts/check_hand_pose_headers.py
 
+    - name: Slint UI compiles
+      # Own step so a markup error fails in seconds with the compiler's own
+      # file:line:column, instead of arriving later as a build-script panic
+      # inside `cargo test` with the message split across the log.
+      shell: bash
+      run: bash scripts/check-slint-compile.sh
+
     - name: Sidecar rebind guard
       # Own step, before the suite: cargo stops the whole invocation at the
       # first failing test binary, so a failing e2e would otherwise prevent
@@ -118,6 +125,11 @@ jobs:
           done
           exit 1
         fi
+
+    - name: Slint UI compiles
+      # Same gate as the Windows job: the compiler names the file, line and
+      # column, which the build-script panic does not.
+      run: bash scripts/check-slint-compile.sh
 
     - name: Sidecar rebind guard
       # Own step, before the suite: cargo stops the whole invocation at the
@@ -263,9 +275,18 @@ jobs:
         done
         xvfb-run -a python bridge/crates/cardboard-bridge/tests/dropdown_mouse_test.py 2>&1 | tee dropdown-mouse.log
         fixed=${PIPESTATUS[0]}
+        # Print the tail to the step log as well as the annotations: the later
+        # steps annotate rendered images, and those notices push these out of
+        # the small annotation budget the checks API keeps.
         for log in dropdown-baseline.log dropdown-mouse.log; do
-          tail -25 "$log" | paste -sd '|' | fold -w 3000 | head -5 | while IFS= read -r line; do echo "::notice title=$log::$line"; done
+          echo "---- $log (tail)"
+          tail -25 "$log"
+          # Errors, not notices: the notice budget is small and the renders in
+          # the next steps fill it, which is how a failing run kept losing its
+          # only explanation.
+          tail -25 "$log" | paste -sd '|' | fold -w 3000 | head -5 | while IFS= read -r line; do echo "::error::[$log] $line"; done
         done
+        echo "baseline=$baseline fixed=$fixed"
         if [ "$baseline" -ne 0 ] || [ "$fixed" -ne 0 ]; then exit 1; fi
 
     - name: Render Controls evidence (EN/PT, both themes and window sizes)

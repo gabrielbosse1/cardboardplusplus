@@ -227,6 +227,15 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
                     ));
                 }
             }
+            TelemetryPacket::Pad(message) => {
+                if s.phone_connected && s.phone_ip == src.ip().to_string() {
+                    apply_pad_telemetry(&mut s, message);
+                } else {
+                    debug_msg = Some(format!(
+                        "[phone] ignored gamepad data from {src} (not the connected phone)"
+                    ));
+                }
+            }
             // Matched against the outstanding probe in telemetry_loop.
             TelemetryPacket::EchoResp(_) => {}
             TelemetryPacket::Unknown => {}
@@ -237,6 +246,81 @@ fn apply_packet(state: &SharedState, packet: TelemetryPacket, src: SocketAddr) {
         crate::debug_log!(state, "{m}");
     }
 }
+/// Feeds a phone gamepad message into the shared pad engine.
+///
+/// A descriptor registers the device (identity and capabilities) and a frame is
+/// a sample. Both paths end in `PadEngine`, which is the same object the PC
+/// source drives, so a pad on the phone and a pad on this machine are
+/// indistinguishable downstream.
+fn apply_pad_telemetry(s: &mut crate::app::AppState, message: crate::net::telemetry::PadTelemetry) {
+    match message {
+        crate::net::telemetry::PadTelemetry::Descriptor(descriptor) => {
+            let now = std::time::Instant::now();
+            let cleared = s.pad_engine.device_connected(
+                &descriptor.name,
+                descriptor.vendor,
+                descriptor.product,
+                descriptor.family(),
+                descriptor.connection(),
+                crate::gamepad::schema::PadSource::Phone,
+                descriptor.caps,
+                descriptor.device_id,
+                now,
+            );
+            if !cleared.is_empty() {
+                s.push_log(format!(
+                    "phone gamepad: {} binding(s) dropped, this pad lacks those inputs",
+                    cleared.len()
+                ));
+                s.pad_cleared_rows = cleared;
+            }
+        }
+        crate::net::telemetry::PadTelemetry::Frame(frame) => {
+            // A frame from an unknown device still needs a registry entry, or
+            // its samples would be ignored until the descriptor arrives. The
+            // descriptor is authoritative when it comes; this is the fallback
+            // for a phone that sends frames first.
+            if !s
+                .pad_engine
+                .registry()
+                .entries()
+                .iter()
+                .any(|e| {
+                    e.identity.source == crate::gamepad::schema::PadSource::Phone
+                        && e.device_id == frame.device_id
+                })
+            {
+                s.pad_engine.device_connected(
+                    "Phone controller",
+                    0,
+                    0,
+                    crate::gamepad::device::PadFamily::Generic,
+                    if frame.bluetooth {
+                        crate::gamepad::device::PadConnection::PhoneBluetooth
+                    } else {
+                        crate::gamepad::device::PadConnection::PhoneUsb
+                    },
+                    crate::gamepad::schema::PadSource::Phone,
+                    crate::gamepad::device::PadCaps::default(),
+                    frame.device_id,
+                    std::time::Instant::now(),
+                );
+            }
+            if !frame.connected {
+                s.pad_engine
+                    .device_disconnected(crate::gamepad::schema::PadSource::Phone, frame.device_id);
+            }
+            let state = frame.to_state();
+            let now = std::time::Instant::now();
+            // This handler runs on the telemetry thread and must not block it on
+            // a UDP send. The engine keeps the sample; the pad runtime's tick
+            // ships it from its own socket, either as the keepalive or when the
+            // sample's age exceeds one poll interval.
+            let _ = s.pad_engine.on_state(state, now);
+        }
+    }
+}
+
 /// Clears the phone-connected pill when nothing decodable arrived within
 /// PHONE_TIMEOUT. Logs the transition once; Unknown datagrams never count as
 /// activity so noise cannot hold the connection open.

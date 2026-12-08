@@ -249,6 +249,11 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
     Bool("input.full_tracking", "Full hand tracking", "Rastreamento manual completo",
          "Use a dedicated Full skeletal hand device without restarting SteamVR.",
          "Usar um dispositivo de mão Full dedicado sem reiniciar o SteamVR.", ApplyMode::Hot, true);
+    Enum("input.controller_mode", "Controller mode", "Modo do controle",
+         "Hand tracking drives the emulated Knuckles from the cameras. Gamepad drives the same emulated Knuckles from a physical controller; bindings live in the bridge and are stored per mode.",
+         "O rastreamento manual controla o Knuckles emulado pelas câmeras. O controle físico controla os mesmos Knuckles emulados; os vínculos ficam na ponte e são guardados por modo.",
+         ApplyMode::Hot,
+         {{"hand_tracking", true, ""}, {"gamepad", true, ""}}, "hand_tracking");
     Enum("input.preset", "Input preset", "Predefinição de entrada",
          "Input preset identity; binding definitions are edited in the bridge.",
          "Identidade da predefinição; os vínculos são editados na ponte.", ApplyMode::Hot,

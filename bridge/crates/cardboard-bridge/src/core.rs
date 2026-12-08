@@ -805,6 +805,16 @@ fn set_video_bitrate(state: &SharedState, mbps: i32, reason: &str) {
     net::driver::send_config(width, height, fps, mbps, choice);
 }
 
+/// Monotonic microseconds since the first call. Listen sessions, device expiry
+/// and keepalives only compare these against each other, so an arbitrary epoch
+/// is correct and cheap.
+fn now_monotonic_us() -> u64 {
+    use std::sync::OnceLock;
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    epoch.elapsed().as_micros() as u64
+}
+
 impl AppCore {
     /// Builds the core and starts every background loop: driver heartbeat,
     /// phone telemetry, SHM drain (attaches when the driver mapping appears),
@@ -839,6 +849,9 @@ impl AppCore {
         }
         net::driver::spawn(state.clone());
         net::phone::spawn(state.clone());
+        // The pad poller owns evdev/XInput scanning and the 0x14 keepalive. It
+        // no-ops while the mode is hand tracking, so it is always running.
+        crate::gamepad::runtime::spawn(state.clone());
         {
             let shm_state = state.clone();
             thread::spawn(move || {
@@ -1240,6 +1253,32 @@ impl AppCore {
             .map_err(|e| e.to_string())
     }
 
+    /// Submits a settings change from a UI callback, without waiting for the
+    /// ack. The callback runs on the UI thread, so it must never block; the
+    /// authoritative value arrives later through the normal `changed` event
+    /// and updates the row and the pad mode mirror on its own.
+    pub fn settings_set_json_async(&self, id: &str, value: serde_json::Value) {
+        let parsed = match self.state.lock() {
+            Ok(s) => s
+                .settings
+                .rows
+                .iter()
+                .find(|r| r.cap.id == id)
+                .map(|r| crate::net::settings_service::check_json_value(&r.cap, &value)),
+            Err(_) => None,
+        };
+        // Unknown id or an invalid value: drop it rather than pushing a value
+        // the driver's schema would reject. The REST plane reports the reason.
+        let Some(Ok(value)) = parsed else { return };
+        let _ = self.settings_tx.send(
+            crate::net::settings_service::SettingsCommand::Set {
+                id: id.to_string(),
+                value,
+                reply: None,
+            },
+        );
+    }
+
     /// reset_defaults with a blocking ack for the REST plane.
     pub fn settings_reset_blocking(&self) -> Result<crate::net::settings_client::SetOutcome, String> {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1553,6 +1592,356 @@ impl AppCore {
         let s=self.state.lock().unwrap();let live=s.input_seen.is_some_and(|t|t.elapsed().as_millis()<350);
         (s.gestures.clone(),if live {s.input_live.iter().flatten().copied().collect()}else{vec![0.;50]},s.input_error.clone(),live,!s.input_undo.is_empty())
     }
+    // ---- Controller Mode: gamepad pipeline -------------------------------
+
+    /// Persists the pad binding set and keeps the engine in sync. Every editor
+    /// callback goes through here, so the file is written once per change.
+    fn pad_commit(&self, next: crate::gamepad::bindings::PadBindingSet) -> Result<(), String> {
+        next.save_to(&bridge_core::paths::gamepad_bindings_path())?;
+        if let Ok(mut s) = self.state.lock() {
+            s.pad_engine.set_bindings(next);
+        }
+        Ok(())
+    }
+
+    fn pad_change(
+        &self,
+        change: impl FnOnce(&mut crate::gamepad::bindings::PadBindingSet),
+    ) -> Result<(), String> {
+        let mut next = self
+            .state
+            .lock()
+            .map_err(|e| e.to_string())?
+            .pad_engine
+            .bindings()
+            .clone();
+        change(&mut next);
+        self.pad_commit(next)
+    }
+
+    /// Binds a detected input to one target. Applied to the shared row set and,
+    /// when a device is active, to that device's override so picking a different
+    /// controller later does not inherit this choice.
+    pub fn pad_bind(
+        &self,
+        target: i32,
+        input: crate::gamepad::schema::PadInput,
+        mode: crate::gamepad::bindings::PadMode,
+        deadzone: i32,
+        threshold: i32,
+        hysteresis: i32,
+        invert: bool,
+        gain: i32,
+        curve: crate::gamepad::bindings::PadCurve,
+        per_device: bool,
+    ) -> Result<(), String> {
+        let target = target.clamp(0, 24) as usize;
+        self.pad_change(|set| {
+            let mut row = set.row(target);
+            row.input = input;
+            row.mode = mode;
+            row.deadzone = deadzone.clamp(0, 95) as u8;
+            row.threshold = threshold.clamp(1, 95) as u8;
+            row.hysteresis = hysteresis.clamp(0, 50) as u8;
+            row.invert = invert;
+            row.gain = gain.clamp(-200, 200) as i16;
+            row.curve = curve;
+            if per_device {
+                set.set_device_row(&set.active_device.clone(), target, row);
+            } else {
+                set.set_row(target, row);
+            }
+        })
+    }
+
+    /// Clears one row (both halves: shared and the active device's override).
+    pub fn pad_unbind(&self, target: i32) -> Result<(), String> {
+        let target = target.clamp(0, 24) as usize;
+        self.pad_change(|set| {
+            set.set_row(target, crate::gamepad::bindings::PadBinding::unbound());
+            let key = set.active_device.clone();
+            set.clear_device_row(&key, target);
+        })
+    }
+
+    /// Restores the stock mapping for one row, or for every row when
+    /// `target` is negative.
+    pub fn pad_reset(&self, target: i32) -> Result<(), String> {
+        self.pad_change(|set| {
+            if target < 0 {
+                set.reset_to_defaults();
+            } else {
+                set.reset_row(target.clamp(0, 24) as usize);
+            }
+        })
+    }
+
+    /// The user picked a device in the Device list.
+    pub fn pad_select_device(&self, list_key: String) -> bool {
+        // The choice is remembered in the bindings file (`active_device`), not
+        // in the driver settings: it belongs with the mapping it affects.
+        let Ok(mut s) = self.state.lock() else {
+            return false;
+        };
+        if !s.pad_engine.registry_mut().select(&list_key) {
+            return false;
+        }
+        let preferred = s
+            .pad_engine
+            .registry()
+            .active()
+            .map(|e| e.key())
+            .unwrap_or_default();
+        s.pad_engine.registry_mut().set_preferred(preferred.clone());
+        let mut next = s.pad_engine.bindings().clone();
+        next.active_device = preferred;
+        match next.save_to(&bridge_core::paths::gamepad_bindings_path()) {
+            Ok(()) => {
+                s.pad_engine.set_bindings(next);
+                true
+            }
+            Err(e) => {
+                s.push_log(format!("gamepad bindings save failed: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Which hand(s) the pad drives. `0` left, `1` right, `2` both.
+    pub fn pad_set_hand(&self, hand: i32) {
+        if let Ok(mut s) = self.state.lock() {
+            let hand = match hand {
+                0 => crate::gamepad::map::PadHand::Left,
+                2 => crate::gamepad::map::PadHand::Both,
+                _ => crate::gamepad::map::PadHand::Right,
+            };
+            s.pad_engine.set_hand(hand);
+        }
+    }
+
+    /// Starts a Listen-for-input session for one target.
+    pub fn pad_listen_start(&self, target: i32, block_already_bound: bool) {
+        if let Ok(mut s) = self.state.lock() {
+            let target = target.clamp(0, 24) as usize;
+            let baseline = s.pad_engine.view().active_state.unwrap_or_else(|| {
+                crate::gamepad::schema::PadState::neutral(
+                    crate::gamepad::schema::PadSource::Pc,
+                    0,
+                    0,
+                )
+            });
+            s.pad_listen = Some(crate::gamepad::listen::ListenSession::start(
+                target,
+                &baseline,
+                now_monotonic_us(),
+                block_already_bound,
+            ));
+            s.pad_listen_status = Some(crate::gamepad::listen::ListenStatus::Waiting);
+            s.pad_listen_target = target;
+        }
+    }
+
+    pub fn pad_listen_cancel(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.pad_listen = None;
+            s.pad_listen_status = None;
+        }
+    }
+
+    /// Accepts the candidate a finished listen session reported.
+    pub fn pad_listen_accept(&self) -> Result<(), String> {
+        let (target, input) = {
+            let mut s = self.state.lock().map_err(|e| e.to_string())?;
+            let Some(mut session) = s.pad_listen.take() else {
+                return Ok(());
+            };
+            let status = session.accept();
+            s.pad_listen_status = Some(status.clone());
+            match status {
+                crate::gamepad::listen::ListenStatus::Assigned { input, target } => (target, input),
+                _ => {
+                    // Not a candidate, so the session is still live: put it back
+                    // and let the next sample decide.
+                    s.pad_listen = Some(session);
+                    return Ok(());
+                }
+            }
+        };
+        let existing = self
+            .state
+            .lock()
+            .map_err(|e| e.to_string())?
+            .pad_engine
+            .bindings()
+            .row(target);
+        let mode = existing.mode;
+        self.pad_bind(
+            target as i32,
+            input,
+            mode,
+            existing.deadzone as i32,
+            existing.threshold as i32,
+            existing.hysteresis as i32,
+            existing.invert,
+            existing.gain as i32,
+            existing.curve,
+            false,
+        )
+    }
+
+    /// Target indices that share an input, for the conflict warning.
+    pub fn pad_conflicts(&self) -> Vec<usize> {
+        self.state
+            .lock()
+            .map(|s| {
+                let mut targets: Vec<usize> = s
+                    .pad_engine
+                    .bindings()
+                    .conflicts()
+                    .into_iter()
+                    .flat_map(|c| c.targets)
+                    .collect();
+                targets.sort_unstable();
+                targets.dedup();
+                targets
+            })
+            .unwrap_or_default()
+    }
+
+    /// Everything the Controller Mode page renders, plus the two scalars the
+    /// page reads directly (mode and hand).
+    ///
+    /// Runs the "listen for input" session forward on the current sample before
+    /// building the view, so a finished listen state is visible in the same
+    /// frame the input arrived in rather than one poll later.
+    #[allow(clippy::type_complexity)]
+    pub fn pad_page_ui(&self) -> (i32, crate::gamepad::ui_model::GamepadPageUi, i32, bool) {
+        let now = now_monotonic_us();
+        let mut s = match self.state.lock() {
+            Ok(s) => s,
+            Err(_) => {
+                let page = crate::gamepad::ui_model::page_ui(
+                    &Default::default(),
+                    &crate::gamepad::bindings::default_rows(),
+                    crate::gamepad::device::PadFamily::Xbox,
+                    crate::gamepad::device::PadCaps::default(),
+                    0,
+                    1,
+                    None,
+                    0,
+                    None,
+                );
+                return (0, page, 1, false);
+            }
+        };
+        let mode = if s.gamepad_mode { 1 } else { 0 };
+        let hand = match s.pad_engine.hand() {
+            crate::gamepad::map::PadHand::Left => 0,
+            crate::gamepad::map::PadHand::Right => 1,
+            crate::gamepad::map::PadHand::Both => 2,
+        };
+        // Advance the listen session on the freshest sample. The session is
+        // moved out for the update because it needs the binding table at the
+        // same time, and both live behind the same guard.
+        if let Some(mut session) = s.pad_listen.take() {
+            let sample = s
+                .pad_engine
+                .view()
+                .active_state
+                .or_else(|| s.pad_engine.registry().active().and_then(|e| e.last_state))
+                .unwrap_or_else(|| {
+                    crate::gamepad::schema::PadState::neutral(
+                        crate::gamepad::schema::PadSource::Pc,
+                        0,
+                        now,
+                    )
+                });
+            let bindings = s.pad_engine.bindings().clone();
+            let status = session.update(&sample, now, |input| {
+                bindings.rows.iter().position(|r| r.input == input)
+            });
+            s.pad_listen_status = Some(status);
+            if !session.is_finished() {
+                s.pad_listen = Some(session);
+            }
+        }
+        // The view the pad thread published, not the live engine view: the
+        // engine's one-shot fields are already resolved there.
+        let view = s.pad_view.clone();
+        let active_caps = s
+            .pad_engine
+            .registry()
+            .active()
+            .map(|e| e.caps)
+            .unwrap_or_default();
+        let family = s
+            .pad_engine
+            .registry()
+            .active()
+            .map(|e| e.identity.family)
+            .unwrap_or(crate::gamepad::device::PadFamily::Xbox);
+        let rows = s.pad_engine.bindings().rows_for(&s.pad_engine.registry().preferred().to_string());
+        let listening = s.pad_listen_target;
+        let (listen_active, listen_state) = match (&s.pad_listen, &s.pad_listen_status) {
+            (Some(_), Some(status)) => (true, crate::gamepad::listen_state_code(status)),
+            _ => (false, 0),
+        };
+        let mut page = crate::gamepad::ui_model::page_ui(
+            &view,
+            &rows,
+            family,
+            active_caps,
+            mode,
+            hand,
+            if listen_active { Some(listening as i32) } else { None },
+            listen_state,
+            None,
+        );
+        if !s.pad_cleared_rows.is_empty() {
+            page.cleared_rows = s.pad_cleared_rows.iter().map(|r| *r as i32).collect();
+            s.pad_cleared_rows.clear();
+        }
+        // One-shot notices are consumed here, so they show for exactly one push.
+        page.notice = s.pad_notice_pending;
+        s.pad_notice_pending = false;
+        // `editing_target` is owned by the page (it is what the user clicked),
+        // so the poller leaves it alone; pushing -1 every 50 ms would close the
+        // inline controls as fast as they open.
+        (mode, page, hand, listen_active)
+    }
+
+    /// The current binding row for one target, for pure UI reads that cannot
+    /// mutate anything (mirrors of `pad_row_ui` that tolerate a missing row).
+    pub fn pad_row_for(&self, target: i32) -> Option<crate::gamepad::ui_model::PadRowUi> {
+        self.pad_row_ui(target)
+    }
+
+    /// The binding on one row, for edits that reshape it. Returns `None` when
+    /// the state lock is poisoned.
+    pub fn pad_binding(&self, target: i32) -> Option<crate::gamepad::bindings::PadBinding> {
+        let s = self.state.lock().ok()?;
+        let target = target.clamp(0, 24) as usize;
+        Some(s.pad_engine.bindings().row(target))
+    }
+
+    /// One row's live state for the editor: label, value, bound target, and the
+    /// value after the binding pipeline (what the driver will receive).
+    pub fn pad_row_ui(&self, target: i32) -> Option<crate::gamepad::ui_model::PadRowUi> {
+        let s = self.state.lock().ok()?;
+        let target = target.clamp(0, 24) as usize;
+        let set = s.pad_engine.bindings();
+        let row = set.row(target);
+        let state = s.pad_engine.view().active_state;
+        let raw = state.and_then(|st| crate::gamepad::bindings::source_magnitude(
+            &row,
+            &st.axes,
+            st.buttons,
+        ));
+        Some(crate::gamepad::ui_model::PadRowUi::new(target, row, raw))
+    }
+
+    // ---- end Controller Mode ---------------------------------------------
+
     pub fn gesture_persist(&self,mirror:bool)->Result<(),String> {
         self.gesture_set_mirror(mirror);
         self.state.lock().map_err(|e|e.to_string())?.gestures.save().map_err(|e|e.to_string())
