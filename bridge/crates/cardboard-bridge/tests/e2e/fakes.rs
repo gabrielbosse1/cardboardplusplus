@@ -406,27 +406,26 @@ fn serve_loop(stream: &mut TcpStream, hands: &Arc<AtomicUsize>, detects: &Arc<At
         for h in 0..n {
             resp.push(h as u8);
             resp.extend_from_slice(&0.9f32.to_le_bytes());
-            let depth = depth_mm.load(Ordering::Relaxed) as f32 / 1000.0;
+            // Always a hand-shaped palm: the bridge rejects degenerate
+            // landmark sets as phantoms. `depth_mm` selects the distance and
+            // 0 means the 0.5 m default.
+            let depth = match depth_mm.load(Ordering::Relaxed) {
+                0 => 0.5,
+                mm => mm as f32 / 1000.0,
+            };
             let world = synthetic_palm();
+            // Identical normalized intrinsics to the production legacy
+            // assumption; wrist remains at (0.35, 0.55) as depth varies.
+            let fx = 1.0 / (2.0 * 0.839);
+            let fy = 1.0 / (2.0 * 0.58);
+            let x = (0.35 - 0.5) * depth / fx;
             for i in 0..21 {
-                let img = if depth > 0.0 {
-                    // Identical normalized intrinsics to the production legacy
-                    // assumption; wrist remains at (0.35, 0.55) as depth varies.
-                    let fx = 1.0 / (2.0 * 0.839);
-                    let fy = 1.0 / (2.0 * 0.58);
-                    let x = (0.35 - 0.5) * depth / fx;
-                    [0.5 + fx * (x + world[i][0]) / (depth + world[i][2]),
-                     0.55 + fy * world[i][1] / (depth + world[i][2]), 0.0]
-                } else {
-                    [0.5f32, 0.9 - 0.03 * i as f32, 0.001 * i as f32]
-                };
+                let img = [0.5 + fx * (x + world[i][0]) / (depth + world[i][2]),
+                           0.55 + fy * world[i][1] / (depth + world[i][2]), 0.0];
                 for v in img { resp.extend_from_slice(&v.to_le_bytes()); }
             }
             for i in 0..21 {
-                let point = if depth > 0.0 { world[i] } else {
-                    [0.01 * i as f32, -0.02 * i as f32, -0.3 + 0.001 * i as f32]
-                };
-                for v in point { resp.extend_from_slice(&v.to_le_bytes()); }
+                for v in world[i] { resp.extend_from_slice(&v.to_le_bytes()); }
             }
         }
         if stream.write_all(&resp).is_err() {

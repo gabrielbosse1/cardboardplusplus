@@ -65,12 +65,14 @@ const WARN_EVERY: u64 = 1200;
 const TIP_IDS: [usize; 5] = [4, 8, 12, 16, 20];
 /// Frames a side must be seen before it is reported at all.
 const GATE_CONFIRM: u32 = 2;
-/// Frames a confirmed side is bridged through a detection gap (max):
-/// about 0.4 s at the camera's inference rate, which outlasts a phone
-/// decoder's 350 ms input expiry so a brief detector miss cannot blink the
-/// controller. The last inferred landmarks are re-emitted; the next real
-/// detection replaces them.
-const GATE_HOLD: u32 = 12;
+/// Seconds a confirmed side is bridged through a detection gap. Below the
+/// driver's 1.5 s skeleton staleness, so a held hand never expires there; a
+/// brief detector miss cannot blink the controller. The last inferred
+/// landmarks are re-emitted; the next real detection replaces them.
+const GATE_HOLD_S: f64 = 0.8;
+/// Wrist image distance within which a live opposite label is the same
+/// physical hand relabeled, not a second hand.
+const GATE_RELABEL_DIST: f32 = 0.15;
 
 /// How long a side may be absent before its depth proof is forgotten.
 const DEPTH_PROOF_TTL_S: f64 = 1.0;
@@ -107,7 +109,7 @@ impl DepthConfirmation {
 
 /// Per-side memory for [`DetectionGate`].
 #[derive(Default)]
-struct SideMemory { last: Option<DetectedHand>, hits: u32, misses: u32, confirmed: bool }
+struct SideMemory { last: Option<DetectedHand>, hits: u32, confirmed: bool, last_seen: Option<f64> }
 
 /// Per-side confirmation and short hold over raw sidecar detections.
 ///
@@ -116,38 +118,46 @@ struct SideMemory { last: Option<DetectedHand>, hits: u32, misses: u32, confirme
 /// preview and, with a 350 ms input expiry, the controller; a one-frame false
 /// positive becomes a full skeleton. This gate requires GATE_CONFIRM
 /// consecutive sightings before a side is first reported and repeats the
-/// last detection through gaps of at most GATE_HOLD frames. A held side is
-/// never re-reported while the other side is live this frame, so one
-/// flickering label can not become two hands.
+/// last detection through gaps of at most GATE_HOLD_S seconds. A held side is
+/// suppressed only when the opposite label is live at the same wrist position
+/// (one hand whose label flickered), so a real second hand is never lost.
 #[derive(Default)]
 pub struct DetectionGate { sides: [SideMemory; 2] }
 impl DetectionGate {
-    /// Filters one frame of detections, keyed by the handedness label.
-    pub fn update(&mut self, hands: Vec<DetectedHand>) -> Vec<DetectedHand> {
-        let live = [
-            hands.iter().any(|h| h.handedness.eq_ignore_ascii_case("Left")),
-            hands.iter().any(|h| h.handedness.eq_ignore_ascii_case("Right")),
-        ];
+    /// Filters one frame of detections at monotonic time `now` (seconds),
+    /// keyed by the handedness label.
+    pub fn update(&mut self, hands: Vec<DetectedHand>, now: f64) -> Vec<DetectedHand> {
         let mut out = Vec::new();
         for (idx, mem) in self.sides.iter_mut().enumerate() {
             let label = if idx == 1 { "Right" } else { "Left" };
             if let Some(hand) = hands.iter().find(|h| h.handedness.eq_ignore_ascii_case(label)) {
                 mem.hits += 1;
-                mem.misses = 0;
                 if mem.hits >= GATE_CONFIRM { mem.confirmed = true; }
+                mem.last_seen = Some(now);
                 mem.last = Some(hand.clone());
                 if mem.confirmed { out.push(hand.clone()); }
+            } else if mem.confirmed
+                && mem.last_seen.map_or(false, |t| now - t <= GATE_HOLD_S)
+                && !same_hand_relabelled(&mem.last, &hands, label)
+            {
+                if let Some(last) = &mem.last { out.push(last.clone()); }
             } else {
-                mem.misses += 1;
-                if mem.confirmed && mem.misses <= GATE_HOLD && !live[1 - idx] {
-                    if let Some(last) = &mem.last { out.push(last.clone()); }
-                } else {
-                    *mem = SideMemory::default();
-                }
+                *mem = SideMemory::default();
             }
         }
         out
     }
+}
+
+/// True when another label's live detection sits where the held hand was:
+/// one hand whose label flickered, not a second hand.
+fn same_hand_relabelled(held: &Option<DetectedHand>, hands: &[DetectedHand], held_label: &str) -> bool {
+    let Some(held) = held else { return true };
+    hands.iter().any(|h| {
+        if h.handedness.eq_ignore_ascii_case(held_label) { return false; }
+        let (a, b) = (h.landmarks[0], held.landmarks[0]);
+        ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt() < GATE_RELABEL_DIST
+    })
 }
 
 /// Smoothing gain for a cutoff frequency at a fixed timestep.
@@ -794,37 +804,50 @@ mod tests {
     #[test]
     fn gate_never_reports_a_one_frame_phantom() {
         let mut gate = DetectionGate::default();
-        assert!(gate.update(vec![det(0.3, 0.5, "Left")]).is_empty());
+        assert!(gate.update(vec![det(0.3, 0.5, "Left")], 0.0).is_empty());
         // Confirmed after the second consecutive frame.
-        assert_eq!(gate.update(vec![det(0.3, 0.5, "Left")]).len(), 1);
+        assert_eq!(gate.update(vec![det(0.3, 0.5, "Left")], 0.033).len(), 1);
     }
 
     #[test]
     fn gate_bridges_a_short_dip_and_drops_a_long_loss() {
         let mut gate = DetectionGate::default();
-        let _ = gate.update(vec![det(0.3, 0.5, "Left")]);
-        let _ = gate.update(vec![det(0.3, 0.5, "Left")]);
-        // A detection gap is bridged with the last detection up to GATE_HOLD
-        // frames, then the side is dropped.
-        for _ in 0..GATE_HOLD {
-            assert_eq!(gate.update(vec![]).len(), 1);
-        }
-        assert!(gate.update(vec![]).is_empty());
+        let _ = gate.update(vec![det(0.3, 0.5, "Left")], 0.0);
+        let _ = gate.update(vec![det(0.3, 0.5, "Left")], 0.033);
+        // A detection gap is bridged with the last detection up to GATE_HOLD_S,
+        // then the side is dropped.
+        assert_eq!(gate.update(vec![], 0.3).len(), 1);
+        assert_eq!(gate.update(vec![], 0.8).len(), 1);
+        assert!(gate.update(vec![], 0.9).is_empty());
         // A reappearing hand has to be re-confirmed.
-        assert!(gate.update(vec![det(0.3, 0.5, "Left")]).is_empty());
+        assert!(gate.update(vec![det(0.3, 0.5, "Left")], 1.0).is_empty());
     }
 
     #[test]
     fn gate_does_not_hold_a_side_while_the_other_is_live() {
         let mut gate = DetectionGate::default();
-        let _ = gate.update(vec![det(0.3, 0.5, "Left")]);
-        let _ = gate.update(vec![det(0.3, 0.5, "Left")]);
-        // Label flips to Right: Left is dropped at once, Right is not doubled.
-        let out = gate.update(vec![det(0.3, 0.5, "Right")]);
+        let _ = gate.update(vec![det(0.3, 0.5, "Left")], 0.0);
+        let _ = gate.update(vec![det(0.3, 0.5, "Left")], 0.033);
+        // Label flips to Right at the same wrist: Left is dropped at once,
+        // Right is not doubled.
+        let out = gate.update(vec![det(0.3, 0.5, "Right")], 0.066);
         assert!(out.is_empty(), "phantom second hand: {out:?}");
-        let out = gate.update(vec![det(0.3, 0.5, "Right")]);
+        let out = gate.update(vec![det(0.3, 0.5, "Right")], 0.1);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].handedness, "Right");
+    }
+
+    #[test]
+    fn gate_keeps_a_held_hand_when_the_other_is_far_away() {
+        let mut gate = DetectionGate::default();
+        let _ = gate.update(vec![det(0.2, 0.5, "Left")], 0.0);
+        let _ = gate.update(vec![det(0.2, 0.5, "Left")], 0.033);
+        // A second, distant hand appears while Left misses this frame: the
+        // held Left is kept, and Right confirms on its second sighting.
+        let out = gate.update(vec![det(0.8, 0.5, "Right")], 0.066);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].handedness, "Left");
+        assert_eq!(gate.update(vec![det(0.8, 0.5, "Right")], 0.1).len(), 2);
     }
 
     #[test]

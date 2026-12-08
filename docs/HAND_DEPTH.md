@@ -52,7 +52,10 @@ certifies accuracy.
 4. `hand_depth.rs` fits the camera-space wrist Z from wrist and the four MCPs
    (0, 5, 9, 13, 17). It uses the model's *current* shape and scale, not a
    measured individual or a population-specific fixed length. Pairs near
-   edge-on, clipped, degenerate or inconsistent are rejected. The ring MCP
+   edge-on, degenerate or inconsistent are rejected. A clipped or non-finite
+   MCP is dropped from the pair set instead of discarding the frame, and a
+   wrist just outside the image still anchors the ray: a hand entering from
+   the edge is normal, and the palm residual judges the result. The ring MCP
    keeps a majority available when one knuckle is distrusted or seen edge-on.
    Wrist and MCPs are generally less articulated than fingertips, but MCPs
    still move with palm cupping, can be occluded, and world orientation can be
@@ -156,8 +159,8 @@ Three further guards bound the estimate:
 
 The temporal filter uses elapsed monotonic time, a 80 ms time constant for
 valid samples, a 3 m/s per-update innovation limit, and the same 0.12-0.80 m
-reach gate. Invalid geometry holds the last good value for 500 ms, then
-approaches the legacy 0.50 m with an 800 ms time constant; a gap over 400 ms
+reach gate. Invalid geometry holds the last good value for 1.5 s, then
+approaches the legacy 0.50 m with a 1.2 s time constant; a gap over 400 ms
 resets the filter on reacquisition. A gesture or an edge-on palm must not
 move the hand anchor, so the hold outlasts a typical pose excursion; the
 slower release still prevents freezing on an invalid but tracked hand. These

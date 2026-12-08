@@ -56,6 +56,11 @@ const PALM_IDS: [usize; 5] = [0, 5, 9, 13, 17];
 /// better than a confident wrong one.
 const MAX_MEDIAN_RESIDUAL: f32 = 0.15;
 
+/// Largest palm-only median residual that still counts as a real hand. The
+/// palm is rigid, so a real hand keeps this small in any finger pose; a
+/// detector false positive cannot explain its own palm at a reachable depth.
+const MAX_PALM_RESIDUAL: f32 = 0.12;
+
 /// Huber scale bounds for the full-hand fit, in normalized image units. The
 /// scale comes from the frame's own median residual: a clean frame keeps every
 /// landmark quadratic, an inconsistent one downweights the minority instead of
@@ -113,18 +118,39 @@ fn hyperextended_mcps(world: &[Landmark; 21]) -> [bool; 21] {
 /// participate only through that residual, so articulation helps the fit
 /// instead of biasing it.
 pub fn estimate(image: &[Landmark; 21], world: &[Landmark; 21], k: Intrinsics) -> Option<f32> {
+    let z0 = palm_depth(image, world, k)?;
+    let z = refine(image, world, k, z0);
+    // The pair median only seeds the fit; the robust full-hand optimum decides.
+    // Disagreement between them is expected when one landmark group is wrong,
+    // so the residual below, not the distance from the seed, is the test.
+    if median_reprojection_error(image, world, k, z) > MAX_MEDIAN_RESIDUAL { return None; }
+    Some(z)
+}
+
+/// Palm-only depth with a palm reprojection check.
+///
+/// This is the "is this hand real" test: the palm is the rigid part, so a real
+/// hand keeps it consistent in any finger pose (a pinch included), while a
+/// detector false positive cannot explain its own palm at a reachable depth.
+/// It is deliberately independent of the articulated fingers.
+pub fn palm_depth(image: &[Landmark; 21], world: &[Landmark; 21], k: Intrinsics) -> Option<f32> {
     if !k.valid() { return None; }
     let suspect = hyperextended_mcps(world);
+    if ![image[0].x, image[0].y, world[0].x, world[0].y, world[0].z].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // A clipped or non-finite MCP is not a trustworthy size measurement, so
+    // it is dropped from the pair set rather than vetoing the frame. A hand
+    // entering from the image edge is normal, and the wrist is the anchor ray
+    // even when it is just outside the image (MediaPipe extrapolates it);
+    // the palm residual below judges whether the result is usable.
     let mut ids = [0usize; 5];
     let mut n_ids = 1;
     for id in PALM_IDS[1..].iter().copied() {
-        if !suspect[id] { ids[n_ids] = id; n_ids += 1; }
-    }
-    // A clipped landmark is not a trustworthy size measurement.
-    for &i in &ids[..n_ids] {
-        let p = image[i]; let w = world[i];
-        if ![p.x, p.y, w.x, w.y, w.z].iter().all(|v| v.is_finite()) ||
-            p.x <= 0.01 || p.x >= 0.99 || p.y <= 0.01 || p.y >= 0.99 { return None; }
+        let p = image[id]; let w = world[id];
+        if suspect[id] || ![p.x, p.y, w.x, w.y, w.z].iter().all(|v| v.is_finite()) { continue; }
+        if p.x <= 0.01 || p.x >= 0.99 || p.y <= 0.01 || p.y >= 0.99 { continue; }
+        ids[n_ids] = id; n_ids += 1;
     }
     let wrist = world[0];
     let mut candidates = [(0.0f32, 0.0f32); 10];
@@ -159,12 +185,26 @@ pub fn estimate(image: &[Landmark; 21], world: &[Landmark; 21], k: Intrinsics) -
         }
     }}
     let z0 = consensus(&mut candidates[..count])?;
-    let z = refine(image, world, k, z0);
-    // The pair median only seeds the fit; the robust full-hand optimum decides.
-    // Disagreement between them is expected when one landmark group is wrong,
-    // so the residual below, not the distance from the seed, is the test.
-    if median_reprojection_error(image, world, k, z) > MAX_MEDIAN_RESIDUAL { return None; }
-    Some(z)
+    if palm_residual(image, world, k, z0, &ids[..n_ids]) > MAX_PALM_RESIDUAL { return None; }
+    Some(z0)
+}
+
+/// Median reprojection error over the given landmark ids at depth `z`.
+fn palm_residual(image: &[Landmark; 21], world: &[Landmark; 21], k: Intrinsics, z: f32, ids: &[usize]) -> f32 {
+    let r = [(image[0].x - k.cx) / k.fx, (image[0].y - k.cy) / k.fy];
+    let w0 = world[0];
+    let mut errs: Vec<f32> = ids.iter().filter_map(|&i| {
+        let off = sub(world[i], w0);
+        let zc = z + off[2];
+        if zc <= 0.05 { return None; }
+        let u = k.cx + k.fx * (r[0] * z + off[0]) / zc;
+        let v = k.cy + k.fy * (r[1] * z + off[1]) / zc;
+        let e = ((u - image[i].x).powi(2) + (v - image[i].y).powi(2)).sqrt();
+        e.is_finite().then_some(e)
+    }).collect();
+    if errs.is_empty() { return f32::INFINITY; }
+    errs.sort_unstable_by(|a, b| a.total_cmp(b));
+    errs[errs.len() / 2]
 }
 
 /// Robust full-hand fit of the wrist depth.
@@ -289,8 +329,8 @@ pub struct DepthFilter { value: Option<f32>, last: Option<f64>, last_good: Optio
 impl DepthFilter {
     pub fn update(&mut self, measurement: Option<f32>, now: f64) -> f32 {
         const FALLBACK: f32 = 0.50;
-        const HOLD_S: f64 = 0.5;
-        const TAU_INVALID: f32 = 0.8;
+        const HOLD_S: f64 = 1.5;
+        const TAU_INVALID: f32 = 1.2;
         let measurement = measurement.filter(|z| z.is_finite() && (MIN_WRIST_DEPTH..=MAX_WRIST_DEPTH).contains(z));
         if !now.is_finite() { *self = Self::default(); return FALLBACK; }
         let dt = self.last.map(|t| now - t).unwrap_or(1.0);
@@ -410,8 +450,13 @@ mod tests {
 
     #[test] fn rejects_bad_data() {
         let k = Intrinsics::LEGACY; let (mut im, w) = fixture(0.5, 0.0, 1.0, k);
-        im[5].x = f32::NAN; assert!(estimate(&im, &w, k).is_none());
-        im[5].x = 0.0; assert!(estimate(&im, &w, k).is_none());
+        // The wrist is the anchor ray, so a bad one is fatal.
+        let wrist = im[0];
+        im[0].x = f32::NAN; assert!(estimate(&im, &w, k).is_none());
+        im[0] = wrist;
+        // A bad or clipped MCP is dropped; the rest of the palm still decides.
+        im[5].x = f32::NAN; assert!(estimate(&im, &w, k).is_some());
+        im[5].x = 0.0; assert!(estimate(&im, &w, k).is_some());
         assert!(estimate(&im, &w, Intrinsics { fx: 0.0, ..k }).is_none());
     }
 
@@ -520,13 +565,14 @@ mod tests {
     #[test] fn filter_holds_then_releases_an_invalid_stretch() {
         let mut f = DepthFilter::default();
         assert_eq!(f.update(Some(0.5), 0.0), 0.5);
-        assert_eq!(f.update(Some(0.7), 0.5), 0.7, "a gap over 0.4 s starts fresh");
-        assert_eq!(f.update(None, 0.7), 0.7, "inside the hold the last good depth is kept");
-        assert_eq!(f.update(None, 0.95), 0.7);
-        for i in 0..40 { f.update(None, 1.0 + i as f64 * 0.033); }
+        assert_eq!(f.update(Some(0.7), 0.45), 0.7, "a gap over 0.4 s starts fresh");
+        for t in [0.75, 1.05, 1.35, 1.65] {
+            assert_eq!(f.update(None, t), 0.7, "inside the hold the last good depth is kept");
+        }
+        for i in 0..20 { f.update(None, 2.05 + i as f64 * 0.3); }
         let v = f.value.unwrap();
-        assert!(v > 0.5 && v < 0.65, "after the hold it eases toward nominal, got {v}");
-        assert_eq!(f.update(Some(0.3), 3.0), 0.3, "a real sample reacquires");
+        assert!(v >= 0.5 && v < 0.68, "after the hold it eases toward nominal, got {v}");
+        assert_eq!(f.update(Some(0.3), 10.0), 0.3, "a real sample reacquires");
     }
 
     #[test] fn filtering_is_rate_independent_for_static_steps() {
@@ -599,6 +645,35 @@ mod tests {
         let w: [Landmark; 21] = std::array::from_fn(|i| Landmark { x: world[i][0], y: world[i][1], z: world[i][2] });
         let z = estimate(&im, &w, Intrinsics::LEGACY).expect("a real hand frame must be accepted");
         assert!((MIN_WRIST_DEPTH..=MAX_WRIST_DEPTH).contains(&z), "{z}");
+    }
+
+    #[test] fn edge_clipped_wrist_still_yields_a_depth() {
+        // A live frame with the wrist about 7% below the image edge (a hand
+        // entering from the bottom). The wrist-MCP pairs agree with small
+        // residuals; clipping alone must not discard the whole frame.
+        let image: [[f32; 3]; 21] = [
+            [0.4494, 1.0699, 0.0000], [0.4440, 1.0147, 0.0011], [0.4660, 0.9549, -0.0003],
+            [0.5025, 0.9216, -0.0036], [0.5393, 0.9085, -0.0059], [0.4699, 0.9042, 0.0050],
+            [0.5325, 0.8877, -0.0008], [0.5335, 0.9173, -0.0055], [0.5163, 0.9376, -0.0080],
+            [0.4939, 0.8994, 0.0010], [0.5543, 0.8886, -0.0036], [0.5500, 0.9226, -0.0065],
+            [0.5300, 0.9434, -0.0078], [0.5198, 0.9037, -0.0036], [0.5739, 0.8908, -0.0072],
+            [0.5670, 0.9240, -0.0060], [0.5494, 0.9439, -0.0045], [0.5444, 0.9156, -0.0086],
+            [0.5853, 0.9037, -0.0095], [0.5773, 0.9321, -0.0062], [0.5621, 0.9514, -0.0033],
+        ];
+        let world: [[f32; 3]; 21] = [
+            [-0.0322, 0.0762, 0.0155], [-0.0320, 0.0541, 0.0280], [-0.0157, 0.0295, 0.0409],
+            [0.0022, 0.0077, 0.0389], [0.0155, 0.0010, 0.0328], [-0.0113, -0.0060, 0.0160],
+            [0.0090, -0.0054, 0.0233], [0.0154, 0.0016, 0.0360], [0.0082, 0.0118, 0.0412],
+            [-0.0034, -0.0056, 0.0029], [0.0190, -0.0096, 0.0069], [0.0210, 0.0070, 0.0243],
+            [0.0116, 0.0146, 0.0336], [0.0069, 0.0033, -0.0111], [0.0286, 0.0023, -0.0044],
+            [0.0340, 0.0128, 0.0113], [0.0273, 0.0198, 0.0227], [0.0119, 0.0181, -0.0153],
+            [0.0319, 0.0128, -0.0096], [0.0358, 0.0213, 0.0036], [0.0317, 0.0252, 0.0050],
+        ];
+        let im: [Landmark; 21] = std::array::from_fn(|i| Landmark { x: image[i][0], y: image[i][1], z: image[i][2] });
+        let w: [Landmark; 21] = std::array::from_fn(|i| Landmark { x: world[i][0], y: world[i][1], z: world[i][2] });
+        assert!(palm_depth(&im, &w, Intrinsics::LEGACY).is_some(), "the palm is consistent");
+        let z = estimate(&im, &w, Intrinsics::LEGACY).expect("an edge-clipped palm is still a hand");
+        assert!((0.25..=0.5).contains(&z), "{z}");
     }
 
     #[test] fn single_bad_landmark_cannot_produce_a_confident_distant_hand() {
