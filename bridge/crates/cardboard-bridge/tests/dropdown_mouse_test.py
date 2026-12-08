@@ -211,6 +211,7 @@ with tempfile.TemporaryDirectory() as tmp:
         win.items = slint.ListModel([choice(v) for v in ids])
         win.index = 0
         action[0] = 0
+        delivered[0] = 0  # per category: a fresh popup has no mapped window yet
         # The first popup of a category has no mapped window yet and takes
         # longer to appear than a reused one, so a repeatable click on the
         # item is the only way through: see the retry in verify().
@@ -242,19 +243,19 @@ with tempfile.TemporaryDirectory() as tmp:
         name, _ = CASES[count[0]]
         expected = [state["expected"]] if state["expected"] is not None else []
         if expected and not picks and delivered[0] == 0 and retries[0] < 6:
-            # Never mapped at all this round (delivered counts every pick this
-            # run, so a popup that worked earlier is not retried here).
-            # A pick was due but no callback arrived: the click landed before
-            # the popup window was mapped. Re-click through select_item, which
-            # is what schedules the next verify; clicking the header instead
-            # would toggle the popup closed.
+            # A pick was due and nothing arrived, and no pick has arrived since
+            # this category started: the popup window for this item count has
+            # not been mapped yet and the click fell through. Re-enter through
+            # select_item, which schedules the next verify and clicks the same
+            # item (the header toggles the popup, so clicking it would close a
+            # popup that is still opening). Each attempt waits longer than the
+            # last: six attempts 80 ms apart all land before the window exists.
             #
-            # Only when a pick is due: choosing the item that is already
-            # current legitimately emits nothing, so retrying that case would
-            # spin forever on a correct popup.
-            # Back off between attempts: a popup that has not been mapped yet
-            # needs time, and four attempts 80 ms apart all land in the same
-            # window before it appears.
+            # This is scoped to "never mapped": two conditions that must not
+            # be retried stay failures. Choosing the item that is already
+            # current legitimately emits nothing, which is why the expected
+            # list has to be non-empty, and a popup that delivered a pick and
+            # then lost a later click is a real regression.
             retries[0] += 1
             later(select_item, 120 * retries[0])
             return
