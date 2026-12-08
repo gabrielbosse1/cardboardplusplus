@@ -11,9 +11,8 @@
 // does not have is never drawn. The page only reads normalized values, so no
 // platform input API can leak into the layout.
 
-import { VerticalLayout, HorizontalLayout } from "std-widgets.slint";
 import { Dropdown } from "dropdown.slint";
-import { BridgeState } from "state.slint";
+import { BridgeState, PadDeviceItem, PadRegionItem, PadRowItem } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
 import {
@@ -27,16 +26,32 @@ import {
 } from "widgets.slint";
 
 // One drawn control. Colour carries the state: idle, bound, live, selected.
+//
+// The body is a sized child rather than the root: a component's own x/y/width
+// cannot read its parent, so the geometry has to be applied one level in where
+// `parent` is the controller body.
 component PadControl inherits Rectangle {
     in property <PadRegionItem> region;
     // A round face button versus a pill (shoulder, trigger, stick, D-pad arm).
     in property <bool> round: false;
+    // Geometry is passed in resolved, in the body's coordinate space.
+    in property <length> origin-x: 0px;
+    in property <length> origin-y: 0px;
+    in property <length> span-w: 40px;
+    in property <length> span-h: 20px;
     callback hovered;
 
-    x: region.x * (parent.width - 8px) + 4px;
-    y: region.y * (parent.height - 8px) + 4px;
-    width: max(10px, region.w * (parent.width - 8px));
-    height: max(10px, region.h * (parent.height - 8px));
+    // The root is transparent and covers exactly the control, so hit-testing
+    // and hover follow the same rectangle that is drawn.
+    x: origin-x;
+    y: origin-y;
+    width: span-w;
+    height: span-h;
+    background: transparent;
+
+    control := Rectangle {
+    width: parent.width;
+    height: parent.height;
     border-radius: round ? self.height / 2 : Theme.radius-sm;
     background: region.active ? Theme.accent
               : region.selected ? Theme.accent-subtle
@@ -78,6 +93,7 @@ component PadControl inherits Rectangle {
         overflow: elide;
         width: parent.width - 4px;
         x: 2px;
+    }
     }
 }
 
@@ -128,6 +144,12 @@ export component ControllerView inherits Rectangle {
             region: region;
             // A small square control is a face button or a D-pad arm: round.
             round: region.input-kind == 0 && region.w <= 0.10 && region.h <= 0.20;
+            // The layout arrives normalized to the body; resolve it here, where
+            // the parent is the body, so the component itself needs no parent.
+            origin-x: region.x * (body.width - 8px) + 4px;
+            origin-y: region.y * (body.height - 8px) + 4px;
+            span-w: max(10px, region.w * (body.width - 8px));
+            span-h: max(10px, region.h * (body.height - 8px));
             hovered => { root.hover(region.input-kind, region.input-id, region.direction); }
         }
     }
@@ -137,6 +159,8 @@ export component ControllerView inherits Rectangle {
 component PadTooltip inherits Rectangle {
     in property <int> kind: -1;
     in property <int> id: -1;
+    // -1 / 0 / 1 for an axis, so the tooltip can say which way it travels
+    // instead of only naming the axis.
     in property <int> direction: 0;
     in property <PadRegionItem> region;
 
@@ -153,7 +177,7 @@ component PadTooltip inherits Rectangle {
             padding-left: 8px;
             padding-right: 8px;
             spacing: 8px;
-            vertical-alignment: center;
+            alignment: center;
             Text {
                 text: root.region.label;
                 color: Theme.text-primary;
@@ -161,7 +185,11 @@ component PadTooltip inherits Rectangle {
                 font-weight: 600;
             }
             Text {
-                text: root.region.input-kind == 1 ? I18n.pad-type-axis : I18n.pad-type-button;
+                text: root.region.input-kind == 1
+                    ? (root.direction < 0 ? I18n.pad-axis-negative
+                        : root.direction > 0 ? I18n.pad-axis-positive
+                        : I18n.pad-type-axis)
+                    : I18n.pad-type-button;
                 color: Theme.text-secondary;
                 font-size: 11px * BridgeState.ui-scale-factor;
             }
@@ -206,7 +234,7 @@ component PadDeviceRow inherits Rectangle {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 8px;
-        vertical-alignment: center;
+        alignment: center;
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: 2px;
@@ -244,7 +272,7 @@ component PadDeviceRow inherits Rectangle {
 // One binding row. Compact by default; the transform controls appear inline for
 // the row being edited, so nothing opens a modal.
 component PadBindingRow inherits Rectangle {
-    in property <PadRowItem> row;
+    in property <PadRowItem> binding;
     in property <bool> editing: false;
     in property <bool> conflict: false;
     callback select;
@@ -260,7 +288,7 @@ component PadBindingRow inherits Rectangle {
     border-color: conflict ? Theme.warn : (editing ? Theme.border-strong : transparent);
 
     // Declared before the layout so it sits below it in hit order: the row's
-    // own buttons stay clickable and only empty row space selects the row.
+    // own buttons stay clickable and only empty row space selects the binding.
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.select(); }
@@ -276,9 +304,9 @@ component PadBindingRow inherits Rectangle {
         HorizontalLayout {
             height: 32px;
             spacing: 8px;
-            vertical-alignment: center;
+            alignment: center;
             Text {
-                text: row.target-label;
+                text: binding.target-label;
                 color: Theme.text-primary;
                 font-size: 12px * BridgeState.ui-scale-factor;
                 font-weight: 600;
@@ -286,8 +314,8 @@ component PadBindingRow inherits Rectangle {
                 overflow: elide;
             }
             Text {
-                text: row.bound ? row.label : I18n.pad-unbound;
-                color: row.bound ? Theme.text-secondary : Theme.text-muted;
+                text: binding.bound ? binding.label : I18n.pad-unbound;
+                color: binding.bound ? Theme.text-secondary : Theme.text-muted;
                 font-size: 12px * BridgeState.ui-scale-factor;
                 horizontal-stretch: 1;
                 overflow: elide;
@@ -300,26 +328,26 @@ component PadBindingRow inherits Rectangle {
                 border-radius: 3px;
                 background: Theme.control-active;
                 Rectangle {
-                    width: parent.width * min(1.0, max(0.0, row.value));
+                    width: parent.width * min(1.0, max(0.0, binding.value));
                     height: parent.height;
                     border-radius: 3px;
-                    background: row.value > 0.01 ? Theme.accent : transparent;
+                    background: binding.value > 0.01 ? Theme.accent : transparent;
                 }
             }
             Text {
-                text: Math.round(row.value * 100) + "%";
+                text: Math.round(binding.value * 100) + "%";
                 color: Theme.text-muted;
                 font-size: 11px * BridgeState.ui-scale-factor;
                 width: 34px;
                 horizontal-alignment: right;
             }
             ActionButton {
-                text: row.bound ? I18n.pad-bind : I18n.pad-listen;
+                text: binding.bound ? I18n.pad-bind : I18n.pad-listen;
                 clicked => { root.listen(); }
             }
             ActionButton {
                 text: I18n.pad-unbind;
-                enabled: row.bound;
+                enabled: binding.bound;
                 clicked => { root.unbind(); }
             }
         }
@@ -328,7 +356,7 @@ component PadBindingRow inherits Rectangle {
         // off the row on a narrow window.
         if editing : HorizontalLayout {
             spacing: 6px;
-            vertical-alignment: center;
+            alignment: center;
             Text { text: I18n.pad-binding-mode; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
             Dropdown {
                 // Analog versus digital is the most consequential choice on a
@@ -337,9 +365,9 @@ component PadBindingRow inherits Rectangle {
                     {id: "digital", label: I18n.pad-mode-digital, detail: "", enabled: true},
                     {id: "analog", label: I18n.pad-mode-analog, detail: "", enabled: true}
                 ];
-                current-index: row.mode;
+                current-index: binding.mode;
                 picked(it) => {
-                    root.options(row.target, it.id == "analog" ? 1 : 0, row.deadzone, row.invert, row.gain, row.curve);
+                    root.options(binding.target, it.id == "analog" ? 1 : 0, binding.deadzone, binding.invert, binding.gain, binding.curve);
                 }
             }
             Text { text: I18n.pad-curve; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
@@ -349,9 +377,9 @@ component PadBindingRow inherits Rectangle {
                     {id: "smooth", label: I18n.pad-curve-smooth, detail: "", enabled: true},
                     {id: "aggressive", label: I18n.pad-curve-aggressive, detail: "", enabled: true}
                 ];
-                current-index: row.curve;
+                current-index: binding.curve;
                 picked(it) => {
-                    root.options(row.target, row.mode, row.deadzone, row.invert, row.gain,
+                    root.options(binding.target, binding.mode, binding.deadzone, binding.invert, binding.gain,
                         it.id == "smooth" ? 1 : it.id == "aggressive" ? 2 : 0);
                 }
             }
@@ -360,37 +388,37 @@ component PadBindingRow inherits Rectangle {
         }
         if editing : HorizontalLayout {
             spacing: 6px;
-            vertical-alignment: center;
+            alignment: center;
             Text { text: I18n.pad-deadzone; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
-            Text { text: "" + row.deadzone + "%"; color: Theme.text-secondary; font-size: 11px * BridgeState.ui-scale-factor; width: 34px; }
+            Text { text: "" + binding.deadzone + "%"; color: Theme.text-secondary; font-size: 11px * BridgeState.ui-scale-factor; width: 34px; }
             ActionButton {
                 text: "-";
-                enabled: row.deadzone > 0;
-                clicked => { root.options(row.target, row.mode, row.deadzone - 5, row.invert, row.gain, row.curve); }
+                enabled: binding.deadzone > 0;
+                clicked => { root.options(binding.target, binding.mode, binding.deadzone - 5, binding.invert, binding.gain, binding.curve); }
             }
             ActionButton {
                 text: "+";
-                enabled: row.deadzone < 95;
-                clicked => { root.options(row.target, row.mode, row.deadzone + 5, row.invert, row.gain, row.curve); }
+                enabled: binding.deadzone < 95;
+                clicked => { root.options(binding.target, binding.mode, binding.deadzone + 5, binding.invert, binding.gain, binding.curve); }
             }
             Text { text: I18n.pad-threshold; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
-            Text { text: "" + row.threshold + "%"; color: Theme.text-secondary; font-size: 11px * BridgeState.ui-scale-factor; width: 34px; }
+            Text { text: "" + binding.threshold + "%"; color: Theme.text-secondary; font-size: 11px * BridgeState.ui-scale-factor; width: 34px; }
             Text { text: I18n.pad-gain; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
-            Text { text: "" + row.gain + "%"; color: Theme.text-secondary; font-size: 11px * BridgeState.ui-scale-factor; width: 40px; }
+            Text { text: "" + binding.gain + "%"; color: Theme.text-secondary; font-size: 11px * BridgeState.ui-scale-factor; width: 40px; }
             ActionButton {
                 text: "-";
-                enabled: row.gain > -200;
-                clicked => { root.options(row.target, row.mode, row.deadzone, row.invert, row.gain - 10, row.curve); }
+                enabled: binding.gain > -200;
+                clicked => { root.options(binding.target, binding.mode, binding.deadzone, binding.invert, binding.gain - 10, binding.curve); }
             }
             ActionButton {
                 text: "+";
-                enabled: row.gain < 200;
-                clicked => { root.options(row.target, row.mode, row.deadzone, row.invert, row.gain + 10, row.curve); }
+                enabled: binding.gain < 200;
+                clicked => { root.options(binding.target, binding.mode, binding.deadzone, binding.invert, binding.gain + 10, binding.curve); }
             }
             Text { text: I18n.pad-invert; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
             ActionButton {
-                text: row.invert ? I18n.on-label : I18n.status-off;
-                clicked => { root.options(row.target, row.mode, row.deadzone, !row.invert, row.gain, row.curve); }
+                text: binding.invert ? I18n.on-label : I18n.status-off;
+                clicked => { root.options(binding.target, binding.mode, binding.deadzone, !binding.invert, binding.gain, binding.curve); }
             }
             Rectangle { horizontal-stretch: 1; }
         }
@@ -435,7 +463,7 @@ export component GamepadPage inherits VerticalLayout {
 
             HorizontalLayout {
                 spacing: 10px;
-                vertical-alignment: center;
+                alignment: center;
                 Text { text: I18n.pad-hand-label; color: Theme.text-secondary; font-size: 12px * BridgeState.ui-scale-factor; }
                 SegmentedTrack {
                     SegmentOption {
@@ -516,7 +544,7 @@ export component GamepadPage inherits VerticalLayout {
 
             HorizontalLayout {
                 spacing: 10px;
-                vertical-alignment: center;
+                alignment: center;
                 VerticalLayout {
                     horizontal-stretch: 1;
                     SectionHeader { title: I18n.pad-bindings-title; }
@@ -572,20 +600,20 @@ export component GamepadPage inherits VerticalLayout {
                 // columns rather than the buttons.
                 Rectangle { width: 230px; }
             }
-            for row in BridgeState.pad-rows : PadBindingRow {
-                row: row;
-                editing: BridgeState.pad-editing-target == row.target;
-                conflict: BridgeState.pad-conflict-target(row.target);
+            for entry in BridgeState.pad-rows : PadBindingRow {
+                binding: entry;
+                editing: BridgeState.pad-editing-target == entry.target;
+                conflict: BridgeState.pad-conflict-target(entry.target);
                 select => {
-                    BridgeState.pad-editing-target = row.target;
-                    BridgeState.pad-hover(row.source-kind, row.source-id, row.direction);
+                    BridgeState.pad-editing-target = entry.target;
+                    BridgeState.pad-hover(entry.source-kind, entry.source-id, entry.direction);
                 }
                 listen => {
-                    BridgeState.pad-editing-target = row.target;
-                    BridgeState.pad-listen-start(row.target);
+                    BridgeState.pad-editing-target = entry.target;
+                    BridgeState.pad-listen-start(entry.target);
                 }
-                unbind => { BridgeState.pad-unbind-row(row.target); }
-                reset => { BridgeState.pad-reset-row(row.target); }
+                unbind => { BridgeState.pad-unbind-row(entry.target); }
+                reset => { BridgeState.pad-reset-row(entry.target); }
                 options(target, mode, deadzone, invert, gain, curve) => {
                     BridgeState.pad-row-options(target, mode, deadzone, invert, gain, curve);
                 }

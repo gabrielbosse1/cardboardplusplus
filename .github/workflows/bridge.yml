@@ -26,6 +26,13 @@ jobs:
         cargo metadata --manifest-path bridge/Cargo.toml --format-version 1 --locked > $null
         python scripts/check_hand_pose_headers.py
 
+    - name: Slint UI compiles
+      # Own step so a markup error fails in seconds with the compiler's own
+      # file:line:column, instead of arriving later as a build-script panic
+      # inside `cargo test` with the message split across the log.
+      shell: bash
+      run: bash scripts/check-slint-compile.sh
+
     - name: Sidecar rebind guard
       # Own step, before the suite: cargo stops the whole invocation at the
       # first failing test binary, so a failing e2e would otherwise prevent
@@ -118,6 +125,11 @@ jobs:
           done
           exit 1
         fi
+
+    - name: Slint UI compiles
+      # Same gate as the Windows job: the compiler names the file, line and
+      # column, which the build-script panic does not.
+      run: bash scripts/check-slint-compile.sh
 
     - name: Sidecar rebind guard
       # Own step, before the suite: cargo stops the whole invocation at the

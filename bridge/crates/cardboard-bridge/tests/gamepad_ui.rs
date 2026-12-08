@@ -272,6 +272,48 @@ fn the_page_is_localised_in_english_and_portuguese() {
 }
 
 #[test]
+fn the_page_only_names_layout_properties_that_exist() {
+    // Caught by the real Slint compiler, twice: layouts take `alignment` for
+    // the cross axis (`vertical-alignment` is a Text property), and the
+    // built-in layouts are language built-ins, not `std-widgets` exports.
+    let page = read("gamepad_page.slint");
+    assert!(
+        !page.contains("import { VerticalLayout"),
+        "VerticalLayout/HorizontalLayout are built-ins and cannot be imported"
+    );
+    // A `vertical-alignment` is only legal inside a Text. Walk the enclosing
+    // elements for each occurrence and require a Text owner.
+    let lines: Vec<&str> = page.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if !line.contains("vertical-alignment") {
+            continue;
+        }
+        if line.contains("Text {") {
+            continue;
+        }
+        let mut owner_is_text = false;
+        for prev in lines[..i].iter().rev() {
+            let t = prev.trim();
+            if t.starts_with("Text {") || t.starts_with("Text{") {
+                owner_is_text = true;
+                break;
+            }
+            if t.ends_with('}') {
+                break;
+            }
+        }
+        assert!(
+            owner_is_text,
+            "line {}: vertical-alignment outside a Text: {line}",
+            i + 1
+        );
+    }
+    // Struct types come from state.slint, and importing the global alone does
+    // not bring them into scope.
+    assert!(page.contains("PadRegionItem, PadRowItem"));
+}
+
+#[test]
 fn the_page_uses_shared_tokens_and_widgets() {
     let page = read("gamepad_page.slint");
     // Themes: colours come from tokens, so light and dark both work without a
@@ -324,8 +366,10 @@ fn the_periodic_push_does_not_fight_the_page_over_open_controls() {
 fn the_binding_rows_show_the_same_value_the_driver_receives() {
     let page = read("gamepad_page.slint");
     // A live percentage per row, sourced from the mapper's post-binding value.
-    assert!(page.contains("Math.round(row.value * 100)"));
-    assert!(page.contains("in property <PadRowItem> row"));
+    assert!(page.contains("Math.round(binding.value * 100)"));
+    // `row` is a built-in Rectangle property, so the component's own property
+    // cannot take that name.
+    assert!(page.contains("in property <PadRowItem> binding"));
     // Listen for input is reachable from the row it applies to.
     assert!(page.contains("root.listen()"));
     // Conflicts are visible on the row itself.
@@ -387,7 +431,7 @@ fn the_ui_model_matches_the_properties_the_page_reads() {
     assert!(page.contains("I18n.pad-listen-waiting"));
     assert!(page.contains("I18n.pad-notice-disconnected"));
     // And the page reads a representative slice of each.
-    for read_field in ["row.target-label", "region.bound-rows", "device.button-count"] {
+    for read_field in ["binding.target-label", "region.bound-rows", "device.button-count"] {
         assert!(page.contains(read_field), "the page never reads {read_field}");
     }
 }

@@ -719,7 +719,7 @@ export component ControlsPage inherits ScrollView {
                 // Hand tracking keeps this entire page exactly as it was; the
                 // gamepad page is a sibling, and both modes keep their own
                 // binding file, so switching never erases a configuration.
-                HorizontalLayout {spacing:10px;vertical-alignment:center;
+                HorizontalLayout {spacing:10px;alignment:center;
                     Text {text:I18n.pad-mode-title;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;vertical-alignment:center;}
                     SegmentedTrack {
                         SegmentOption {

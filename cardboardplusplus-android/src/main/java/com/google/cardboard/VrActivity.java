@@ -140,6 +140,9 @@ public class VrActivity extends AppCompatActivity implements NativeBridge {
                 listener -> new MicStreamer(peerResolver::resolveUnicastPeer, listener));
         telemetrySender.setControlListener(micCoordinator::onBridgeDesired);
         gamepadSource = new GamepadSource(telemetrySender);
+        // The listener needs a context, so registration happens here rather
+        // than inside the sender.
+        gamepadSource.attach(this);
 
         Thread capProbe = new Thread(
                 () -> {

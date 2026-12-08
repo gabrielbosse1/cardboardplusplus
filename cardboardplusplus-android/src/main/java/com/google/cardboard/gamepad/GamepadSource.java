@@ -1,5 +1,7 @@
 package com.google.cardboard.gamepad;
 
+import android.content.Context;
+import android.hardware.input.InputManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.view.InputDevice;
@@ -50,6 +52,9 @@ public final class GamepadSource {
 
   private final TelemetrySender sender;
   private final Map<Integer, PadState> pads = new HashMap<>();
+  /** Registered so an unplugged pad is released instead of frozen at its last frame. */
+  private InputManager inputManager;
+  private InputManager.InputDeviceListener deviceListener;
 
   private HandlerThread thread;
   private Handler handler;
@@ -59,6 +64,53 @@ public final class GamepadSource {
 
   public GamepadSource(TelemetrySender sender) {
     this.sender = sender;
+  }
+
+  /**
+   * Starts the device listener. Kept separate from {@link #start()} so the
+   * activity, which owns the context, decides when the registration happens.
+   */
+  public void attach(Context context) {
+    if (inputManager != null) {
+      return;
+    }
+    inputManager = (InputManager) context.getSystemService(Context.INPUT_SERVICE);
+    if (inputManager == null) {
+      return;
+    }
+    deviceListener =
+        new InputManager.InputDeviceListener() {
+          @Override
+          public void onInputDeviceAdded(int deviceId) {
+            // Nothing to do: the pad registers itself on its first report.
+          }
+
+          @Override
+          public void onInputDeviceRemoved(int deviceId) {
+            onDeviceRemoved(deviceId);
+          }
+
+          @Override
+          public void onInputDeviceChanged(int deviceId) {
+            // A changed device may have gained or lost axes; the descriptor is
+            // resent so the bridge's capability view follows the hardware.
+            synchronized (pads) {
+              PadState state = pads.get(deviceId);
+              if (state != null) {
+                state.descriptorSent = false;
+              }
+            }
+          }
+        };
+    inputManager.registerInputDeviceListener(deviceListener, null);
+  }
+
+  private void detach() {
+    if (inputManager != null && deviceListener != null) {
+      inputManager.unregisterInputDeviceListener(deviceListener);
+    }
+    inputManager = null;
+    deviceListener = null;
   }
 
   public synchronized void start() {
@@ -78,6 +130,7 @@ public final class GamepadSource {
       return;
     }
     running = false;
+    detach();
     if (handler != null) {
       handler.removeCallbacksAndMessages(null);
       handler = null;
@@ -147,11 +200,9 @@ public final class GamepadSource {
       // the source of truth for which axes exist and what their scale is.
       for (InputDevice.MotionRange range : device.getMotionRanges()) {
         int code = range.getAxis();
-        // Axes that only exist at rest or are gated by another control are
-        // ignored: reporting them would create inputs the user never touched.
-        if (range.isVirtual()) {
-          continue;
-        }
+        // MotionRange has no isVirtual() (that is on KeyCharacterMap), and the
+        // schema has no slot for most axes anyway, so the slot lookup below is
+        // what filters: an axis the bridge cannot bind is never reported.
         float value = event.getAxisValue(code);
         if (code == MotionEvent.AXIS_HAT_X) {
           state.hatX = value;
@@ -187,17 +238,35 @@ public final class GamepadSource {
 
   /** Marks a device as gone, which the bridge renders as a disconnect notice. */
   public void onDeviceRemoved(int deviceId) {
+    PadState state;
     synchronized (pads) {
-      PadState state = pads.get(deviceId);
-      if (state == null) {
-        return;
-      }
-      synchronized (state) {
-        state.connected = false;
-        state.buttons = 0;
-        java.util.Arrays.fill(state.axes, 0f);
-      }
+      state = pads.remove(deviceId);
     }
+    if (state == null) {
+      return;
+    }
+    synchronized (state) {
+      state.connected = false;
+      state.buttons = 0;
+      java.util.Arrays.fill(state.axes, 0f);
+      // Send the released state once before the entry is dropped, so the
+      // bridge and the driver see the release instead of a held button
+      // expiring on the driver's 350 ms timer.
+      frameBuf =
+          GamepadWire.encodeFrame(
+              frameBuf,
+              state.deviceId,
+              System.currentTimeMillis(),
+              0,
+              state.axes,
+              0,
+              0,
+              state.hasHat,
+              false,
+              state.bluetooth);
+      send(frameBuf);
+    }
+    DBG.i("pad detached: " + deviceId);
   }
 
   private static boolean isGamepad(InputDevice device) {
