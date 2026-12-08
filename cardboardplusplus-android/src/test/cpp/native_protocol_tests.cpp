@@ -288,7 +288,18 @@ void TestLiveUdpVideoReceiverEndToEndAndLifecycle() {
     assert(kf_n == 12);
     assert(std::strcmp(kf_buf, "KEYFRAME_REQ") == 0);
 
-    const auto snap = receiver.GetStatsSnapshot();
+    // The UDP control request is emitted from inside Reassembler::Ingest;
+    // ReceiveLoop publishes the corresponding atomic stats immediately after
+    // Ingest returns. The control socket can therefore wake before the stats
+    // snapshot is refreshed. Wait for that publication instead of asserting on
+    // a racy one-shot snapshot.
+    auto snap = receiver.GetStatsSnapshot();
+    const auto stats_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    while ((snap.incomplete_frames_dropped < 1 || snap.keyframe_requests_sent < 1) &&
+           std::chrono::steady_clock::now() < stats_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        snap = receiver.GetStatsSnapshot();
+    }
     assert(snap.frames_completed == 1);
     assert(snap.incomplete_frames_dropped >= 1);
     assert(snap.keyframe_requests_sent >= 1);
