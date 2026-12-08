@@ -106,6 +106,16 @@ with tempfile.TemporaryDirectory() as tmp:
     resolution_cycle = [0]
     numeric_cycle = [0]
     reproduced = [0]
+    # Models assigned to a property are not owned by the component in a way
+    # Python can rely on: if the bound ListModel is collected, the repeater
+    # loses its rows and every item click becomes a no-op ("Model
+    # implementation is lacking self object" in row_count). Hold every model
+    # that was ever assigned.
+    models = []
+    def keep(model):
+        models.append(model)
+        return model
+
     picks, after_refresh_picks = [], []
     retries = [0]
     delivered = [0]
@@ -127,7 +137,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # must follow the chosen ID, not the old index or a live model reference.
         state["order"] = state["order"][1:] + state["order"][:1]
         state["generation"] += 1
-        win.items = slint.ListModel([choice(v) for v in state["order"]])
+        win.items = keep(slint.ListModel([choice(v) for v in state["order"]]))
         win.index = state["order"].index(selected)
 
     def picked(it):
@@ -148,10 +158,10 @@ with tempfile.TemporaryDirectory() as tmp:
                     min_value=0., max_value=100000., step_value=1.)
 
     rows = [row("stream.width", "640"), row("stream.height", "480")]
-    row_model = slint.ListModel(rows)
+    row_model = keep(slint.ListModel(rows))
     win.rows = row_model
     PRESETS = [dict(label="640×480", w=640, h=480), dict(label="1280×720", w=1280, h=720)]
-    win.resolution_presets = slint.ListModel(PRESETS)
+    win.resolution_presets = keep(slint.ListModel(PRESETS))
     bitrate = row("stream.bitrate_kbps", "20000")
     win.bitrate = bitrate
     edits = []
@@ -167,8 +177,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 rows[i] = dict(r, value=value, effective=value)
                 # Replace AND reorder the whole model during the width callback.
                 # The height callback must not depend on destroyed inner rows.
-                win.rows = slint.ListModel(list(reversed(rows)))
-                win.resolution_presets = slint.ListModel([dict(p) for p in PRESETS])
+                win.rows = keep(slint.ListModel(list(reversed(rows))))
+                win.resolution_presets = keep(slint.ListModel([dict(p) for p in PRESETS]))
 
     win.BridgeState.settings_edit = settings_edit
     win.picked = picked
@@ -208,7 +218,7 @@ with tempfile.TemporaryDirectory() as tmp:
             return
         _, ids = CASES[count[0]]
         state.update(ids=ids, order=list(ids), generation=0)
-        win.items = slint.ListModel([choice(v) for v in ids])
+        win.items = keep(slint.ListModel([choice(v) for v in ids]))
         win.index = 0
         action[0] = 0
         delivered[0] = 0  # per category: a fresh popup has no mapped window yet
@@ -334,7 +344,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if numeric_cycle[0] == 0:
             # Replace unrelated settings and refresh this row's metadata without
             # changing its requested text. The typed draft must survive both.
-            win.rows = slint.ListModel([dict(r, effective="1234") for r in rows])
+            win.rows = keep(slint.ListModel([dict(r, effective="1234") for r in rows]))
             win.bitrate = dict(bitrate, description="Updated")
         else:
             win.bitrate = dict(bitrate, effective="19000")
