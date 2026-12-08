@@ -10,6 +10,40 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Reads a source file with LF line endings. A Windows checkout converts them
+/// to CRLF, which would silently stop every multi-line literal in this suite
+/// from matching.
+fn read_lf(path: impl AsRef<Path>) -> String {
+    let path = path.as_ref();
+    fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+        .replace("\r\n", "\n")
+}
+
+/// The text of one function, from its signature to the brace that closes its
+/// root block. Searching for a newline-brace-newline is not enough: a body can
+/// contain nested blocks, and slicing to the next `fn` runs past the function
+/// into whatever follows it.
+fn function_body(source: &str, signature: &str) -> String {
+    let start = source
+        .find(signature)
+        .unwrap_or_else(|| panic!("{signature} not found"));
+    let mut depth = 0i32;
+    for (index, ch) in source[start..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return source[start..start + index].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("{signature} has an unbalanced body");
+}
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -41,7 +75,7 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn read(name: &str) -> String {
-    fs::read_to_string(ui_dir().join(name)).expect("read slint file")
+    read_lf(ui_dir().join(name))
 }
 
 #[test]
@@ -123,10 +157,7 @@ fn every_gamepad_callback_is_declared_and_registered() {
     let state = read("state.slint");
     let page = read("gamepad_page.slint");
     let controls = read("controls_page.slint");
-    let main = fs::read_to_string(
-        repo_root().join("bridge/crates/cardboard-bridge/src/main.rs"),
-    )
-    .expect("read main.rs");
+    let main = read_lf(repo_root().join("bridge/crates/cardboard-bridge/src/main.rs"));
 
     let callbacks = [
         "callback pad-hover(int, int, int)",
@@ -342,39 +373,14 @@ fn the_periodic_push_does_not_fight_the_page_over_open_controls() {
     // `pad-editing-target` is clicked by the user; a poller that wrote it every
     // tick would collapse the inline controls immediately. It must be absent
     // from the push function, which is the only periodic writer.
-    let main = fs::read_to_string(
-        repo_root().join("bridge/crates/cardboard-bridge/src/main.rs"),
-    )
-    .expect("read main.rs");
-    let start = main.find("fn push_pad_state(").expect("push_pad_state");
-    let body = &main[start..];
-    // Walk to the brace that closes the function's own root block. A simple
-    // search for a newline-brace-newline is not enough: the body contains
-    // nested blocks, and slicing to the next `fn` runs past the function into
-    // whatever follows it.
-    let mut depth = 0i32;
-    let mut end = None;
-    for (index, ch) in body.char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = Some(index);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let end = end.expect("push_pad_state has a balanced body");
+    let main = read_lf(repo_root().join("bridge/crates/cardboard-bridge/src/main.rs"));
+    let body = function_body(&main, "fn push_pad_state(");
     assert!(
-        !body[..end].contains("pad_editing_target"),
+        !body.contains("pad_editing_target"),
         "the poller must not overwrite the page-owned edit selection"
     );
     // No lock is taken while the pure callbacks run: they read pushed models.
-    let pure_start = main.find("fn register_pad_pure_callbacks(").expect("pure callbacks");
-    let pure = &main[pure_start..main[pure_start..].find("\n}\n").unwrap() + pure_start];
+    let pure = function_body(&main, "fn register_pad_pure_callbacks(");
     assert!(
         !pure.contains("core."),
         "pure callbacks must not touch AppCore from inside the layout pass"
