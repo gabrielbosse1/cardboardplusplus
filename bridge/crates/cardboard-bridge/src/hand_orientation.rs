@@ -228,7 +228,13 @@ mod tests {
     }
     #[test] fn controlled_roll_pitch_yaw_and_compound_rotations_recover_so3() {
         let base=hand(); let q0=estimate(&base).unwrap().rotation;
-        for (axis,angle) in [([1.0,0.0,0.0],0.9),([0.0,1.0,0.0],-1.1),([0.0,0.0,1.0],2.2),([1.0,2.0,-1.0],1.7)] {
+        let rotations: [([f32; 3], f32); 4] = [
+            ([1.0,0.0,0.0],0.9),
+            ([0.0,1.0,0.0],-1.1),
+            ([0.0,0.0,1.0],2.2),
+            ([1.0,2.0,-1.0],1.7),
+        ];
+        for (axis,angle) in rotations {
             let l=(axis[0]*axis[0]+axis[1]*axis[1]+axis[2]*axis[2]).sqrt();
             let h=angle*0.5; let q=[h.cos(),axis[0]/l*h.sin(),axis[1]/l*h.sin(),axis[2]/l*h.sin()];
             let mut moved=base;
