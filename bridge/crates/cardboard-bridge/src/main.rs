@@ -764,8 +764,8 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
             // and the driver's hot-apply hook flips the selected variant. Hand
             // tracking is never touched by this: it is the other value of the
             // same enum.
-            let name = crate::gamepad::index_to_mode(mode);
-            core.set_driver_setting("input.controller_mode".into(), name.into());
+            let name = cardboard_bridge::gamepad::index_to_mode(mode);
+            core.settings_set_json_async("input.controller_mode", serde_json::json!(name));
             if let Some(u)=weak.upgrade(){push_pad_state(&core,&u.global::<BridgeState>());}
         });
     }
@@ -846,9 +846,9 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
             if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
                 let Some(binding)=core.pad_binding(target) else {return;};
                 let _=core.pad_bind(target, binding.input,
-                    if mode==1 {crate::gamepad::bindings::PadMode::Analog} else {crate::gamepad::bindings::PadMode::Digital},
+                    if mode==1 {cardboard_bridge::gamepad::bindings::PadMode::Analog} else {cardboard_bridge::gamepad::bindings::PadMode::Digital},
                     deadzone, binding.threshold, binding.hysteresis, invert, gain,
-                    crate::gamepad::ui_model::curve_from_index(curve), false);
+                    cardboard_bridge::gamepad::ui_model::curve_from_index(curve), false);
                 push_pad_state(&core,&s);}
         });
     }
@@ -1163,14 +1163,18 @@ fn push_pad_state(core:&AppCore, state:&BridgeState) {
         connection:d.connection,source:d.source,connected:d.connected,active:d.active,
         button_count:d.button_count,axis_count:d.axis_count,has_dpad:d.has_dpad,
         has_triggers:d.has_triggers}).collect();
-    if !same_pad_devices(&state.get_pad_devices(),&devices) {
+    let current = state.get_pad_devices();
+    let current: Vec<PadDeviceItem> = current.iter().collect();
+    if !same_pad_devices(&current,&devices) {
         state.set_pad_devices(std::rc::Rc::new(slint::VecModel::from(devices)).into());
     }
     let regions:Vec<PadRegionItem>=page.regions.iter().map(|r|PadRegionItem{
         input_kind:r.input_kind,input_id:r.input_id,direction:r.direction,
         x:r.x,y:r.y,w:r.w,h:r.h,travel:r.travel,label:r.label.clone().into(),
         bound_rows:r.bound_rows,value:r.value,active:r.active,selected:r.selected}).collect();
-    if !same_pad_regions(&state.get_pad_regions(),&regions) {
+    let current = state.get_pad_regions();
+    let current: Vec<PadRegionItem> = current.iter().collect();
+    if !same_pad_regions(&current,&regions) {
         state.set_pad_regions(std::rc::Rc::new(slint::VecModel::from(regions)).into());
     }
     let rows:Vec<PadRowItem>=page.rows.iter().map(|r|PadRowItem{
@@ -1179,7 +1183,9 @@ fn push_pad_state(core:&AppCore, state:&BridgeState) {
         hysteresis:r.hysteresis,invert:r.invert,gain:r.gain,curve:r.curve,value:r.value,
         label:r.label.clone().into(),target_label:r.target_label.clone().into(),bound:r.bound})
         .collect();
-    if !same_pad_rows(&state.get_pad_rows(),&rows) {
+    let current = state.get_pad_rows();
+    let current: Vec<PadRowItem> = current.iter().collect();
+    if !same_pad_rows(&current,&rows) {
         state.set_pad_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
     }
     let cleared:Vec<i32>=page.cleared_rows.clone();

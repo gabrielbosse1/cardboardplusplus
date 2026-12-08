@@ -1253,6 +1253,32 @@ impl AppCore {
             .map_err(|e| e.to_string())
     }
 
+    /// Submits a settings change from a UI callback, without waiting for the
+    /// ack. The callback runs on the UI thread, so it must never block; the
+    /// authoritative value arrives later through the normal `changed` event
+    /// and updates the row and the pad mode mirror on its own.
+    pub fn settings_set_json_async(&self, id: &str, value: serde_json::Value) {
+        let parsed = match self.state.lock() {
+            Ok(s) => s
+                .settings
+                .rows
+                .iter()
+                .find(|r| r.cap.id == id)
+                .map(|r| crate::net::settings_service::check_json_value(&r.cap, &value)),
+            Err(_) => None,
+        };
+        // Unknown id or an invalid value: drop it rather than pushing a value
+        // the driver's schema would reject. The REST plane reports the reason.
+        let Some(Ok(value)) = parsed else { return };
+        let _ = self.settings_tx.send(
+            crate::net::settings_service::SettingsCommand::Set {
+                id: id.to_string(),
+                value,
+                reply: None,
+            },
+        );
+    }
+
     /// reset_defaults with a blocking ack for the REST plane.
     pub fn settings_reset_blocking(&self) -> Result<crate::net::settings_client::SetOutcome, String> {
         let (tx, rx) = std::sync::mpsc::channel();

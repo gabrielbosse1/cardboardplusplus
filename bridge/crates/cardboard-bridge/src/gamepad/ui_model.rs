@@ -198,6 +198,9 @@ pub struct GamepadPageUi {
     pub family: i32,
     pub has_device: bool,
     pub active_name: String,
+    /// The active device's list key, so the page can tell two pads that share
+    /// a display name apart.
+    pub active_key: String,
     pub cleared_rows: Vec<i32>,
     pub conflict_targets: Vec<i32>,
 }
@@ -340,6 +343,7 @@ pub fn page_ui(
             }
         }
     }
+    let active = view.devices.iter().find(|d| d.active);
     GamepadPageUi {
         mode,
         hand,
@@ -352,12 +356,8 @@ pub fn page_ui(
         notice: view.notice_disconnected,
         family: family_index(family),
         has_device: view.active_state.is_some() || view.devices.iter().any(|d| d.connected),
-        active_name: view
-            .devices
-            .iter()
-            .find(|d| d.active)
-            .map(|d| d.name.clone())
-            .unwrap_or_default(),
+        active_name: active.map(|d| d.name.clone()).unwrap_or_default(),
+        active_key: active.map(|d| d.list_key.clone()).unwrap_or_default(),
         cleared_rows: view.cleared_rows.iter().map(|r| *r as i32).collect(),
         conflict_targets,
     }
