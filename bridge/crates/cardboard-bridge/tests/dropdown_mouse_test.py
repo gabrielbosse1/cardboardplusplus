@@ -172,7 +172,7 @@ with tempfile.TemporaryDirectory() as tmp:
     win.picked = picked
     win.show()
 
-    def later(fn):
+    def later(fn, delay_ms=80):
         print(f"TRACE enter {fn.__name__}", flush=True)
 
         def guarded():
@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 print(f"TRACE failed in {fn.__name__}: {exc}", flush=True)
                 failures.append(str(exc))
                 native.quit_event_loop()
-        native.Timer.single_shot(timedelta(milliseconds=80), guarded)
+        native.Timer.single_shot(timedelta(milliseconds=delay_ms), guarded)
 
     origin = {}
 
@@ -245,8 +245,11 @@ with tempfile.TemporaryDirectory() as tmp:
             # Only when a pick is due: choosing the item that is already
             # current legitimately emits nothing, so retrying that case would
             # spin forever on a correct popup.
+            # Back off between attempts: a popup that has not been mapped yet
+            # needs time, and four attempts 80 ms apart all land in the same
+            # window before it appears.
             retries[0] += 1
-            later(select_item)
+            later(select_item, 120 * retries[0])
             return
         retries[0] = 0
         selected = state["selected"] if ACTIONS[action[0]] is None else state["target"]
