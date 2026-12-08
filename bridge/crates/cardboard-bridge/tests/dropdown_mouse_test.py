@@ -236,13 +236,17 @@ with tempfile.TemporaryDirectory() as tmp:
     def verify():
         name, _ = CASES[count[0]]
         expected = [state["expected"]] if state["expected"] is not None else []
-        if state["target"] is not None and not picks and retries[0] < 4:
-            # No callback at all: the click arrived before the popup window was
-            # mapped. Wait a frame and click the same item again.
-            # Re-click the same item: the header click toggles the popup, so
-            # clicking it here would close a popup that is still opening.
+        if expected and not picks and retries[0] < 4:
+            # A pick was due but no callback arrived: the click landed before
+            # the popup window was mapped. Re-click through select_item, which
+            # is what schedules the next verify; clicking the header instead
+            # would toggle the popup closed.
+            #
+            # Only when a pick is due: choosing the item that is already
+            # current legitimately emits nothing, so retrying that case would
+            # spin forever on a correct popup.
             retries[0] += 1
-            later(same_item_click)
+            later(select_item)
             return
         retries[0] = 0
         selected = state["selected"] if ACTIONS[action[0]] is None else state["target"]
