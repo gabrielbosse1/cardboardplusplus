@@ -48,6 +48,7 @@ pub struct PadView {
 }
 
 /// Pure pipeline: registry + mapper + binding resolution.
+#[derive(Debug)]
 pub struct PadEngine {
     registry: DeviceRegistry,
     mapper: PadMapper,
