@@ -181,10 +181,18 @@ with tempfile.TemporaryDirectory() as tmp:
                 native.quit_event_loop()
         native.Timer.single_shot(timedelta(milliseconds=80), guarded)
 
+    origin = {}
+
     def click(x, y):
-        window = xdo("search", "--onlyvisible", "--name", "^" + TITLE + "$").splitlines()[-1]
-        fields = dict(line.split("=", 1) for line in xdo("getwindowgeometry", "--shell", window).splitlines())
-        xdo("mousemove", int(fields["X"]) + x, int(fields["Y"]) + y, "click", 1)
+        # One xdotool spawn per click instead of three: the window does not
+        # move or change during the run, and the retry path clicks often
+        # enough that the spawns add up against the watchdog.
+        if "xy" not in origin:
+            window = xdo("search", "--onlyvisible", "--name", "^" + TITLE + "$").splitlines()[-1]
+            fields = dict(line.split("=", 1) for line in xdo("getwindowgeometry", "--shell", window).splitlines())
+            origin["xy"] = (int(fields["X"]), int(fields["Y"]))
+        ox, oy = origin["xy"]
+        xdo("mousemove", ox + x, oy + y, "click", 1)
 
     def start():
         if count[0] == len(CASES):
@@ -335,7 +343,10 @@ with tempfile.TemporaryDirectory() as tmp:
     def timeout():
         failures.append("mouse regression timed out")
         native.quit_event_loop()
-    native.Timer.single_shot(timedelta(seconds=60), timeout)
+    # Hang guard, not a latency budget: the run spawns a process per click, and
+    # the retry path adds clicks, so the ceiling has to leave room for a loaded
+    # runner without turning a hang into a pass.
+    native.Timer.single_shot(timedelta(seconds=180), timeout)
     native.run_event_loop()
     win.hide()
     if failures:
