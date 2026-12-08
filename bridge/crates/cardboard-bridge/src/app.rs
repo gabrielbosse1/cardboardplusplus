@@ -328,7 +328,7 @@ impl Default for AppState {
 }
 /// Minimum late-reset growth within one phone audio report that is treated
 /// as a genuine stream failure (not idle/corking noise).
-const RESET_ALERT_MIN_DELTA: u32 = 3;
+const RESET_ALERT_MIN_DELTA: u64 = 3;
 
 impl AppState {
     /// Appends a ring-log line, dropping the oldest past MAX_LOG_LINES.

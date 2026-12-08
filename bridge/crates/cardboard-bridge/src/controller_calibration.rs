@@ -268,7 +268,7 @@ impl ControllerCalibration {
             return Err(format!("remap index {remap} out of range"));
         }
         let mut clamped = false;
-        let read_offsets = |key: &str, limit: f32| -> Result<[f32; 3], String> {
+        let mut read_offsets = |key: &str, limit: f32| -> Result<[f32; 3], String> {
             let arr = doc.get(key).and_then(|v| v.as_array())
                 .ok_or_else(|| format!("missing or non-array {key}"))?;
             if arr.len() != 3 {
