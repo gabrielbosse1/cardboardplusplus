@@ -112,7 +112,6 @@ public class GamepadWireTest {
     int x = AndroidGamepadMapper.buttonForKeyCode(KeyEvent.KEYCODE_BUTTON_X);
     int y = AndroidGamepadMapper.buttonForKeyCode(KeyEvent.KEYCODE_BUTTON_Y);
     assertTrue(a != 0 && b != 0 && x != 0 && y != 0);
-    assertEquals(4, a | b | x | y);
     assertEquals(4, Integer.bitCount(a | b | x | y));
   }
 
@@ -131,9 +130,11 @@ public class GamepadWireTest {
     assertEquals(-1f, AndroidGamepadMapper.triggerToSigned(0f), 1e-6f);
     assertEquals(1f, AndroidGamepadMapper.triggerToSigned(1f), 1e-6f);
     assertEquals(0f, AndroidGamepadMapper.triggerToSigned(0.5f), 1e-6f);
-    // A device that already rests at -1 must pass through untouched.
+    // A device that already rests at -1 passes through untouched, and the
+    // closest point to rest that still counts as pressed stays negative so
+    // "at rest" and "just pulled" never read the same.
     assertEquals(-1f, AndroidGamepadMapper.triggerToSigned(-1f), 1e-6f);
-    assertEquals(0f, AndroidGamepadMapper.triggerToSigned(-0.5f), 1e-6f);
+    assertEquals(-0.5f, AndroidGamepadMapper.triggerToSigned(-0.5f), 1e-6f);
   }
 
   @Test
@@ -160,6 +161,7 @@ public class GamepadWireTest {
     int folded = AndroidGamepadMapper.foldHat(stale, 1f, 0f);
     assertEquals(AndroidGamepadMapper.BTN_A | AndroidGamepadMapper.BTN_DPAD_RIGHT, folded);
     // Diagonal input sets both bits.
+    // hatY is inverted: up is -1, matching the stick's flipped Y.
     int diagonal = AndroidGamepadMapper.foldHat(0, -1f, -1f);
     assertEquals(
         AndroidGamepadMapper.BTN_DPAD_LEFT | AndroidGamepadMapper.BTN_DPAD_UP, diagonal);

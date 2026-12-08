@@ -134,7 +134,7 @@ fn caps_from(bits: u16) -> PadCaps {
         buttons |= 1 << button as u32;
     }
     let _ = bit::A;
-    super::schema::PadCaps {
+    super::device::PadCaps {
         buttons,
         axes: super::device::PadCaps::conventional_axes(),
         hat: false,
