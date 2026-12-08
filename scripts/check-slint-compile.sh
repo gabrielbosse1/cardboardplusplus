@@ -42,18 +42,33 @@ fi
 
 COMPILER="${SLINT_COMPILER:-}"
 if [ -z "$COMPILER" ] || [ ! -x "$COMPILER" ]; then
-    case "$(uname -s)-$(uname -m)" in
+    HOST="$(uname -s)"
+    case "$HOST" in
+        MINGW*|MSYS*|CYGWIN*) HOST="Windows" ;;
+    esac
+    case "$HOST-$(uname -m)" in
         Linux-x86_64)   PKG="@slint-ui/slint-compiler-linux-x64-gnu" ;;
         Linux-aarch64)  PKG="@slint-ui/slint-compiler-linux-arm64-gnu" ;;
         Darwin-arm64)   PKG="@slint-ui/slint-compiler-darwin-arm64" ;;
-        *) echo "no prebuilt slint-compiler for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+        Windows-x86_64) PKG="@slint-ui/slint-compiler-win32-x64-msvc" ;;
+        Windows-aarch64) PKG="@slint-ui/slint-compiler-win32-arm64-msvc" ;;
+        *) echo "no prebuilt slint-compiler for $HOST-$(uname -m)" >&2; exit 1 ;;
     esac
     echo "fetching $PKG@$SLINT_VERSION"
     URL="https://registry.npmjs.org/$PKG/-/$(basename "$PKG")-$SLINT_VERSION.tgz"
     curl -fsSL "$URL" -o "$WORK/pkg.tgz"
     tar xzf "$WORK/pkg.tgz" -C "$WORK"
     COMPILER="$WORK/package/slint-compiler"
+    # The Windows package ships slint-compiler.exe, which Git Bash can run
+    # directly but does not find by the extensionless name.
+    if [ ! -f "$COMPILER" ] && [ -f "$COMPILER.exe" ]; then
+        COMPILER="$COMPILER.exe"
+    fi
     chmod +x "$COMPILER"
+fi
+if [ ! -f "$COMPILER" ]; then
+    echo "slint-compiler not found at $COMPILER" >&2
+    exit 1
 fi
 if ! "$COMPILER" --version >/dev/null 2>&1; then
     echo "SKIP: the prebuilt slint-compiler does not run on this host" >&2
@@ -72,7 +87,12 @@ sed 's/\x1b\[[0-9;]*m//g' "$WORK/diag.txt" > "$WORK/diag-clean.txt"
 ERRORS="$(grep -cE '^error' "$WORK/diag-clean.txt" || true)"
 grep -E '^(error|warning): ' -A4 "$WORK/diag-clean.txt" | head -200 || true
 if [ "$STATUS" -ne 0 ] || [ "${ERRORS:-0}" -ne 0 ]; then
-    grep -E '^error' "$WORK/diag-clean.txt" | head -20 | while IFS= read -r line; do
+    if [ "${ERRORS:-0}" -eq 0 ]; then
+        printf '::error::slint-compiler exited %s without an error line\n' "$STATUS"
+    fi
+    # The checks API keeps only a handful of annotations, so fold the whole
+    # diagnostic into a few long lines instead of one per line.
+    fold -w 3000 "$WORK/diag-clean.txt" | tail -6 | while IFS= read -r line; do
         printf '::error::%s\n' "$line"
     done
     exit 1
