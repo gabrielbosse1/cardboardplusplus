@@ -847,7 +847,8 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
                 let Some(binding)=core.pad_binding(target) else {return;};
                 let _=core.pad_bind(target, binding.input,
                     if mode==1 {cardboard_bridge::gamepad::bindings::PadMode::Analog} else {cardboard_bridge::gamepad::bindings::PadMode::Digital},
-                    deadzone, binding.threshold, binding.hysteresis, invert, gain,
+                    deadzone, binding.threshold as i32, binding.hysteresis as i32, invert,
+                    gain as i32,
                     cardboard_bridge::gamepad::ui_model::curve_from_index(curve), false);
                 push_pad_state(&core,&s);}
         });
@@ -1189,11 +1190,11 @@ fn push_pad_state(core:&AppCore, state:&BridgeState) {
         state.set_pad_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
     }
     let cleared:Vec<i32>=page.cleared_rows.clone();
-    if state.get_pad_cleared_rows().iter().copied().collect::<Vec<i32>>() != cleared {
+    if state.get_pad_cleared_rows().iter().collect::<Vec<i32>>() != cleared {
         state.set_pad_cleared_rows(std::rc::Rc::new(slint::VecModel::from(cleared)).into());
     }
     let conflicts:Vec<i32>=page.conflict_targets.clone();
-    if state.get_pad_conflict_targets().iter().copied().collect::<Vec<i32>>() != conflicts {
+    if state.get_pad_conflict_targets().iter().collect::<Vec<i32>>() != conflicts {
         state.set_pad_conflict_targets(std::rc::Rc::new(slint::VecModel::from(conflicts)).into());
     }
 }
@@ -1234,7 +1235,7 @@ fn register_pad_pure_callbacks(ui:&MainWindow) {
         let ui_weak=ui.as_weak();
         ui.global::<BridgeState>().on_pad_conflict_target(move|target| {
             if let Some(u)=ui_weak.upgrade(){let s=u.global::<BridgeState>();
-                return s.get_pad_conflict_targets().iter().any(|t|*t==target);
+                return s.get_pad_conflict_targets().iter().any(|t|t==target);
             }
             false
         });
