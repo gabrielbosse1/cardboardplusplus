@@ -165,8 +165,9 @@ public class GamepadWireTest {
     int diagonal = AndroidGamepadMapper.foldHat(0, -1f, -1f);
     assertEquals(
         AndroidGamepadMapper.BTN_DPAD_LEFT | AndroidGamepadMapper.BTN_DPAD_UP, diagonal);
-    // Centred hat clears every directional bit.
-    assertEquals(0, AndroidGamepadMapper.foldHat(stale, 0f, 0f));
+    // Centred hat clears every directional bit and leaves the rest alone:
+    // BTN_A is not a directional bit, so it survives the fold.
+    assertEquals(AndroidGamepadMapper.BTN_A, AndroidGamepadMapper.foldHat(stale, 0f, 0f));
   }
 
   @Test
