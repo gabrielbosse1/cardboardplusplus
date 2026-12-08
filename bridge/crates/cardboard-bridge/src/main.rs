@@ -658,9 +658,62 @@ fn wire_callbacks(core: &std::sync::Arc<AppCore>, ui: &MainWindow, reopen: &Wiza
         });
     }
     ui.global::<BridgeState>().on_source_kind(|s|s.parse::<i32>().unwrap_or(-1).clamp(-1,11));
+    ui.global::<BridgeState>().on_cal_index(|s|s.parse::<i32>().unwrap_or(0).clamp(0,23));
     {
         let core=core.clone();
         ui.global::<BridgeState>().on_row_kind(move|h,t,_|core.input_ui().0.row_kind(h.clamp(0,1) as usize,t.clamp(0,24) as usize));
+    }
+    // Controller calibration (Controls tab, "Offsets & Calibration"). Every
+    // mutation goes through AppCore::update_controller_calibration: validate,
+    // atomic save, then publish in-memory; the UI is refreshed from the
+    // committed copy by push_calibration_state on the next tick / immediately
+    // here so a rejected edit never lingers on screen.
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_cal_remap_changed(move|idx| {
+            let idx=(idx.clamp(0,23)) as usize;
+            let result=core.update_controller_calibration(move|c| c.set_remap(idx));
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                s.set_cal_error(result.err().unwrap_or_default().into());
+                push_calibration_state(&core,&s);
+            }
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_cal_offset_changed(move|field,value| {
+            let result=core.update_controller_calibration(move|c| {
+                match field.as_str() {
+                    "pos-x"|"pos-y"|"pos-z" => {
+                        let mut p=c.position_offset;
+                        let i=if field.as_str()=="pos-x"{0}else if field.as_str()=="pos-y"{1}else{2};
+                        p[i]=(value as f32)/100.0;
+                        c.set_position_offset(p)
+                    }
+                    "rot-x"|"rot-y"|"rot-z" => {
+                        let mut r=c.rotation_offset_deg;
+                        let i=if field.as_str()=="rot-x"{0}else if field.as_str()=="rot-y"{1}else{2};
+                        r[i]=value as f32;
+                        c.set_rotation_offset_deg(r)
+                    }
+                    other => Err(format!("unknown calibration field '{other}'")),
+                }
+            });
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                s.set_cal_error(result.err().unwrap_or_default().into());
+                push_calibration_state(&core,&s);
+            }
+        });
+    }
+    {
+        let core=core.clone();let weak=ui.as_weak();
+        ui.global::<BridgeState>().on_cal_reset(move|| {
+            let result=core.update_controller_calibration(|c| { c.reset(); Ok(()) });
+            if let Some(u)=weak.upgrade(){let s=u.global::<BridgeState>();
+                s.set_cal_error(result.err().unwrap_or_default().into());
+                push_calibration_state(&core,&s);
+            }
+        });
     }
     {
         let core=core.clone();let weak=ui.as_weak();
@@ -912,6 +965,34 @@ fn same_charts(current: &ModelRc<ChartData>, next: &[ChartData]) -> bool {
         })
 }
 
+/// Pushes the controller mount calibration into the Controls tab. The remap
+/// dropdown model is content-compared (24 static labels) like every other
+/// model here; scalars re-set unconditionally. Position values cross the
+/// bridge as meters and are shown as centimeters rounded to whole cm;
+/// rotations cross as degrees.
+fn push_calibration_state(core: &AppCore, state: &BridgeState) {
+    use cardboard_bridge::controller_calibration as cal;
+    let c = core.controller_calibration_ui();
+    let options: Vec<ChoiceItem> = (0..cal::REMAP_COUNT)
+        .map(|i| ChoiceItem {
+            id: i.to_string().into(),
+            label: cal::remap_label(i).into(),
+            detail: "".into(),
+            enabled: true,
+        })
+        .collect();
+    if !same_choices(&state.get_cal_remap_options(), &options) {
+        state.set_cal_remap_options(ModelRc::new(VecModel::from(options)));
+    }
+    state.set_cal_remap(c.remap as i32);
+    state.set_cal_pos_x((c.position_offset[0] * 100.0).round() as i32);
+    state.set_cal_pos_y((c.position_offset[1] * 100.0).round() as i32);
+    state.set_cal_pos_z((c.position_offset[2] * 100.0).round() as i32);
+    state.set_cal_rot_x(c.rotation_offset_deg[0].round() as i32);
+    state.set_cal_rot_y(c.rotation_offset_deg[1].round() as i32);
+    state.set_cal_rot_z(c.rotation_offset_deg[2].round() as i32);
+}
+
 fn push_input_state(core:&AppCore,state:&BridgeState) {
     let (store,live,error,tracked,undo)=core.input_ui();
     // Store is authoritative after a synchronous editor callback. Re-seed an
@@ -955,6 +1036,7 @@ fn push_input_state(core:&AppCore,state:&BridgeState) {
     state.set_input_preset_index(presets.iter().position(|(n,_)|*n==current).map(|i|i as i32).unwrap_or(-1));
     state.set_input_preset_current_builtin(presets.iter().find(|(n,_)|*n==current).map(|(_,b)|*b).unwrap_or(true));
     state.set_gesture_generation(state.get_gesture_generation()+1);
+    push_calibration_state(core, state);
 }
 /// Starts the two hub pollers: a 50ms fast loop for stats/preview frames and
 /// a 1s slow loop for the log view plus driver presence. Both leaked timers.

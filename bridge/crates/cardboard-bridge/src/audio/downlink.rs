@@ -201,6 +201,13 @@ fn capture_and_send(state: &SharedState, stop: &AtomicBool, socket: &UdpSocket, 
         let mut enc = Encoder::new(Channels::Stereo, bitrate).map_err(|e| format!("Opus init: {e:?}"))?;
         let id = stream_id(); let mut seq = 0u32;
         let mut last_check = std::time::Instant::now();
+        // PulseAudio/PipeWire corking: a monitor source goes quiet while the
+        // sink is idle, so the phone would stop receiving packets and its
+        // jitter buffer would starve (every stall looks like a stream reset).
+        // Keep the 20 ms cadence with digital silence instead, mirroring what
+        // WASAPI loopback already delivers on Windows.
+        let silence = vec![0.0f32; SAMPLES_PER_FRAME * 2];
+        let mut next_silence = std::time::Instant::now();
         log(state, format!("audio: capturing {} ({sink}) via PulseAudio monitor ({bitrate} bps)", device.name));
         crate::audio::stats::DOWNLINK.restarts.fetch_add(1, Ordering::Relaxed);
         set_capture(state, CaptureStatus {
@@ -216,8 +223,29 @@ fn capture_and_send(state: &SharedState, stop: &AtomicBool, socket: &UdpSocket, 
             if now.target != Some(target) || now.endpoint != start.endpoint { return Ok(()); }
             if !retune(state, &mut enc, &mut bitrate, now.bitrate) { return Ok(()); }
             match rx.recv_timeout(std::time::Duration::from_millis(100)) {
-                Ok(frame) => { send_frame(socket, target, &mut enc, id, seq, &frame); seq = seq.wrapping_add(1); },
-                Err(RecvTimeoutError::Timeout) => {},
+                Ok(frame) => {
+                    send_frame(socket, target, &mut enc, id, seq, &frame);
+                    seq = seq.wrapping_add(1);
+                    next_silence = std::time::Instant::now() + std::time::Duration::from_millis(20);
+                },
+                Err(RecvTimeoutError::Timeout) => {
+                    // Idle sink: nothing arrived for 100 ms. Emit the silence
+                    // frames that came due (capped) so the phone keeps a
+                    // steady cadence.
+                    let now = std::time::Instant::now();
+                    if now.duration_since(next_silence) > std::time::Duration::from_millis(100) {
+                        // Long gap (capture stalled, not just idle): re-anchor
+                        // instead of bursting a backlog.
+                        next_silence = now;
+                    }
+                    let mut sent = 0u32;
+                    while next_silence <= now && sent < 5 {
+                        send_frame(socket, target, &mut enc, id, seq, &silence);
+                        seq = seq.wrapping_add(1);
+                        next_silence += std::time::Duration::from_millis(20);
+                        sent += 1;
+                    }
+                },
                 Err(RecvTimeoutError::Disconnected) => return Err(format!("output capture ended ({} disappeared or the audio server stopped)", device.name)),
             }
             if following && last_check.elapsed() >= std::time::Duration::from_secs(1) {

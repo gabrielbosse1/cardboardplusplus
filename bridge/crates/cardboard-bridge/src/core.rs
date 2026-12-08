@@ -816,6 +816,20 @@ impl AppCore {
             let mut s = state.lock().expect("state lock");
             s.gestures = crate::gestures::GestureStore::load();
             s.input_presets = crate::gestures::PresetLibrary::load();
+            let (calibration, note) = crate::controller_calibration::ControllerCalibration::load_with_report();
+            match note {
+                crate::controller_calibration::LoadNote::Loaded => {
+                    s.push_log("controller calibration loaded from disk".into());
+                }
+                crate::controller_calibration::LoadNote::ResetToDefaults => {
+                    s.push_log("controller calibration was corrupt and was reset to defaults (kept as .bad.json)".into());
+                }
+                crate::controller_calibration::LoadNote::Clamped => {
+                    s.push_log("controller calibration offsets were out of range and were clamped (.clamped.bak.json kept)".into());
+                }
+                crate::controller_calibration::LoadNote::Defaults => {}
+            }
+            s.controller_calibration = calibration;
             s.push_log(format!("bridge build {}", bridge_core::driver_install::BUILD_COUNT));
             s.push_log(format!(
                 "driver discovery: sending BRIDGE_HELLO on udp {DRIVER_DISCOVERY_PORT} (waits for BRIDGE_ACK protocol support)"
@@ -1530,6 +1544,11 @@ impl AppCore {
             b.debounce_ms=debounce.clamp(0,500) as u32;b.deadzone=deadzone.clamp(0,95);b.gain=gain.clamp(-200,200);b.edge=edge;
             if s.mirror {s.mirror_from(h);}});
     }
+    /// Snapshot of the controller mount calibration for the UI.
+    pub fn controller_calibration_ui(&self) -> crate::controller_calibration::ControllerCalibration {
+        self.state.lock().map(|s| s.controller_calibration.clone()).unwrap_or_default()
+    }
+
     pub fn input_ui(&self)->(crate::gestures::GestureStore,Vec<f32>,String,bool,bool) {
         let s=self.state.lock().unwrap();let live=s.input_seen.is_some_and(|t|t.elapsed().as_millis()<350);
         (s.gestures.clone(),if live {s.input_live.iter().flatten().copied().collect()}else{vec![0.;50]},s.input_error.clone(),live,!s.input_undo.is_empty())
@@ -1538,6 +1557,22 @@ impl AppCore {
         self.gesture_set_mirror(mirror);
         self.state.lock().map_err(|e|e.to_string())?.gestures.save().map_err(|e|e.to_string())
     }
+
+    /// Commits a mutation of the controller mount calibration: validate,
+    /// persist atomically, then publish in-memory. On failure nothing is
+    /// half-applied: the in-memory copy only moves after a successful save.
+    pub fn update_controller_calibration<F>(&self, mutate: F) -> Result<crate::controller_calibration::ControllerCalibration, String>
+    where
+        F: FnOnce(&mut crate::controller_calibration::ControllerCalibration) -> Result<(), String>,
+    {
+        let mut s = self.state.lock().map_err(|e| e.to_string())?;
+        let mut next = s.controller_calibration.clone();
+        mutate(&mut next)?;
+        next.save()?;
+        s.controller_calibration = next.clone();
+        Ok(next)
+    }
+
 
     /// Refreshes whether the compiled driver DLL exists at the expected path.
     /// Polled by the wizard watcher and hub slow loop for the install pill.

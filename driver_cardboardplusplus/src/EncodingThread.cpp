@@ -16,14 +16,15 @@ void HmdDriver::EncodingThreadFunc()
 {
     while (m_encodingRunning) {
         std::unique_lock<std::mutex> lock(m_encodeMutex);
-#ifdef _WIN32
-        // Windows-only idle heartbeat: when SteamVR stops presenting (no app,
-        // dashboard idle), no new frames reach this thread and the UDP stream
-        // freezes on the last picture: a late-joining bridge or phone then
-        // never sees an IDR and shows nothing. Re-encode the last composed
-        // NV12 every 100 ms so the stream stays decodable while idle (the
-        // encoder's short GOP turns every 10th re-send into an IDR). Linux
-        // uses the plain blocking wait below and has no idle heartbeat.
+        // Idle heartbeat (both platforms): when SteamVR stops presenting (no
+        // app, dashboard idle), no new frames reach this thread and the UDP
+        // stream freezes on the last picture: a late-joining bridge or phone
+        // then never sees an IDR and shows nothing, and the phone's 3 s stall
+        // detector (NetStatsReporter) counts it as a stream failure. Re-encode
+        // the last composed NV12 every 100 ms so the stream stays decodable
+        // while idle (the encoder's short GOP turns every 10th re-send into an
+        // IDR). No frame has been encoded yet (HeartbeatEncode returns false)
+        // until the first real Present arrives.
         bool queued = m_encodeCv.wait_for(lock, std::chrono::milliseconds(100),
                                           [this] { return m_frameQueued || !m_encodingRunning; });
         if (!m_encodingRunning) break;
@@ -32,10 +33,6 @@ void HmdDriver::EncodingThreadFunc()
             HeartbeatEncode();
             continue;
         }
-#else
-        m_encodeCv.wait(lock, [this] { return m_frameQueued || !m_encodingRunning; });
-        if (!m_encodingRunning) break;
-#endif
         m_frameQueued = false;
         PendingFrame frame = m_pendingFrame;
         lock.unlock();

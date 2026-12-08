@@ -15,35 +15,47 @@ const CONNECTIONS: &[[usize; 2]] = &[
 /// bones computed from the OpenVR converter (metacarpal stubs, aux).
 /// Coordinates are normalized [0,1], so they scale by the frame size `w`/`h`.
 pub fn draw_hands(rgba: &mut [u8], w: u32, h: u32, hands: &[DetectedHand]) {
+    draw_hands_styled(rgba, w, h, hands, false);
+}
+/// Same skeleton, muted palette: painted on frames where no fresh detection
+/// exists while the last valid one is still inside the hold window, so the
+/// preview distinguishes a coasting skeleton from a live one.
+pub fn draw_hands_stale(rgba: &mut [u8], w: u32, h: u32, hands: &[DetectedHand]) {
+    draw_hands_styled(rgba, w, h, hands, true);
+}
+fn draw_hands_styled(rgba: &mut [u8], w: u32, h: u32, hands: &[DetectedHand], stale: bool) {
+    let (bone_color, joint_color, extra_color) = if stale {
+        ([110, 150, 125, 150], [150, 150, 150, 150], [140, 125, 95, 150])
+    } else {
+        ([0, 255, 120, 220], [255, 255, 255, 240], [255, 180, 0, 200])
+    };
     for hand in hands {
-        // Green: original 21 MediaPipe landmarks
+        // Original 21 MediaPipe landmarks
         for &[a, b] in CONNECTIONS {
             let ax = (hand.landmarks[a].x * w as f32) as i32;
             let ay = (hand.landmarks[a].y * h as f32) as i32;
             let bx = (hand.landmarks[b].x * w as f32) as i32;
             let by = (hand.landmarks[b].y * h as f32) as i32;
-            draw_line(rgba, w, h, ax, ay, bx, by, [0, 255, 120, 220]);
+            draw_line(rgba, w, h, ax, ay, bx, by, bone_color);
         }
         for lm in &hand.landmarks {
             let x = (lm.x * w as f32) as i32;
             let y = (lm.y * h as f32) as i32;
-            draw_dot(rgba, w, h, x, y, 3, [255, 255, 255, 240]);
+            draw_dot(rgba, w, h, x, y, 3, joint_color);
         }
-        // Blue: extra OpenVR bones (computed from the 21 landmarks)
+        // Extra OpenVR bones (computed from the 21 landmarks)
         let bones = ovr_bones::compute_bones(&hand.landmarks);
-        // Connections between extra bones only
         for &[a, b] in ovr_bones::EXTRA_CONNECTIONS {
             let ax = (bones[a].x * w as f32) as i32;
             let ay = (bones[a].y * h as f32) as i32;
             let bx = (bones[b].x * w as f32) as i32;
             let by = (bones[b].y * h as f32) as i32;
-            draw_line(rgba, w, h, ax, ay, bx, by, [255, 180, 0, 200]);
+            draw_line(rgba, w, h, ax, ay, bx, by, extra_color);
         }
-        // Extra bone dots (smaller than the main ones)
         for &idx in ovr_bones::EXTRA_BONE_INDEXES {
             let x = (bones[idx].x * w as f32) as i32;
             let y = (bones[idx].y * h as f32) as i32;
-            draw_dot(rgba, w, h, x, y, 2, [255, 180, 0, 200]);
+            draw_dot(rgba, w, h, x, y, 2, extra_color);
         }
     }
 }
@@ -90,5 +102,34 @@ fn draw_line(rgba: &mut [u8], w: u32, h: u32, mut x0: i32, mut y0: i32, x1: i32,
             err += dx;
             y0 += sy;
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::mediapipe::Landmark;
+
+    fn flat_hand() -> DetectedHand {
+        let mut lm = [Landmark { x: 0.5, y: 0.5, z: 0.0 }; 21];
+        // Spread the landmarks around the frame so the draw covers pixels.
+        for (i, l) in lm.iter_mut().enumerate() {
+            l.x = 0.2 + 0.03 * (i as f32);
+            l.y = 0.2 + 0.025 * (i as f32);
+        }
+        DetectedHand { landmarks: lm, world_landmarks: lm, handedness: "Left".into(), score: 0.9 }
+    }
+
+    #[test]
+    fn active_and_stale_draws_differ_and_both_paint() {
+        let hands = vec![flat_hand()];
+        let mut live = vec![0u8; 64 * 64 * 4];
+        let mut stale = vec![0u8; 64 * 64 * 4];
+        draw_hands(&mut live, 64, 64, &hands);
+        draw_hands_stale(&mut stale, 64, 64, &hands);
+        let live_painted = live.chunks(4).filter(|p| p[3] != 0).count();
+        let stale_painted = stale.chunks(4).filter(|p| p[3] != 0).count();
+        assert!(live_painted > 0, "active skeleton paints pixels");
+        assert!(stale_painted > 0, "stale skeleton paints pixels");
+        assert_ne!(live, stale, "stale style must be distinguishable from live");
     }
 }

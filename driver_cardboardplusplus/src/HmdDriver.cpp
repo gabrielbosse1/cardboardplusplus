@@ -512,6 +512,7 @@ DriverPose_t HmdDriver::GetPose()
     const int64_t lastRot = m_lastRotationRecvMs.load(std::memory_order_relaxed);
     const bool rotFresh = lastRot != 0 && (nowMs - lastRot) < kSensorStaleMs;
     bool hasQ = rotFresh && m_hasQuaternion.load(std::memory_order_relaxed);
+    const float height = (float)HeadHeightMeters();
     if (!fresh) {
 #ifndef _WIN32
         // No phone is connected: keep the virtual HMD present at a fixed pose
@@ -520,7 +521,7 @@ DriverPose_t HmdDriver::GetPose()
         pose.poseIsValid = true;
         pose.result = TrackingResult_Running_OK;
         pose.vecPosition[0] = 0.0;
-        pose.vecPosition[1] = 1.6;
+        pose.vecPosition[1] = height;
         pose.vecPosition[2] = 0.0;
         pose.qRotation.w = 1.0;
         pose.qRotation.x = 0.0;
@@ -552,12 +553,24 @@ DriverPose_t HmdDriver::GetPose()
         quat.y = m_sensorQuat[2];
         quat.z = m_sensorQuat[3];
     }
+    pose.vecPosition[0] = 0.0;
+    pose.vecPosition[1] = height;
+    pose.vecPosition[2] = 0.0;
     pose.qDriverFromHeadRotation.w = 1.0;
     pose.qDriverFromHeadRotation.x = 0.0;
     pose.qDriverFromHeadRotation.y = 0.0;
     pose.qDriverFromHeadRotation.z = 0.0;
     pose.qRotation = quat;
     return pose;
+}
+// Floor-to-eye height from the settings store; Hot-applied (no restart).
+double HmdDriver::HeadHeightMeters() const
+{
+    if (!m_settings) return 1.6;
+    double v = 1.6;
+    if (!m_settings->GetEffective("headset.height_meters").AsNumber(v)) return 1.6;
+    if (!(v >= 1.00 && v <= 2.10)) return 1.6;
+    return v;
 }
 // Called by DeviceProvider each frame; publishes the pose and emits the 1 Hz status publish.
 void HmdDriver::RunFrame()
