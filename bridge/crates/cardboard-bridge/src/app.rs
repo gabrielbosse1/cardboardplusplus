@@ -499,8 +499,14 @@ impl AppState {
     /// Stores a decoded camera frame for the UI poller and counts it toward
     /// camera FPS. Called from the camera detect thread.
     pub fn note_camera_frame(&mut self, w: u32, h: u32, rgba: Vec<u8>) {
-        self.camera_pulse_count += 1;
+        self.pulse_camera_frame();
         self.store_camera_frame(w, h, rgba);
+    }
+    /// Counts a camera frame toward FPS without storing pixels: while the
+    /// inference thread owns the stored preview (hand overlay), the detect
+    /// thread still meters the camera here.
+    pub fn pulse_camera_frame(&mut self) {
+        self.camera_pulse_count += 1;
         self.recompute_fps();
     }
     /// Stores the frame without touching FPS counters: the overlay path where

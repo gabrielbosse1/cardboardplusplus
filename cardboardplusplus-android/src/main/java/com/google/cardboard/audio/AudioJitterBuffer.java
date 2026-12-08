@@ -26,6 +26,13 @@ public final class AudioJitterBuffer {
     public static final int MAX_BUFFER_FRAMES = 24;
     public static final int MAX_CONCEAL_STREAK = 4;
 
+    /** Playout polls per headroom assessment window (60 x 20 ms = 1.2 s). */
+    public static final int HEADROOM_WINDOW_POLLS = 60;
+    /** Lowest free depth the target must keep below itself: the spike reserve. */
+    public static final int MIN_HEADROOM_FRAMES = 1;
+    /** Extra headroom grown each time playout consumed the whole band. */
+    public static final int MAX_HEADROOM_FRAMES = 3;
+
     public static final long ACTIVE_PACKET_WINDOW_MS = 200L;
     public static final long IDLE_STREAM_TIMEOUT_MS = 1000L;
 
@@ -82,6 +89,7 @@ public final class AudioJitterBuffer {
         public final long malformedHeaderDrops;
         public final double jitterMsEwma;
         public final int targetDepthFrames;
+        public final int headroomFrames;
         public final int bufferedFrames;
         public final boolean started;
 
@@ -100,6 +108,7 @@ public final class AudioJitterBuffer {
                 long malformedHeaderDrops,
                 double jitterMsEwma,
                 int targetDepthFrames,
+                int headroomFrames,
                 int bufferedFrames,
                 boolean started) {
             this.validPacketsReceived = validPacketsReceived;
@@ -116,6 +125,7 @@ public final class AudioJitterBuffer {
             this.malformedHeaderDrops = malformedHeaderDrops;
             this.jitterMsEwma = jitterMsEwma;
             this.targetDepthFrames = targetDepthFrames;
+            this.headroomFrames = headroomFrames;
             this.bufferedFrames = bufferedFrames;
             this.started = started;
         }
@@ -140,6 +150,9 @@ public final class AudioJitterBuffer {
     private int targetFrames = INITIAL_TARGET_FRAMES;
     private int underrunBoostFrames = 0;
     private int cleanFramesSinceUnderrun = 0;
+    private int headroomFrames = MIN_HEADROOM_FRAMES;
+    private int windowMinDepth = Integer.MAX_VALUE;
+    private int windowPolls = 0;
 
     private long validPacketsReceived = 0L;
     private long decodedFrames = 0L;
@@ -200,6 +213,9 @@ public final class AudioJitterBuffer {
             hasTransitEstimate = false;
             jitterMsEwma = 0.0;
             targetFrames = INITIAL_TARGET_FRAMES;
+            headroomFrames = MIN_HEADROOM_FRAMES;
+            windowMinDepth = Integer.MAX_VALUE;
+            windowPolls = 0;
 
             byte[] payload = Arrays.copyOfRange(datagram, HEADER_BYTES, length);
             pending.put(unwrapAnchor, payload);
@@ -282,6 +298,40 @@ public final class AudioJitterBuffer {
     }
 
     public synchronized PollResult pollFrame(long nowMs) {
+        PollResult result = pollFrameInner(nowMs);
+        if (result.kind == PollKind.DECODE_FRAME || result.kind == PollKind.CONCEAL_PLC) {
+            observeHeadroom(pending.size());
+        }
+        return result;
+    }
+
+    /**
+     * Headroom feedback, one window at a time. The target keeps a free band
+     * of depth below itself as spike reserve. If playout consumed the band
+     * (depth reached the floor), the jitter estimate is too optimistic under
+     * real spikes: grow the band. If the band was never touched for a whole
+     * window, we are paying latency we do not need: shrink it one step.
+     * Growth on actual underruns stays immediate (noteAudioTrackUnderrun).
+     */
+    private void observeHeadroom(int depth) {
+        if (depth < windowMinDepth) {
+            windowMinDepth = depth;
+        }
+        if (++windowPolls < HEADROOM_WINDOW_POLLS) {
+            return;
+        }
+        if (windowMinDepth <= MIN_HEADROOM_FRAMES && headroomFrames < MAX_HEADROOM_FRAMES) {
+            headroomFrames++;
+            recomputeTargetDepth();
+        } else if (windowMinDepth >= targetFrames && headroomFrames > MIN_HEADROOM_FRAMES) {
+            headroomFrames--;
+            recomputeTargetDepth();
+        }
+        windowMinDepth = Integer.MAX_VALUE;
+        windowPolls = 0;
+    }
+
+    private PollResult pollFrameInner(long nowMs) {
         if (!haveStream) {
             return PollResult.of(PollKind.IDLE, streamGeneration);
         }
@@ -397,6 +447,7 @@ public final class AudioJitterBuffer {
                 malformedHeaderDrops,
                 jitterMsEwma,
                 targetFrames,
+                headroomFrames,
                 pending.size(),
                 started);
     }
@@ -445,7 +496,7 @@ public final class AudioJitterBuffer {
 
     private void recomputeTargetDepth() {
         int jitterFrames = (int) Math.ceil(jitterMsEwma / 20.0);
-        int desired = 2 + jitterFrames + underrunBoostFrames;
+        int desired = MIN_TARGET_FRAMES + jitterFrames + underrunBoostFrames + headroomFrames;
         targetFrames = Math.max(MIN_TARGET_FRAMES, Math.min(MAX_TARGET_FRAMES, desired));
     }
 }

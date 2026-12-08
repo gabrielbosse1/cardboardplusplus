@@ -108,6 +108,19 @@ MAX_HANDS = 2
 # sends the UI range 1..4; anything else is clamped (an old bridge's 15
 # becomes 4, and 0 — the old "every frame" sentinel — becomes 1).
 PALM_EVERY_DEFAULT = 1
+# Continuity rules, in frames/scans. A confirmed hand survives a short
+# presence dip (down to KEEP_RATIO * min_pres for at most MISS_HOLD reported
+# frames), its ROI is then kept up to ROI_PRESENCE_HOLD frames so the landmark
+# model keeps running on the latest image and can recover without a full
+# re-detection, a palm scan that missed it is tolerated for ROI_HOLD_SCANS
+# while the landmark model still sees it, and a new ROI is only reported after
+# CONFIRM_FRAMES consecutive frames above min_pres, so a one-frame phantom
+# never reaches the bridge.
+KEEP_RATIO = 0.7
+MISS_HOLD = 2
+ROI_PRESENCE_HOLD = 15
+ROI_HOLD_SCANS = 5
+CONFIRM_FRAMES = 2
 
 # Length prefix that can never be a JPEG: selects a config frame instead.
 CONFIG_SENTINEL = 0xFFFFFFFF
@@ -167,6 +180,30 @@ def _sigmoid(x):
     return 1.0 / (1.0 + np.exp(-np.clip(x, -60.0, 60.0)))
 
 
+def update_roi_state(roi, presence, min_pres):
+    """Updates one ROI's continuity counters and decides this frame's fate.
+
+    Returns "report" (send the hand), "hold" (keep the ROI, send nothing) or
+    "drop" (remove the ROI). A hand must be confirmed on CONFIRM_FRAMES
+    consecutive frames before it is ever reported, and a confirmed hand is
+    reported through a short presence dip instead of blinking.
+    """
+    if presence >= min_pres:
+        roi["hits"] = roi.get("hits", 0) + 1
+        roi["misses"] = 0
+        if roi["hits"] >= CONFIRM_FRAMES:
+            roi["confirmed"] = True
+        return "report" if roi.get("confirmed") else "hold"
+    roi["misses"] = roi.get("misses", 0) + 1
+    if roi.get("confirmed"):
+        if presence >= KEEP_RATIO * min_pres and roi["misses"] <= MISS_HOLD:
+            return "report"
+        if roi["misses"] <= ROI_PRESENCE_HOLD:
+            return "hold"
+        return "drop"
+    return "hold" if roi["misses"] < CONFIRM_FRAMES else "drop"
+
+
 class HandPipeline:
     """Palm detector + landmark model, driven exactly like MediaPipe's
     hand tracking graph but with the two stages decoupled."""
@@ -188,6 +225,11 @@ class HandPipeline:
         # [landmarks(63), hand_flag(1), handedness flag(1), world landmarks(63)]
         self.t_lms, self.t_hand, self.t_handed, self.t_world = (
             lm_outs[0]["index"], lm_outs[1]["index"], lm_outs[2]["index"], lm_outs[3]["index"])
+
+    def set_thresholds(self, det, pres):
+        """Applies new thresholds to the per-frame gates."""
+        self.min_det = min(max(det, 0.01), 1.0)
+        self.min_pres = min(max(pres, 0.01), 1.0)
 
     # ---------------- palm detector (full frame) ----------------
     def detect_palms(self, rgb):
@@ -298,8 +340,6 @@ class HandPipeline:
         world = self.lm.get_tensor(self.t_world)[0].reshape(21, 3).astype(np.float64)
         pres = float(self.lm.get_tensor(self.t_hand)[0, 0])
         flag = float(self.lm.get_tensor(self.t_handed)[0, 0])
-        if pres < self.min_pres:
-            return None
         H, W = rgb.shape[:2]
         c, d = math.cos(roi["rot"]), math.sin(roi["rot"])
         # LandmarkLetterboxRemoval (aspect-fit padding)
@@ -325,20 +365,19 @@ class HandPipeline:
         """Runs the split pipeline for one frame.
 
         Scan frame (frame_idx % palm_every == 0): run ONLY the palm detector
-        on the full frame and rebuild the hand ROIs from its detections.
-        Every other frame: run ONLY the landmark model on the SAME cached
-        ROIs captured at the last palm scan -- no re-derivation, so there is
-        no ROI drift and no blinking. A hand whose presence dips is simply
-        not reported for that frame; its ROI is kept so the next frame (or
-        the next scan) recovers it.
+        on the full frame and rebuild the hand ROIs from its detections,
+        carrying each matched ROI's continuity state. Every other frame: run
+        ONLY the landmark model on the SAME cached ROIs.
 
-        Returns (hands, rois). On non-scan frames `rois` is returned unchanged.
+        Continuity (see `update_roi_state`): a confirmed hand is reported
+        through short presence dips and through one missed palm scan, and a
+        new ROI is only reported once the landmark model has confirmed it on
+        CONFIRM_FRAMES consecutive frames.
+
+        Returns (hands, rois).
         """
         H, W = rgb.shape[:2]
         if do_scan:
-            # Palm scan: rebuild the ROI set from scratch, associating new
-            # detections with existing ROIs by center distance so hand order
-            # (and therefore left/right slots) stays stable.
             palms = self.detect_palms(rgb)
             new_rois = []
             used_rois = set()
@@ -353,19 +392,32 @@ class HandPipeline:
                         best, best_d = ri, dist
                 if best is not None:
                     used_rois.add(best)
+                    old = rois[best]
+                    for key in ("hits", "misses", "confirmed"):
+                        roi[key] = old.get(key, 0 if key != "confirmed" else False)
+                    roi["scan_misses"] = 0
                 new_rois.append(roi)
-            rois = new_rois
+            # A confirmed ROI whose palm detection missed this scan stays
+            # while the landmark model still sees the hand.
+            for ri, old in enumerate(rois):
+                if ri in used_rois or not old.get("confirmed"):
+                    continue
+                if old.get("scan_misses", 0) >= ROI_HOLD_SCANS:
+                    continue
+                old["scan_misses"] = old.get("scan_misses", 0) + 1
+                new_rois.append(old)
+            rois = new_rois[:MAX_HANDS]
         hands = []
-        # Report gate: floor at the bridge's hard MIN_HAND_SCORE (0.3) so a
-        # transient presence dip can never blink the skeleton, while still
-        # honoring a lower-than-default user presence threshold.
-        gate = min(self.min_pres, 0.3)
+        kept = []
         for roi in rois:
             hand = self.detect_hand(rgb, roi)
-            if hand is None or hand["presence"] < gate:
-                continue  # not reported this frame; ROI kept for next frame
-            hands.append(hand)
-        return hands, rois
+            state = update_roi_state(roi, hand["presence"], self.min_pres)
+            if state == "drop":
+                continue
+            kept.append(roi)
+            if state == "report":
+                hands.append(hand)
+        return hands, kept
 
 
 # Process-wide pipeline + live state (single connection, single thread).
@@ -392,23 +444,46 @@ class TasksPipeline:
         from mediapipe.tasks.python.vision import (
             HandLandmarker, HandLandmarkerOptions, RunningMode)
 
+        self._mp = mp
+        self._BaseOptions = BaseOptions
+        self._HandLandmarker = HandLandmarker
+        self._Options = HandLandmarkerOptions
+        self._RunningMode = RunningMode
+        self._model_path = model_path
         self.min_det = min(max(min_det, 0.01), 1.0)
         self.min_pres = min(max(min_pres, 0.01), 1.0)
-        self._mp = mp
-        # Permissive model thresholds: the Tasks API exposes no detection /
-        # presence score we could gate on (handedness score is the only
-        # confidence), so thresholds are applied as result filters below and
-        # config changes never pay a model recreation.
-        self.landmarker = HandLandmarker.create_from_options(HandLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=model_path),
-            running_mode=RunningMode.VIDEO,
-            num_hands=MAX_HANDS,
-            min_hand_detection_confidence=0.01,
-            min_hand_presence_confidence=0.01,
-            min_tracking_confidence=0.01,
-        ))
+        # The Tasks API applies detection/presence/tracking gates inside the
+        # graph; they are options at creation, and the result carries no score
+        # we could gate on afterwards (handedness is the only one, and it is
+        # always at least 0.5). Building at 0.01 therefore accepted every
+        # weak palm and forced the landmark model to explain it.
+        self.landmarker = self._build()
         self._last_infer = None
         self._ts_ms = 0.0
+
+    def _build(self):
+        return self._HandLandmarker.create_from_options(self._Options(
+            base_options=self._BaseOptions(model_asset_path=self._model_path),
+            running_mode=self._RunningMode.VIDEO,
+            num_hands=MAX_HANDS,
+            min_hand_detection_confidence=self.min_det,
+            min_hand_presence_confidence=self.min_pres,
+            min_tracking_confidence=self.min_pres,
+        ))
+
+    def set_thresholds(self, det, pres):
+        """Applies new thresholds by rebuilding the landmarker (about 0.1 s
+        here), so the UI confidence finally affects this pipeline."""
+        det = min(max(det, 0.01), 1.0)
+        pres = min(max(pres, 0.01), 1.0)
+        if abs(det - self.min_det) < 1e-3 and abs(pres - self.min_pres) < 1e-3:
+            return
+        self.min_det, self.min_pres = det, pres
+        try:
+            self.landmarker.close()
+        except Exception:
+            pass
+        self.landmarker = self._build()
 
     def detect(self, rgb, rois, do_scan):
         # VIDEO mode needs strictly increasing timestamps; step with real
@@ -450,17 +525,16 @@ class TasksPipeline:
 def handle_config(conn):
     """One sentinel-selected config frame: retune thresholds, ack 0x00.
 
-    No model is recreated here — thresholds are plain floats the pipeline
-    reads per frame, so a config change costs nothing (the old design paid
-    a full model reload, which could blow the bridge's read timeout)."""
+    Thresholds are plain floats the pipeline reads per frame. The Tasks
+    fallback alone must rebuild its landmarker to apply them (about 0.1 s),
+    which stays well inside the bridge's ack timeout."""
     global pipeline, palm_every, rois
     body = recv_exact(conn, CONFIG_BODY_LEN)
     if body is None:
         return
     if body[0] == CONFIG_KIND_MODEL and pipeline is not None:
         det, pres, _track, every = struct.unpack("<ffff", body[1:17])
-        pipeline.min_det = min(max(det, 0.01), 1.0)
-        pipeline.min_pres = min(max(pres, 0.01), 1.0)
+        pipeline.set_thresholds(det, pres)
         every = int(round(every))
         if every < 1:
             every = 1  # old bridges send 0 for "every frame"

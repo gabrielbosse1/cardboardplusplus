@@ -95,8 +95,12 @@ bool VideoEncoder::InitializeFFmpeg()
                 if (hwdev) av_buffer_unref(&hwdev);
                 if (hostDevice) hostDevice->Release();
             }
+            // AMF's ultralowlatency/lowlatency usages ignore the GOP size
+            // (one IDR for the whole session), so a phone that loses a packet
+            // can only recover by requesting keyframes forever. Both presets
+            // therefore use GOP-honoring usages.
             av_opt_set(m_pCodecContext->priv_data, "usage",
-                       (m_preset == "quality") ? "quality" : "ultralowlatency", 0);
+                       (m_preset == "quality") ? "high_quality" : "transcoding", 0);
             av_opt_set(m_pCodecContext->priv_data, "rc", isCbr ? "cbr" : "vbr", 0);
             av_opt_set(m_pCodecContext->priv_data, "profile", "baseline", 0);
         } else

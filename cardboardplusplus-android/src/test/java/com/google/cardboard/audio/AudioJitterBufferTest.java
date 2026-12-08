@@ -211,6 +211,45 @@ public class AudioJitterBufferTest {
     }
 
     @Test
+    public void headroomGrowsWhenReserveIsConsumedAndShrinksWhenUnused() {
+        AudioJitterBuffer jb = new AudioJitterBuffer();
+        long t = 50_000L;
+        int seq = 0;
+        // Prime playout, then starve every third poll so the buffer runs down
+        // into the spike reserve.
+        for (int n = 0; n < 4; n++) {
+            byte[] pkt = buildCba1Packet(909L, seq++, new byte[] {1});
+            jb.ingest(pkt, pkt.length, t);
+            t += 20L;
+        }
+        for (int n = 0; n < AudioJitterBuffer.HEADROOM_WINDOW_POLLS * 3; n++) {
+            if (n % 3 != 2) {
+                byte[] pkt = buildCba1Packet(909L, seq++, new byte[] {1});
+                jb.ingest(pkt, pkt.length, t);
+            }
+            jb.pollFrame(t);
+            t += 20L;
+        }
+        int grown = jb.snapshot().headroomFrames;
+        assertTrue("consuming the reserve must grow the headroom", grown > AudioJitterBuffer.MIN_HEADROOM_FRAMES);
+
+        // Now a sustained deep backlog that never touches the reserve: the
+        // extra latency must be reclaimed.
+        for (int n = 0; n < 18; n++) {
+            byte[] pkt = buildCba1Packet(909L, seq++, new byte[] {1});
+            jb.ingest(pkt, pkt.length, t);
+        }
+        for (int n = 0; n < AudioJitterBuffer.HEADROOM_WINDOW_POLLS * 4; n++) {
+            byte[] pkt = buildCba1Packet(909L, seq++, new byte[] {1});
+            jb.ingest(pkt, pkt.length, t);
+            jb.pollFrame(t);
+            t += 20L;
+        }
+        assertEquals("unused headroom must be reclaimed to the reserve floor",
+                AudioJitterBuffer.MIN_HEADROOM_FRAMES, jb.snapshot().headroomFrames);
+    }
+
+    @Test
     public void highNetworkJitterAndUnderrunFeedbackAdaptTargetDepth() {
         AudioJitterBuffer jb = new AudioJitterBuffer();
         long baseMs = 10_000L;

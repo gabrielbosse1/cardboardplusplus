@@ -65,7 +65,10 @@ returns. A device ID that is not in the current list is refused (HTTP 400).
   `<sink>.monitor` of the chosen (or default) sink, PulseAudio or
   PipeWire-Pulse.
 * **Android** – `AudioReceiver` decodes with the bundled libopus (JNI,
-  `src/main/jni/AudioOpus.cpp`), keeps a small adaptive jitter buffer, uses
+  `src/main/jni/AudioOpus.cpp`), keeps a small adaptive jitter buffer
+  (`AudioJitterBuffer`: target = measured arrival jitter + an adaptive
+  headroom band, grown when playout consumes the band and reclaimed a step
+  at a time when a window never touches it), uses
   Opus packet-loss concealment for gaps and writes to a low-latency
   `AudioTrack` (`USAGE_MEDIA`). Stats go back as tag `0x15`.
 

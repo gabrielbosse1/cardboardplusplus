@@ -221,20 +221,27 @@ fn detect_loop(
             job = newer;
         }
         let (seq, jpeg) = job;
-        let enabled = match state.lock() {
-            Ok(s) => s.hand_enabled,
-            Err(_) => false,
+        let (enabled, overlay) = match state.lock() {
+            Ok(s) => (s.hand_enabled, s.hand_overlay),
+            Err(_) => (false, false),
         };
         // The inference thread owns everything blocking; when hands are off
         // it sits idle and this loop alone drives preview + camera FPS.
         if enabled {
             let _ = tx_infer.try_send((seq, Arc::clone(&jpeg)));
         }
-        // Decode JPEG only when we need the RGBA for preview. The overlay
-        // drawing itself needs detections, so it stays on the inference path.
+        // Decode the JPEG for the preview only when this thread is the one
+        // showing it. With the hand overlay on, the inference thread stores
+        // the drawn frame and this thread only meters the camera; if
+        // inference goes quiet (sidecar down) the stored frame ages out and
+        // plain frames resume so the preview never freezes.
         if let Some((w, h, rgba)) = decode_jpeg(&jpeg) {
             if let Ok(mut s) = state.lock() {
-                s.note_camera_frame(w, h, rgba);
+                if overlay && s.camera_frame_time.elapsed() < std::time::Duration::from_secs(1) {
+                    s.pulse_camera_frame();
+                } else {
+                    s.note_camera_frame(w, h, rgba);
+                }
             }
         }
     }
@@ -257,6 +264,10 @@ fn inference_loop(
     let mut slots = crate::hand_slots::HandSlots::new();
     let input_epoch = Instant::now();
     let mut depth_filters = [crate::hand_depth::DepthFilter::default(), crate::hand_depth::DepthFilter::default()];
+    // Temporal confirmation/hold over raw sidecar detections (both pipelines).
+    let mut detection_gate = crate::hand_slots::DetectionGate::default();
+    // A hand the depth model can explain at least once; phantoms never latch.
+    let mut depth_confirmation = crate::hand_slots::DepthConfirmation::default();
     let session = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_nanos() as u64).unwrap_or(1);
     let mut inputs = crate::input_eval::Evaluator::new(session);
     let mut last_respawn: Option<Instant> = None;
@@ -340,6 +351,25 @@ fn inference_loop(
             .into_iter()
             .filter(|h| h.score >= MIN_HAND_SCORE)
             .collect();
+        // A hand must persist across frames, and a one-frame dip does not blink it.
+        let hands = detection_gate.update(hands);
+        // A hand the depth model cannot explain at any reachable depth is a
+        // detector false positive: never show or send it. Real hands latch on
+        // their first consistent frame.
+        let now_s = input_epoch.elapsed().as_secs_f64();
+        for side in 0..2 {
+            let present = hands.iter().any(|h| usize::from(h.handedness.eq_ignore_ascii_case("Right")) == side);
+            let valid = present && hands.iter().any(|h| {
+                usize::from(h.handedness.eq_ignore_ascii_case("Right")) == side
+                    && crate::hand_depth::estimate(&h.landmarks, &h.world_landmarks, crate::hand_depth::Intrinsics::LEGACY).is_some()
+            });
+            depth_confirmation.observe(side, present, valid, now_s);
+        }
+        let depth_allowed = [depth_confirmation.allows(0, now_s), depth_confirmation.allows(1, now_s)];
+        let hands: Vec<_> = hands
+            .into_iter()
+            .filter(|h| depth_allowed[usize::from(h.handedness.eq_ignore_ascii_case("Right"))])
+            .collect();
         // Debug dump for offline orientation analysis: raw frame plus both
         // landmark sets, throttled to one shot per 5s while hands are up.
         if !hands.is_empty() {
@@ -401,8 +431,12 @@ fn inference_loop(
                     if s.gestures.full && o!=1 && o > -9 {value=0.;}
                     s.input_live[id][t]=value;
                 }
-                if snapshot.tracked {s.input_seen=Some(Instant::now());}
-                let _=snapshot.send(sock);
+                if snapshot.tracked { s.input_seen = Some(Instant::now()); }
+                // Send only tracked snapshots: an untracked one invalidates a
+                // Curl/Buttons controller on the spot, so one missed frame
+                // would blink it. Real loss expires on the driver's 350 ms
+                // timeout anyway.
+                if snapshot.tracked { let _ = snapshot.send(sock); }
             }
         }
         let count = tracked.len();
@@ -496,13 +530,15 @@ fn inference_loop(
                 }
             }
         }
-        // Overlay pass: only here does the preview need detections drawn in.
-        // The detect thread already published the raw frame and counted the
-        // FPS pulse, so this re-publish stores pixels only (store_camera_
-        // frame) — a second pulse would double the camera meter.
-        if overlay && count > 0 {
+        // Overlay pass: while the overlay is on this thread is the only
+        // preview writer, so a drawn hand cannot alternate with a plain frame
+        // from the detect thread. Frames without detections are stored too
+        // (the hand may simply have moved out of view).
+        if overlay {
             if let Some((w, h, mut rgba)) = decode_jpeg(&jpeg) {
-                crate::hand_overlay::draw_hands(&mut rgba, w, h, &hands);
+                if count > 0 {
+                    crate::hand_overlay::draw_hands(&mut rgba, w, h, &hands);
+                }
                 if let Ok(mut s) = state.lock() {
                     s.store_camera_frame(w, h, rgba);
                 }

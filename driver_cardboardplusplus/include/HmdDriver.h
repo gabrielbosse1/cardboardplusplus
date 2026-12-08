@@ -218,6 +218,9 @@ private:
     int m_encoderW = 1920;
     int m_encoderH = 1080;
     int m_encoderFps = 60;
+    // Due time (steady clock, microseconds) of the next frame to encode. Keeps
+    // the stream at stream.fps while the compositor presents faster.
+    uint64_t m_nextEncodeDueUs = 0;
     int m_encoderBitrate = 20000000;
     bool m_encoderUseGpu = false;
     std::string m_encoderChoice = "";

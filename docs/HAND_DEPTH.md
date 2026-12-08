@@ -49,12 +49,14 @@ certifies accuracy.
    to avoid mixing differently filtered observations; the already-smoothed
    wrist image position is used for the final ray. Gesture evaluation continues
    to use the existing filtered joints.
-4. `hand_depth.rs` fits the camera-space wrist Z from wrist and index, middle,
-   little MCPs (0, 5, 9, 17). It uses the model's *current* shape and scale,
-   not a measured individual or a population-specific fixed length. Pairs near
-   edge-on, clipped, degenerate or inconsistent are rejected. Wrist and MCPs
-   are generally less articulated than fingertips, but MCPs still move with
-   palm cupping, can be occluded, and world orientation can be wrong.
+4. `hand_depth.rs` fits the camera-space wrist Z from wrist and the four MCPs
+   (0, 5, 9, 13, 17). It uses the model's *current* shape and scale, not a
+   measured individual or a population-specific fixed length. Pairs near
+   edge-on, clipped, degenerate or inconsistent are rejected. The ring MCP
+   keeps a majority available when one knuckle is distrusted or seen edge-on.
+   Wrist and MCPs are generally less articulated than fingertips, but MCPs
+   still move with palm cupping, can be occluded, and world orientation can be
+   wrong.
 5. Image/camera axes are +x right, +y down, +z away. The existing mapping
    `(x, y, z) -> (x, -y, -z)` gives OpenVR-style +x right, +y up, -z forward.
    `net/camera.rs` replaces only bone 0's wrist anchor. The old ray assumes
@@ -111,26 +113,57 @@ p_camera = (r_wrist.x*Z, r_wrist.y*Z, Z)
 This eliminates unknown wrist X/Y, uses per-axis normalized focal lengths,
 accounts for relative depth/foreshortening predicted by the model, and reduces
 to `Z=f*W/w` for a transverse segment at equal depth. Lens distortion is not
-removed. Six non-independent palm pairs are evaluated; a median is accepted
-only with at least three mutually agreeing geometrically plausible pairs and
-a strict majority of the accepted pairs. A three-versus-three split is rejected,
-rather than letting one corrupted landmark determine the result. This is a heuristic consistency check, **not** a confidence interval or proof
-of accuracy. The model could be consistently wrong. Wrist and MCP pairs are
-not statistically independent. No sex, age, or population classification is
+removed. Up to ten non-independent palm pairs are evaluated; each pair is
+weighted by its image-space information `|r_i-r_j|²`, so a short segment seen
+nearly edge-on cannot decide. The weighted median is accepted only with at
+least three geometrically plausible pairs and a strict majority of the total
+weight agreeing with it. An even split is rejected, rather than letting one
+corrupted landmark determine the result. This is a heuristic consistency
+check, **not** a confidence interval or proof of accuracy. The model could be
+consistently wrong. Wrist and MCP pairs are not statistically independent. No sex, age, or population classification is
 inferred. The position is in meters only conditional on the model's own
 metric-scale prior and assumed camera geometry. For a true/model length ratio
 of 1.2 the estimated depth is biased by approximately 20%; for a focal length
 ratio of 1.2 the estimated depth also scales approximately 20%. Because
 MediaPipe world scale is itself a prediction, variability is not quantified.
 
+Three further guards bound the estimate:
+
+- **Finger plausibility.** A finger joint's signed bend relative to the palm
+  row has one sign for every finger of a hand in a frame, whichever hand or
+  orientation it is. A finger bending more than 20 degrees against the frame's
+  (median) natural direction is impossible geometry, so its MCP is excluded
+  from the pair set. An anatomical limit is only a few degrees, but the model's
+  world shape carries 10-15 degrees of per-joint noise on real frames.
+- **Reprojection refinement and check.** The weighted median is only a seed:
+  the final depth minimizes a Huber loss over the reprojection residuals of
+  all 21 landmarks, fingers included (the model is the same frame's shape, so
+  articulation helps instead of biasing the fit). The loss scale is the
+  frame's own median residual clamped to 0.01-0.04, so an inconsistent
+  landmark contributes linearly instead of dragging the optimum. A coarse
+  scan of the reach followed by a golden-section search makes the result
+  independent of the seed; there is no distance-from-seed veto, because the
+  seed and the full-hand fit are expected to disagree when one landmark group
+  is wrong. The final median residual must be at most 0.15 (normalized image
+  units). A real frame through the assumed FOV sits near 0.04-0.07; the
+  threshold rejects gross disagreement, not the known FOV/scale approximation
+  error.
+- **Human reach.** The depth is clamped to 0.12-0.80 m. Adult
+  shoulder-to-wrist is about 0.60 m (about 0.68 m at the 95th percentile), the
+  head sits about 0.18 m above the shoulder joint, so a fully extended arm
+  reaches roughly 0.65 m from a head-mounted camera; 0.80 m bounds it with
+  margin instead of trusting a projection that shrinks toward edge-on.
+
 The temporal filter uses elapsed monotonic time, a 80 ms time constant for
-valid samples, a 3 m/s per-update innovation limit, and a 0.15–2 m fit gate.
-Invalid geometry holds the last value for up to 200 ms, then approaches the
-legacy 0.50 m with a 350 ms time constant; a gap over 400 ms resets the filter
-on reacquisition. These are engineering safeguards, not measured physiological
-limits or validated performance figures. Whole-hand tracking loss continues
-using the driver's existing expiry behavior. Depth is not frozen indefinitely
-on an invalid but otherwise tracked hand.
+valid samples, a 3 m/s per-update innovation limit, and the same 0.12-0.80 m
+reach gate. Invalid geometry holds the last good value for 500 ms, then
+approaches the legacy 0.50 m with an 800 ms time constant; a gap over 400 ms
+resets the filter on reacquisition. A gesture or an edge-on palm must not
+move the hand anchor, so the hold outlasts a typical pose excursion; the
+slower release still prevents freezing on an invalid but tracked hand. These
+are engineering safeguards, not measured physiological limits or validated
+performance figures. Whole-hand tracking loss continues using the driver's
+existing expiry behavior.
 
 ## Anthropometry and sources
 

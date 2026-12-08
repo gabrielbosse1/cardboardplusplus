@@ -377,6 +377,23 @@ void HmdDriver::Present(vr::SharedTextureHandle_t syncTexture)
             return;
         }
     }
+    // Pace the stream to the configured fps. The compositor presents at the
+    // HMD refresh rate (often 90-120 Hz); encoding every frame overruns the
+    // phone decoder, which then drops frames and re-requests keyframes in a
+    // loop. A due-time accumulator keeps the average rate at stream.fps even
+    // when the present rate is not a multiple of it, and the next Present
+    // supersedes a skipped frame.
+    if (m_encoderFps > 0) {
+        const uint64_t nowUs = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (m_nextEncodeDueUs == 0) m_nextEncodeDueUs = nowUs;
+        if (nowUs < m_nextEncodeDueUs) {
+            for (auto& pr : resolved) { pr.first->Release(); pr.second->Release(); }
+            ReleaseSyncTexture();
+            return;
+        }
+        m_nextEncodeDueUs = std::max(nowUs, m_nextEncodeDueUs + 1000000ULL / (uint64_t)m_encoderFps);
+    }
         // Layers whose copy succeeded this frame (present-thread scope so the
         // queue phase below can skip the timed-out ones).
         std::vector<size_t> copied;
