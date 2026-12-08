@@ -1726,14 +1726,19 @@ impl AppCore {
     pub fn pad_listen_accept(&self) -> Result<(), String> {
         let (target, input) = {
             let mut s = self.state.lock().map_err(|e| e.to_string())?;
-            let Some(session) = s.pad_listen.take() else {
+            let Some(mut session) = s.pad_listen.take() else {
                 return Ok(());
             };
             let status = session.accept();
             s.pad_listen_status = Some(status.clone());
             match status {
                 crate::gamepad::listen::ListenStatus::Assigned { input, target } => (target, input),
-                _ => return Ok(()),
+                _ => {
+                    // Not a candidate, so the session is still live: put it back
+                    // and let the next sample decide.
+                    s.pad_listen = Some(session);
+                    return Ok(());
+                }
             }
         };
         let existing = self
@@ -1758,12 +1763,23 @@ impl AppCore {
         )
     }
 
-    /// Binding that already uses `input`, if any, for the conflict warning.
-    pub fn pad_conflict(&self, input: crate::gamepad::schema::PadInput) -> Option<usize> {
+    /// Target indices that share an input, for the conflict warning.
+    pub fn pad_conflicts(&self) -> Vec<usize> {
         self.state
             .lock()
-            .ok()
-            .and_then(|s| s.pad_engine.bindings().conflicts(input))
+            .map(|s| {
+                let mut targets: Vec<usize> = s
+                    .pad_engine
+                    .bindings()
+                    .conflicts()
+                    .into_iter()
+                    .flat_map(|c| c.targets)
+                    .collect();
+                targets.sort_unstable();
+                targets.dedup();
+                targets
+            })
+            .unwrap_or_default()
     }
 
     /// Everything the Controller Mode page renders, plus the two scalars the
@@ -1884,7 +1900,7 @@ impl AppCore {
 
     /// One row's live state for the editor: label, value, bound target, and the
     /// value after the binding pipeline (what the driver will receive).
-    pub fn pad_row_ui(&self, target: i32) -> Option<PadRowUi> {
+    pub fn pad_row_ui(&self, target: i32) -> Option<crate::gamepad::ui_model::PadRowUi> {
         let s = self.state.lock().ok()?;
         let target = target.clamp(0, 24) as usize;
         let set = s.pad_engine.bindings();
@@ -1895,7 +1911,7 @@ impl AppCore {
             &st.axes,
             st.buttons,
         ));
-        Some(PadRowUi::new(target, row, raw))
+        Some(crate::gamepad::ui_model::PadRowUi::new(target, row, raw))
     }
 
     // ---- end Controller Mode ---------------------------------------------

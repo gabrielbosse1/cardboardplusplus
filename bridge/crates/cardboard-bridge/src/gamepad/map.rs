@@ -75,6 +75,7 @@ impl PadHand {
 }
 
 /// Turns a stream of `PadState` into 0x14 snapshots.
+#[derive(Debug)]
 pub struct PadMapper {
     session: u64,
     sequence: u32,
