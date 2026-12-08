@@ -3,6 +3,7 @@ import { Dropdown } from "dropdown.slint";
 import { BridgeState } from "state.slint";
 import { Theme } from "tokens.slint";
 import { I18n } from "i18n.slint";
+import { GamepadPage } from "gamepad_page.slint";
 import {
     Divider,
     SectionHeader,
@@ -714,198 +715,223 @@ export component ControlsPage inherits ScrollView {
                 padding: 16px;
                 spacing: 10px;
 
-                SectionHeader {title:I18n.input-title;subtitle:I18n.bindings-locked;}
-                HorizontalLayout {spacing:10px;
-                    Text {text:I18n.input-preset;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;vertical-alignment:center;}
-                    Dropdown {
-                        items:BridgeState.input-preset-options;
-                        current-index:BridgeState.input-preset-index;
-                        accessible-name:I18n.input-preset;
-                        item-text(it)=>{return it.id == "full_hand" ? I18n.input-preset-full-hand
-                            : it.id == "gesture_controller" ? I18n.input-preset-gesture
-                            : it.id == "glove_index" ? I18n.input-preset-glove
-                            : it.id;}
-                        picked(it)=>{BridgeState.input-preset-apply(it.id);}
+                // Controller Mode: which producer drives the emulated Knuckles.
+                // Hand tracking keeps this entire page exactly as it was; the
+                // gamepad page is a sibling, and both modes keep their own
+                // binding file, so switching never erases a configuration.
+                HorizontalLayout {spacing:10px;vertical-alignment:center;
+                    Text {text:I18n.pad-mode-title;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;vertical-alignment:center;}
+                    SegmentedTrack {
+                        SegmentOption {
+                            text: I18n.pad-mode-hand;
+                            active: BridgeState.input-controller-mode == 0;
+                            clicked => { BridgeState.set-controller-mode(0); }
+                        }
+                        SegmentOption {
+                            text: I18n.pad-mode-gamepad;
+                            active: BridgeState.input-controller-mode == 1;
+                            clicked => { BridgeState.set-controller-mode(1); }
+                        }
                     }
-                    ActionButton {text:I18n.input-preset-apply;enabled:BridgeState.input-preset-index >= 0;
-                        clicked=>{BridgeState.input-preset-apply(BridgeState.input-preset-options[BridgeState.input-preset-index].id);}}
                     Rectangle {horizontal-stretch:1;}
-                    ActionButton {text:I18n.input-preset-export;clicked=>{BridgeState.input-preset-export();}}
-                    ActionButton {text:I18n.input-preset-import;clicked=>{BridgeState.input-preset-import();}}
+                    if BridgeState.input-controller-mode == 1 : StateTag {text:I18n.pad-active;tone:"accent";}
                 }
-                Text {text:I18n.input-preset-hint;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
-                DisclosureHeader { title:I18n.joystick-title; open <=> root.stick-settings-open; }
-                if root.stick-settings-open : VerticalLayout {
-                    spacing: 8px;
-                    Text {text:I18n.joystick-hint;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
-                    Text {text:I18n.joystick-clutch;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;}
-                    Dropdown {
-                        items: [
-                            {id:"0",label:"",detail:"",enabled:true},
-                            {id:"6",label:"",detail:"",enabled:true},
-                            {id:"7",label:"",detail:"",enabled:true},
-                            {id:"8",label:"",detail:"",enabled:true}
-                        ];
-                        current-index: BridgeState.joystick-clutch == 0 ? 0 : BridgeState.joystick-clutch - 5;
-                        accessible-name:I18n.joystick-clutch;
-                        item-text(it)=>{return I18n.input-sources[BridgeState.source-kind(it.id)+1];}
-                        picked(it)=>{BridgeState.joystick-clutch=BridgeState.source-kind(it.id);root.joystick-options();}
-                    }
-                    StepperRow {label:I18n.joystick-radius;value:BridgeState.joystick-radius;min:50;max:200;step:10;unit:"%";
-                        changed(v)=>{BridgeState.joystick-radius=v;root.joystick-options();}}
-                    StepperRow {label:I18n.input-deadzone;value:BridgeState.joystick-deadzone;min:0;max:50;step:2;unit:"%";
-                        changed(v)=>{BridgeState.joystick-deadzone=v;root.joystick-options();}}
-                    StepperRow {label:I18n.joystick-smoothing;value:BridgeState.joystick-smoothing;min:0;max:100;step:5;unit:"ms";
-                        changed(v)=>{BridgeState.joystick-smoothing=v;root.joystick-options();}}
-                    StepperRow {label:I18n.joystick-hold;value:BridgeState.joystick-hold;min:50;max:300;step:10;unit:"ms";
-                        changed(v)=>{BridgeState.joystick-hold=v;root.joystick-options();}}
-                }
-
-                DisclosureHeader { title:I18n.cal-section-title; open <=> BridgeState.calibration-open; }
-                if BridgeState.calibration-open : VerticalLayout {
-                    spacing: 8px;
-                    Text {text:I18n.cal-advanced-body;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
-                    Text {text:I18n.cal-remap;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;}
-                    Dropdown {
-                        items: BridgeState.cal-remap-options;
-                        current-index: BridgeState.cal-remap;
-                        accessible-name: I18n.cal-remap;
-                        item-text(it) => { return it.label; }
-                        picked(it) => { BridgeState.cal-remap-changed(BridgeState.cal-index(it.id)); }
-                    }
-                    StepperRow {label:I18n.cal-pos-x;value:BridgeState.cal-pos-x;min:-50;max:50;step:1;unit:I18n.cal-cm;
-                        changed(v)=>{BridgeState.cal-offset-changed("pos-x",v);}}
-                    StepperRow {label:I18n.cal-pos-y;value:BridgeState.cal-pos-y;min:-50;max:50;step:1;unit:I18n.cal-cm;
-                        changed(v)=>{BridgeState.cal-offset-changed("pos-y",v);}}
-                    StepperRow {label:I18n.cal-pos-z;value:BridgeState.cal-pos-z;min:-50;max:50;step:1;unit:I18n.cal-cm;
-                        changed(v)=>{BridgeState.cal-offset-changed("pos-z",v);}}
-                    StepperRow {label:I18n.cal-rot-x;value:BridgeState.cal-rot-x;min:-180;max:180;step:1;unit:I18n.cal-deg;
-                        changed(v)=>{BridgeState.cal-offset-changed("rot-x",v);}}
-                    StepperRow {label:I18n.cal-rot-y;value:BridgeState.cal-rot-y;min:-180;max:180;step:1;unit:I18n.cal-deg;
-                        changed(v)=>{BridgeState.cal-offset-changed("rot-y",v);}}
-                    StepperRow {label:I18n.cal-rot-z;value:BridgeState.cal-rot-z;min:-180;max:180;step:1;unit:I18n.cal-deg;
-                        changed(v)=>{BridgeState.cal-offset-changed("rot-z",v);}}
-                    if BridgeState.cal-error != "" : InlineBanner {text:BridgeState.cal-error;tone:"err";}
-                    HorizontalLayout {spacing:8px;
+                if BridgeState.input-controller-mode == 1 : GamepadPage { }
+                if BridgeState.input-controller-mode == 0 : SectionHeader {title:I18n.input-title;subtitle:I18n.bindings-locked;}
+                if BridgeState.input-controller-mode == 0 : VerticalLayout {
+                    spacing: 10px;
+                    HorizontalLayout {spacing:10px;
+                        Text {text:I18n.input-preset;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;vertical-alignment:center;}
+                        Dropdown {
+                            items:BridgeState.input-preset-options;
+                            current-index:BridgeState.input-preset-index;
+                            accessible-name:I18n.input-preset;
+                            item-text(it)=>{return it.id == "full_hand" ? I18n.input-preset-full-hand
+                                : it.id == "gesture_controller" ? I18n.input-preset-gesture
+                                : it.id == "glove_index" ? I18n.input-preset-glove
+                                : it.id;}
+                            picked(it)=>{BridgeState.input-preset-apply(it.id);}
+                        }
+                        ActionButton {text:I18n.input-preset-apply;enabled:BridgeState.input-preset-index >= 0;
+                            clicked=>{BridgeState.input-preset-apply(BridgeState.input-preset-options[BridgeState.input-preset-index].id);}}
                         Rectangle {horizontal-stretch:1;}
-                        ActionButton {text:I18n.cal-reset;clicked=>{BridgeState.cal-reset();}}
+                        ActionButton {text:I18n.input-preset-export;clicked=>{BridgeState.input-preset-export();}}
+                        ActionButton {text:I18n.input-preset-import;clicked=>{BridgeState.input-preset-import();}}
                     }
-                }
+                    Text {text:I18n.input-preset-hint;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
+                    DisclosureHeader { title:I18n.joystick-title; open <=> root.stick-settings-open; }
+                    if root.stick-settings-open : VerticalLayout {
+                        spacing: 8px;
+                        Text {text:I18n.joystick-hint;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
+                        Text {text:I18n.joystick-clutch;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;}
+                        Dropdown {
+                            items: [
+                                {id:"0",label:"",detail:"",enabled:true},
+                                {id:"6",label:"",detail:"",enabled:true},
+                                {id:"7",label:"",detail:"",enabled:true},
+                                {id:"8",label:"",detail:"",enabled:true}
+                            ];
+                            current-index: BridgeState.joystick-clutch == 0 ? 0 : BridgeState.joystick-clutch - 5;
+                            accessible-name:I18n.joystick-clutch;
+                            item-text(it)=>{return I18n.input-sources[BridgeState.source-kind(it.id)+1];}
+                            picked(it)=>{BridgeState.joystick-clutch=BridgeState.source-kind(it.id);root.joystick-options();}
+                        }
+                        StepperRow {label:I18n.joystick-radius;value:BridgeState.joystick-radius;min:50;max:200;step:10;unit:"%";
+                            changed(v)=>{BridgeState.joystick-radius=v;root.joystick-options();}}
+                        StepperRow {label:I18n.input-deadzone;value:BridgeState.joystick-deadzone;min:0;max:50;step:2;unit:"%";
+                            changed(v)=>{BridgeState.joystick-deadzone=v;root.joystick-options();}}
+                        StepperRow {label:I18n.joystick-smoothing;value:BridgeState.joystick-smoothing;min:0;max:100;step:5;unit:"ms";
+                            changed(v)=>{BridgeState.joystick-smoothing=v;root.joystick-options();}}
+                        StepperRow {label:I18n.joystick-hold;value:BridgeState.joystick-hold;min:50;max:300;step:10;unit:"ms";
+                            changed(v)=>{BridgeState.joystick-hold=v;root.joystick-options();}}
+                    }
 
-                HorizontalLayout {spacing:10px;
-                    LineEdit {
-                        horizontal-stretch:1;
-                        placeholder-text:I18n.input-preset-draft-hint;
-                        text <=> BridgeState.input-preset-draft;
-                        accepted(t)=>{BridgeState.input-preset-save-as(t);}
+                    DisclosureHeader { title:I18n.cal-section-title; open <=> BridgeState.calibration-open; }
+                    if BridgeState.calibration-open : VerticalLayout {
+                        spacing: 8px;
+                        Text {text:I18n.cal-advanced-body;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
+                        Text {text:I18n.cal-remap;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;}
+                        Dropdown {
+                            items: BridgeState.cal-remap-options;
+                            current-index: BridgeState.cal-remap;
+                            accessible-name: I18n.cal-remap;
+                            item-text(it) => { return it.label; }
+                            picked(it) => { BridgeState.cal-remap-changed(BridgeState.cal-index(it.id)); }
+                        }
+                        StepperRow {label:I18n.cal-pos-x;value:BridgeState.cal-pos-x;min:-50;max:50;step:1;unit:I18n.cal-cm;
+                            changed(v)=>{BridgeState.cal-offset-changed("pos-x",v);}}
+                        StepperRow {label:I18n.cal-pos-y;value:BridgeState.cal-pos-y;min:-50;max:50;step:1;unit:I18n.cal-cm;
+                            changed(v)=>{BridgeState.cal-offset-changed("pos-y",v);}}
+                        StepperRow {label:I18n.cal-pos-z;value:BridgeState.cal-pos-z;min:-50;max:50;step:1;unit:I18n.cal-cm;
+                            changed(v)=>{BridgeState.cal-offset-changed("pos-z",v);}}
+                        StepperRow {label:I18n.cal-rot-x;value:BridgeState.cal-rot-x;min:-180;max:180;step:1;unit:I18n.cal-deg;
+                            changed(v)=>{BridgeState.cal-offset-changed("rot-x",v);}}
+                        StepperRow {label:I18n.cal-rot-y;value:BridgeState.cal-rot-y;min:-180;max:180;step:1;unit:I18n.cal-deg;
+                            changed(v)=>{BridgeState.cal-offset-changed("rot-y",v);}}
+                        StepperRow {label:I18n.cal-rot-z;value:BridgeState.cal-rot-z;min:-180;max:180;step:1;unit:I18n.cal-deg;
+                            changed(v)=>{BridgeState.cal-offset-changed("rot-z",v);}}
+                        if BridgeState.cal-error != "" : InlineBanner {text:BridgeState.cal-error;tone:"err";}
+                        HorizontalLayout {spacing:8px;
+                            Rectangle {horizontal-stretch:1;}
+                            ActionButton {text:I18n.cal-reset;clicked=>{BridgeState.cal-reset();}}
+                        }
                     }
-                    ActionButton {text:I18n.input-preset-save;enabled:BridgeState.input-preset-draft != "";
-                        clicked=>{BridgeState.input-preset-save-as(BridgeState.input-preset-draft);}}
-                    ActionButton {text:I18n.input-preset-delete;enabled:!BridgeState.input-preset-current-builtin && BridgeState.input-preset-index >= 0;
-                        clicked=>{BridgeState.input-preset-delete();}}
-                }
-                if BridgeState.input-preset-status-key > 0 : InlineBanner {
-                    tone: BridgeState.input-preset-status-key == 6 ? "err" : "ok";
-                    text: BridgeState.input-preset-status-key == 1 ? I18n.input-preset-applied + " — " + preset-display(BridgeState.input-preset-status-detail)
-                        : BridgeState.input-preset-status-key == 2 ? I18n.input-preset-saved + " — " + preset-display(BridgeState.input-preset-status-detail)
-                        : BridgeState.input-preset-status-key == 3 ? I18n.input-preset-deleted + " — " + preset-display(BridgeState.input-preset-status-detail)
-                        : BridgeState.input-preset-status-detail;
-                }
-                HorizontalLayout {spacing:20px;
-                ToggleRow {horizontal-stretch:1;label:I18n.input-capacitive;
-                    checked <=> BridgeState.input-capacitive;
-                    toggled(b)=>{BridgeState.input-info-open=false;BridgeState.input-info-pinned=false;BridgeState.input-capabilities(b,BridgeState.input-full);}}
-                ToggleRow {horizontal-stretch:1;label:I18n.input-full;
-                    checked <=> BridgeState.input-full;
-                    toggled(b)=>{BridgeState.input-info-open=false;BridgeState.input-info-pinned=false;BridgeState.input-capabilities(BridgeState.input-capacitive,b);}}
-                }
-                Text {text:I18n.input-full-desc;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
-                if BridgeState.input-conflict : InlineBanner {text:I18n.input-conflict;tone:"warn";}
-                if BridgeState.settings-status != "ready" : InlineBanner {text:I18n.input-offline;tone:"info";}
-                if BridgeState.input-error != "" : InlineBanner {text:BridgeState.input-error;tone:"err";}
-                HorizontalLayout {spacing:12px;
-                ToggleRow {horizontal-stretch:1;label:I18n.mirror-label;checked <=> BridgeState.gesture-mirror;toggled(b)=>{BridgeState.mirror-gestures(b);}}
-                    ActionButton {text:I18n.input-undo;enabled:BridgeState.input-can-undo;clicked=>{BridgeState.input-undo();}}
-                    ActionButton {text:I18n.reset-gestures-btn;clicked=>{BridgeState.reset-gestures();}}
-                    ActionButton {text:I18n.apply-controls-btn;primary:true;clicked=>{BridgeState.apply-controls();}}
-                }
-                HorizontalLayout {spacing:8px;
-                    SectionHeader {title:I18n.section-bindings;subtitle:I18n.bindings-hint;horizontal-stretch:1;}
-                    // Section-level ownership hint: same explanation as the
-                    // per-row icons, reachable without hunting a grayed row.
-                    if BridgeState.input-full : header-info := TouchArea {
-                        width: 18px;
-                        height: 18px;
-                        mouse-cursor: help;
-                        accessible-role: button;
-                        accessible-label: I18n.input-info-label;
-                        changed has-hover => {
-                    if header-info.has-hover {
-                        BridgeState.input-info-token = -1;
-                        BridgeState.input-info-x = header-info.absolute-position.x - 340px;
-                        BridgeState.input-info-y = header-info.absolute-position.y + header-info.height + 4px;
-                        BridgeState.input-info-open = true;
-                        BridgeState.input-info-pinned = false;
-                    } else if BridgeState.input-info-token == -1 && !BridgeState.input-info-pinned {
-                        BridgeState.input-info-open = false;
-                        BridgeState.input-info-token = 0;
+
+                    HorizontalLayout {spacing:10px;
+                        LineEdit {
+                            horizontal-stretch:1;
+                            placeholder-text:I18n.input-preset-draft-hint;
+                            text <=> BridgeState.input-preset-draft;
+                            accepted(t)=>{BridgeState.input-preset-save-as(t);}
+                        }
+                        ActionButton {text:I18n.input-preset-save;enabled:BridgeState.input-preset-draft != "";
+                            clicked=>{BridgeState.input-preset-save-as(BridgeState.input-preset-draft);}}
+                        ActionButton {text:I18n.input-preset-delete;enabled:!BridgeState.input-preset-current-builtin && BridgeState.input-preset-index >= 0;
+                            clicked=>{BridgeState.input-preset-delete();}}
                     }
-                }
-                clicked => {
-                            if BridgeState.input-info-open && BridgeState.input-info-pinned && BridgeState.input-info-token == -1 {
-                                BridgeState.input-info-open = false;
-                                BridgeState.input-info-token = 0;
-                                BridgeState.input-info-pinned = false;
-                            } else {
-                                BridgeState.input-info-token = -1;
-                                BridgeState.input-info-x = header-info.absolute-position.x - 340px;
-                                BridgeState.input-info-y = header-info.absolute-position.y + header-info.height + 4px;
-                                BridgeState.input-info-open = true;
-                                BridgeState.input-info-pinned = true;
+                    if BridgeState.input-preset-status-key > 0 : InlineBanner {
+                        tone: BridgeState.input-preset-status-key == 6 ? "err" : "ok";
+                        text: BridgeState.input-preset-status-key == 1 ? I18n.input-preset-applied + " — " + preset-display(BridgeState.input-preset-status-detail)
+                            : BridgeState.input-preset-status-key == 2 ? I18n.input-preset-saved + " — " + preset-display(BridgeState.input-preset-status-detail)
+                            : BridgeState.input-preset-status-key == 3 ? I18n.input-preset-deleted + " — " + preset-display(BridgeState.input-preset-status-detail)
+                            : BridgeState.input-preset-status-detail;
+                    }
+                    HorizontalLayout {spacing:20px;
+                    ToggleRow {horizontal-stretch:1;label:I18n.input-capacitive;
+                        checked <=> BridgeState.input-capacitive;
+                        toggled(b)=>{BridgeState.input-info-open=false;BridgeState.input-info-pinned=false;BridgeState.input-capabilities(b,BridgeState.input-full);}}
+                    ToggleRow {horizontal-stretch:1;label:I18n.input-full;
+                        checked <=> BridgeState.input-full;
+                        toggled(b)=>{BridgeState.input-info-open=false;BridgeState.input-info-pinned=false;BridgeState.input-capabilities(BridgeState.input-capacitive,b);}}
+                    }
+                    Text {text:I18n.input-full-desc;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
+                    if BridgeState.input-conflict : InlineBanner {text:I18n.input-conflict;tone:"warn";}
+                    if BridgeState.settings-status != "ready" : InlineBanner {text:I18n.input-offline;tone:"info";}
+                    if BridgeState.input-error != "" : InlineBanner {text:BridgeState.input-error;tone:"err";}
+                    HorizontalLayout {spacing:12px;
+                    ToggleRow {horizontal-stretch:1;label:I18n.mirror-label;checked <=> BridgeState.gesture-mirror;toggled(b)=>{BridgeState.mirror-gestures(b);}}
+                        ActionButton {text:I18n.input-undo;enabled:BridgeState.input-can-undo;clicked=>{BridgeState.input-undo();}}
+                        ActionButton {text:I18n.reset-gestures-btn;clicked=>{BridgeState.reset-gestures();}}
+                        ActionButton {text:I18n.apply-controls-btn;primary:true;clicked=>{BridgeState.apply-controls();}}
+                    }
+                    HorizontalLayout {spacing:8px;
+                        SectionHeader {title:I18n.section-bindings;subtitle:I18n.bindings-hint;horizontal-stretch:1;}
+                        // Section-level ownership hint: same explanation as the
+                        // per-row icons, reachable without hunting a grayed row.
+                        if BridgeState.input-full : header-info := TouchArea {
+                            width: 18px;
+                            height: 18px;
+                            mouse-cursor: help;
+                            accessible-role: button;
+                            accessible-label: I18n.input-info-label;
+                            changed has-hover => {
+                        if header-info.has-hover {
+                            BridgeState.input-info-token = -1;
+                            BridgeState.input-info-x = header-info.absolute-position.x - 340px;
+                            BridgeState.input-info-y = header-info.absolute-position.y + header-info.height + 4px;
+                            BridgeState.input-info-open = true;
+                            BridgeState.input-info-pinned = false;
+                        } else if BridgeState.input-info-token == -1 && !BridgeState.input-info-pinned {
+                            BridgeState.input-info-open = false;
+                            BridgeState.input-info-token = 0;
+                        }
+                    }
+                    clicked => {
+                                if BridgeState.input-info-open && BridgeState.input-info-pinned && BridgeState.input-info-token == -1 {
+                                    BridgeState.input-info-open = false;
+                                    BridgeState.input-info-token = 0;
+                                    BridgeState.input-info-pinned = false;
+                                } else {
+                                    BridgeState.input-info-token = -1;
+                                    BridgeState.input-info-x = header-info.absolute-position.x - 340px;
+                                    BridgeState.input-info-y = header-info.absolute-position.y + header-info.height + 4px;
+                                    BridgeState.input-info-open = true;
+                                    BridgeState.input-info-pinned = true;
+                                }
+                            }
+                            Image {
+                                source: @image-url("icons/info.svg");
+                                width: 14px;
+                                height: 14px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                colorize: Theme.accent;
                             }
                         }
-                        Image {
-                            source: @image-url("icons/info.svg");
-                            width: 14px;
-                            height: 14px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            colorize: Theme.accent;
+                    }
+                    Text {text:BridgeState.input-tracked ? I18n.input-live : I18n.input-waiting;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
+                    Text {text:I18n.input-diagram-hint;color:Theme.text-secondary;font-size: 11px * BridgeState.ui-scale-factor;wrap:word-wrap;}
+
+                    HorizontalLayout {
+                        spacing: 14px;
+
+                        HandBindingsColumn {
+                            hand: 0;
+                            heading: I18n.left-controller-heading;
+                            hover-token <=> root.hover-token;
                         }
-                    }
-                }
-                Text {text:BridgeState.input-tracked ? I18n.input-live : I18n.input-waiting;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
-                Text {text:I18n.input-diagram-hint;color:Theme.text-secondary;font-size: 11px * BridgeState.ui-scale-factor;wrap:word-wrap;}
 
-                HorizontalLayout {
-                    spacing: 14px;
-
-                    HandBindingsColumn {
-                        hand: 0;
-                        heading: I18n.left-controller-heading;
-                        hover-token <=> root.hover-token;
-                    }
-
-                    // Centerpiece dual-controller diagram: tallest element,
-                    // stretch priority, capped so the binding columns keep
-                    // their readable width.
-                    VerticalLayout {
-                        horizontal-stretch: 2;
-                        min-width: 120px;
-                        max-width: 320px;
-                        diagram := KnucklesPairDiagram {
-                            width: 100%;
-                            height: 420px;
-                            left-part: root.active-hand == 0 && root.active-part>0 ? root.active-part : root.live-0;
-                            right-part: root.active-hand == 1 && root.active-part>0 ? root.active-part : root.live-1;
-                            picked(h,p)=>{BridgeState.editor-anchor-x=diagram.absolute-position.x;BridgeState.editor-anchor-y=diagram.absolute-position.y;BridgeState.diagram-select(h,p);}
+                        // Centerpiece dual-controller diagram: tallest element,
+                        // stretch priority, capped so the binding columns keep
+                        // their readable width.
+                        VerticalLayout {
+                            horizontal-stretch: 2;
+                            min-width: 120px;
+                            max-width: 320px;
+                            diagram := KnucklesPairDiagram {
+                                width: 100%;
+                                height: 420px;
+                                left-part: root.active-hand == 0 && root.active-part>0 ? root.active-part : root.live-0;
+                                right-part: root.active-hand == 1 && root.active-part>0 ? root.active-part : root.live-1;
+                                picked(h,p)=>{BridgeState.editor-anchor-x=diagram.absolute-position.x;BridgeState.editor-anchor-y=diagram.absolute-position.y;BridgeState.diagram-select(h,p);}
+                            }
                         }
-                    }
 
-                    HandBindingsColumn {
-                        hand: 1;
-                        heading: I18n.right-controller-heading;
-                        hover-token <=> root.hover-token;
+                        HandBindingsColumn {
+                            hand: 1;
+                            heading: I18n.right-controller-heading;
+                            hover-token <=> root.hover-token;
+                        }
                     }
                 }
             }

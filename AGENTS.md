@@ -533,6 +533,7 @@ Binary packets:
 | `0x20` | Ping | 1B | bare tag byte |
 | `0x14` | MicStatus | 13B | u64 timestamp LE + u8 microphone state (off/requesting/denied/blocked/ready/streaming/error) + u8 AEC + u8 NS + u8 AGC |
 | `0x15` | AudioStats | 21B | u64 timestamp LE + u32 lost + u32 concealed + u32 late resets (cumulative phone playback totals, LE) |
+| `0x16` | Gamepad | 64B frame, 96B descriptor | v1 frame: u8 version + u16 length + u32 device id + u64 ms clock + u32 buttons + 10×f32 axes + i8 dpad X/Y + u8 flags + 1 reserved. v2 descriptor: vendor, product, button/axis caps, flags, 72-byte UTF-8 name. Latest-value semantics, no sequence numbers (docs/GAMEPAD_INPUT.md) |
 | `0x22` | EchoResp | 9B | reply to the bridge's `0x21` echo probe: the 8 nonce bytes verbatim (RTT) |
 
 Audio uses its own ports, UDP 42076 (PC → phone) and 42077 (phone microphone → PC); see docs/AUDIO.md.

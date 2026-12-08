@@ -38,6 +38,8 @@ public final class AppConstants {
   public static final byte TELEMETRY_TAG_NETSTATS = 0x13;
   public static final byte TELEMETRY_TAG_MIC_STATUS = 0x14;
   public static final byte TELEMETRY_TAG_AUDIO_STATS = 0x15;
+  /** Controller Mode: phone gamepad state (64-byte frame) and device descriptor (96 bytes). */
+  public static final byte TELEMETRY_TAG_GAMEPAD = 0x16;
   public static final byte TELEMETRY_TAG_PING = 0x20;
   public static final byte TELEMETRY_TAG_ECHO_REQ = 0x21;
   public static final byte TELEMETRY_TAG_ECHO_RESP = 0x22;

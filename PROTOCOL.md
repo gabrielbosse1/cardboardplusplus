@@ -19,7 +19,7 @@ sent). There are no audio messages: the project does not stream audio.
 | 9 | `BRIDGE_CFG fps kbps codec` | bridge → driver | 42070 UDP | text | e.g. `60 8000 h264_nvenc` | encoder re-init; **no ack, no geometry** | IMPLEMENTED (v1) |
 | 10 | `BRIDGE_PREVIEW 1|0` | bridge → driver | 42070 UDP | text | — | localhost copy toggle | PARTIAL (driver parses it in `Discovery.cpp`; the current bridge never sends it) |
 | 11 | `KEYFRAME_REQ` | phone → driver | 42070 UDP | text | — | arms IDR | IMPLEMENTED |
-| 12 | telemetry 0x10 gyro / 0x11 hand / 0x12 rotation / 0x13 netstats / 0x14 mic status / 0x15 audio stats / 0x20 ping / 0x22 echo reply | phone → bridge | 42071 UDP | binary LE | 45/15/25/21/13/21/1/9 bytes | bridge ingest; 0x10 (45 B) and 0x12 (25 B) datagrams from any sender are forwarded unparsed to the driver (row 13) | IMPLEMENTED |
+| 12 | telemetry 0x10 gyro / 0x11 hand / 0x12 rotation / 0x13 netstats / 0x14 mic status / 0x15 audio stats / 0x16 gamepad / 0x20 ping / 0x22 echo reply | phone → bridge | 42071 UDP | binary LE | 45/15/25/21/13/21/64 (96 descriptor)/1/9 bytes | bridge ingest; 0x10 (45 B) and 0x12 (25 B) datagrams from any sender are forwarded unparsed to the driver (row 13); see docs/GAMEPAD_INPUT.md for 0x16 | IMPLEMENTED |
 | 13 | sensor forward 0x10/0x12 | bridge → driver | 42074 UDP (127.0.0.1) | binary LE | raw phone datagram, same layouts (`phone.rs` `relay_raw_to_driver`) | head tracking | IMPLEMENTED |
 | 14 | skeleton 0x13 (31 bones × 7 f32) | bridge → driver | 42074 UDP | binary LE | 879 bytes (11 + 31×28) | hand skeleton | IMPLEMENTED |
 | 15 | camera JPEG `[u16 seq BE][jpeg]` | phone → bridge | 42072 UDP | binary | ≤60 KB | hand pipeline | IMPLEMENTED |

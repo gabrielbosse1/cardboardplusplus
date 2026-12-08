@@ -103,12 +103,23 @@ private:
 };
 
 enum class HandDeviceKind { Buttons = 0, Curl = 1, Full = 2 };
+// Which producer drives the emulated controller. `HandTracking` is the camera
+// pipeline; `Gamepad` is a physical controller whose normalized state the
+// bridge maps into the same 0x14 snapshots. The two are mutually exclusive per
+// session: only one may own the Buttons variant, or both would publish clicks
+// into the same actions.
+enum class ControllerMode { HandTracking = 0, Gamepad = 1 };
 struct InputCapabilities {
     bool enabled = true;
     bool capacitive = false;
     bool full = true;
+    ControllerMode mode = ControllerMode::HandTracking;
 };
+// Gamepad mode has no finger data, so the curl and Full variants have nothing
+// to publish: the selected variant is the plain controller one. Hand tracking
+// keeps the existing Full/Curl/Buttons choice untouched.
 inline HandDeviceKind SelectedHandDevice(const InputCapabilities& c) {
+    if (c.mode == ControllerMode::Gamepad) return HandDeviceKind::Buttons;
     return c.full ? HandDeviceKind::Full : c.capacitive ? HandDeviceKind::Curl : HandDeviceKind::Buttons;
 }
 // Provider and mock host share the outgoing-before-incoming publication order.
@@ -142,6 +153,13 @@ inline HandOwnership ResolveHandOwnership(HandDeviceKind kind, const InputCapabi
 // Enforced after transport validation, before any OpenVR update.
 inline ControllerInput ApplyHandInputPolicy(ControllerInput v, HandDeviceKind kind,
                                            const InputCapabilities& c) {
+    if (c.mode == ControllerMode::Gamepad) {
+        // The gamepad producer has no curls and no capacitive touch. Clear the
+        // finger scalars rather than publishing zeros that would read as a
+        // fully open hand, and let every other leaf through unchanged.
+        for (unsigned i = wire::FingerThumb; i <= wire::FingerPinky; ++i) v.scalars[i] = 0;
+        return v;
+    }
     if (kind == HandDeviceKind::Full) {
         v.buttons &= uint32_t(1) << wire::SystemClick;
         for (std::size_t i = 0; i < v.scalars.size(); ++i)

@@ -60,7 +60,8 @@ int main() {
     {
         const auto dir = TempDir("input_capabilities");
         DriverSettings s(dir);
-        for (const char* id : {"input.capacitive_sensing", "input.full_tracking", "input.preset"}) {
+        for (const char* id : {"input.capacitive_sensing", "input.full_tracking", "input.preset",
+                               "input.controller_mode"}) {
             const auto* desc = s.Find(id);
             Check(desc && desc->apply_mode == ApplyMode::Hot, "input settings apply without SteamVR restart");
         }
@@ -78,6 +79,30 @@ int main() {
         Check(loaded.GetEffective("input.preset").text == "glove_index", "input preset identity persists independently of stream presets");
         Check(loaded.RequestChange("input.full_tracking", Json::OfInt(1)).result == SetValueResult::BadType,
               "input capability type validation");
+        // Controller mode: default is hand tracking, gamepad is the only other
+        // accepted value, and the choice persists.
+        Check(s.GetEffective("input.controller_mode").text == "hand_tracking",
+              "controller mode ships as hand tracking");
+        Check(s.RequestChange("input.controller_mode", Json::OfStr("gamepad")).result == SetValueResult::Ok,
+              "gamepad mode accepted");
+        // Mirrors the production hook (HmdDriver::SettingsApplyHook): this test
+        // links DriverSettings alone, so a successful apply is reported here.
+        s.MarkSettingsEffective({"input.controller_mode"});
+        Check(s.GetEffective("input.controller_mode").text == "gamepad", "gamepad mode is effective");
+        DriverSettings mode_reloaded(dir);
+        mode_reloaded.Load();
+        Check(mode_reloaded.GetEffective("input.controller_mode").text == "gamepad",
+              "controller mode persists across reloads");
+        Check(mode_reloaded.RequestChange("input.controller_mode", Json::OfStr("vr")).result == SetValueResult::OutOfRange,
+              "an unknown controller mode is rejected, not silently coerced");
+        Check(mode_reloaded.RequestChange("input.controller_mode", Json::OfInt(1)).result == SetValueResult::BadType,
+              "controller mode is a string enum");
+        Check(mode_reloaded.RequestChange("input.controller_mode", Json::OfStr("hand_tracking")).result == SetValueResult::Ok,
+              "switching back to hand tracking is accepted");
+        // Hand-tracking settings are untouched by mode changes.
+        Check(mode_reloaded.GetEffective("input.full_tracking").boolean == false &&
+              mode_reloaded.GetEffective("input.capacitive_sensing").boolean,
+              "a mode change never rewrites hand-tracking capabilities");
         Check(loaded.RequestChange("input.preset", Json::OfStr("unrecognized")).result == SetValueResult::OutOfRange,
               "unknown input preset rejected");
         Check(loaded.RequestChange("input.preset", Json::OfStr("full_hand")).result == SetValueResult::Ok,

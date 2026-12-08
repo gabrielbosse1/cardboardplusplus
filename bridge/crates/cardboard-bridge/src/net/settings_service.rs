@@ -77,6 +77,22 @@ pub fn join_rows(caps: &[SettingCap], states: &[crate::net::settings_client::Set
         .collect()
 }
 
+/// Mirrors the driver's `input.controller_mode` into `gamepad_mode`, so the pad
+/// poller knows whether to scan and the ui can show the right body. Called
+/// whenever the rows change; a missing row leaves the previous value alone
+/// (older drivers do not have the setting).
+pub fn sync_controller_mode(s: &mut crate::app::AppState) {
+    let mode = s
+        .settings
+        .rows
+        .iter()
+        .find(|r| r.cap.id == "input.controller_mode")
+        .and_then(|r| r.effective.as_str().map(|v| v.to_string()));
+    if let Some(mode) = mode {
+        s.gamepad_mode = mode == "gamepad";
+    }
+}
+
 /// Pure fold of one `changed`/late-ack event onto the rows. Unknown ids are
 /// ignored (schema governs what exists). Events carrying a request id older
 /// than the row's last applied request are stale and must not overwrite a
@@ -267,6 +283,9 @@ fn supervisor_loop(state: &SharedState, rx: &Receiver<SettingsCommand>, port: u1
             s.settings.error.clear();
             s.settings.restart_level.clear();
             s.settings.last_result = None;
+            // The driver owns the mode: the UI reflects whatever the driver
+            // reports, including a change made outside the bridge.
+            sync_controller_mode(&mut s);
             s.push_log(format!(
                 "driver settings ready (schema v{}, {} settings)",
                 hello.schema_version,
@@ -455,6 +474,7 @@ fn fold_changed_effect(state: &SharedState, id: &str, out: &SetOutcome) {
         if !out.restart.is_empty() {
             s.settings.restart_level = out.restart.clone();
         }
+        sync_controller_mode(&mut s);
     }
 }
 
@@ -465,6 +485,7 @@ fn refresh_full_state(state: &SharedState, client: &mut SettingsClient) {
     if let Ok(states) = client.state(REQUEST_TIMEOUT) {
         if let Ok(mut s) = state.lock() {
             fold_states(&mut s.settings.rows, &states);
+            sync_controller_mode(&mut s);
         }
     }
 }
@@ -484,6 +505,7 @@ fn fold_broadcasts(state: &SharedState, broadcasts: &[Broadcast]) {
                 Broadcast::State(states) => fold_states(&mut s.settings.rows, states),
             }
         }
+        sync_controller_mode(&mut s);
     }
 }
 
@@ -681,6 +703,34 @@ mod tests {
         assert_eq!(rows[1].effective, json!(6));
         assert!(rows[1].pending);
         assert!(!fold_changed(&mut rows, "zzz", json!(1), json!(1), false, None));
+    }
+
+    #[test]
+    fn controller_mode_follows_the_driver_and_tolerates_an_older_schema() {
+        let mut state = crate::app::AppState::default();
+        // A driver without the setting must not flip the mode: the previous
+        // value stays, so an old driver cannot silently disable hand tracking.
+        state.gamepad_mode = false;
+        sync_controller_mode(&mut state);
+        assert!(!state.gamepad_mode);
+
+        let mut cap = int_cap("input.controller_mode", ApplyMode::Hot);
+        cap.kind = SettingKind::Enum;
+        cap.recommended = json!("hand_tracking");
+        let mut mode_row = cap.into_row();
+        mode_row.effective = json!("gamepad");
+        state.settings.rows = vec![mode_row.clone()];
+        sync_controller_mode(&mut state);
+        assert!(state.gamepad_mode, "gamepad in the driver means gamepad in the UI");
+
+        // Requested but not yet applied is still hand tracking: `effective` is
+        // what the driver is running.
+        mode_row.effective = json!("hand_tracking");
+        mode_row.requested = json!("gamepad");
+        mode_row.pending = true;
+        state.settings.rows = vec![mode_row];
+        sync_controller_mode(&mut state);
+        assert!(!state.gamepad_mode, "a pending change must not flip the mode early");
     }
 
     #[test]

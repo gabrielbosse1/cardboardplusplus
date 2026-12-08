@@ -148,6 +148,9 @@ private:
     int m_renderH = 1080;
     float m_ipdMeters = 0.064f;
     std::atomic<bool> m_handsEnabled{true};
+    // 0 = hand tracking, 1 = gamepad (input.controller_mode). Read once per
+    // frame by DeviceProvider, which selects the emulated variant from it.
+    std::atomic<int> m_controllerMode{0};
     std::atomic<uint32_t> m_inputFlags{2};
     std::mutex m_inputMutex;
     cbpp::ControllerInputCache m_controllerInputs;

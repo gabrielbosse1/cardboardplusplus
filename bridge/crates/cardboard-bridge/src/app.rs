@@ -234,6 +234,25 @@ pub struct AppState {
     pub input_error: String,
     pub input_live: [[f32;25];2],
     pub input_seen: Option<std::time::Instant>,
+    /// Physical gamepad pipeline. Present in every build; the OS source only
+    /// runs when Controller Mode is `gamepad`.
+    pub pad_engine: crate::gamepad::runtime::PadEngine,
+    /// Last UI snapshot of the pad pipeline, refreshed on the UI cadence.
+    pub pad_view: crate::gamepad::runtime::PadView,
+    /// Row indices whose binding was dropped because the active pad does not
+    /// have that input. Shown once, then cleared.
+    pub pad_cleared_rows: Vec<usize>,
+    /// Set by the pad thread when the active device vanished, cleared when the
+    /// UI has shown it once.
+    pub pad_notice_pending: bool,
+    /// Live "listen for input" session, or `None`.
+    pub pad_listen: Option<crate::gamepad::listen::ListenSession>,
+    pub pad_listen_status: Option<crate::gamepad::listen::ListenStatus>,
+    pub pad_listen_target: usize,
+    /// Controller Mode in AppState form: `true` while the driver setting reads
+    /// `gamepad`. The runtime thread reads it every tick, so flipping it is all
+    /// a mode change needs.
+    pub gamepad_mode: bool,
     pub input_presets: crate::gestures::PresetLibrary,
     gyro_pulse_count: u64,
     hand_pulse_count: u64,
@@ -317,6 +336,18 @@ impl Default for AppState {
             gestures: crate::gestures::GestureStore::defaults(),
             controller_calibration: crate::controller_calibration::ControllerCalibration::default(),
             input_profile_revision: 0, input_undo: Vec::new(), input_error:String::new(), input_live:[[0.;25];2], input_seen:None,
+            // Bindings are user state: loaded once here, written on every edit
+            // by AppCore::pad_commit. A missing or unreadable file falls back to
+            // the stock mapping rather than failing startup.
+            pad_engine: crate::gamepad::runtime::PadEngine::new(
+                crate::gamepad::bindings::PadBindingSet::load_from(
+                    &bridge_core::paths::gamepad_bindings_path(),
+                ),
+                crate::gamepad::map::PadHand::Right,
+                false),
+            pad_view: crate::gamepad::runtime::PadView::default(),
+            pad_cleared_rows: Vec::new(), pad_notice_pending: false, pad_listen: None, pad_listen_status: None,
+            pad_listen_target: 0, gamepad_mode: false,
             input_presets: crate::gestures::PresetLibrary::default(),
             gyro_pulse_count: 0,
             hand_pulse_count: 0,

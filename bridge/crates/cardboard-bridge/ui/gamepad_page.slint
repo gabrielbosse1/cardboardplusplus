@@ -1,0 +1,595 @@
+// Controller Mode: the physical-gamepad page.
+//
+// Three stacked parts, in the order a user needs them:
+//   1. which hand it drives, and the exact device it talks to;
+//   2. an interactive controller tester (hover a control to see its name, type,
+//      value and what it drives);
+//   3. the binding table, with Listen for input.
+//
+// The illustration is driven entirely by `BridgeState.pad-regions`, which the
+// bridge builds from the device's reported capabilities, so a control the pad
+// does not have is never drawn. The page only reads normalized values, so no
+// platform input API can leak into the layout.
+
+import { VerticalLayout, HorizontalLayout } from "std-widgets.slint";
+import { Dropdown } from "dropdown.slint";
+import { BridgeState } from "state.slint";
+import { Theme } from "tokens.slint";
+import { I18n } from "i18n.slint";
+import {
+    Divider,
+    SectionHeader,
+    StateTag,
+    InlineBanner,
+    ActionButton,
+    SegmentedTrack,
+    SegmentOption,
+} from "widgets.slint";
+
+// One drawn control. Colour carries the state: idle, bound, live, selected.
+component PadControl inherits Rectangle {
+    in property <PadRegionItem> region;
+    // A round face button versus a pill (shoulder, trigger, stick, D-pad arm).
+    in property <bool> round: false;
+    callback hovered;
+
+    x: region.x * (parent.width - 8px) + 4px;
+    y: region.y * (parent.height - 8px) + 4px;
+    width: max(10px, region.w * (parent.width - 8px));
+    height: max(10px, region.h * (parent.height - 8px));
+    border-radius: round ? self.height / 2 : Theme.radius-sm;
+    background: region.active ? Theme.accent
+              : region.selected ? Theme.accent-subtle
+              : region.bound-rows > 0 ? Theme.control-active
+              : Theme.control-bg;
+    border-width: region.selected ? 2px : 1px;
+    border-color: region.selected ? Theme.accent
+                : region.active ? Theme.accent
+                : Theme.border-strong;
+
+    // Analog travel reads as a fill from the bottom, which is how a trigger and
+    // a stick actually move; a round button only flashes.
+    Rectangle {
+        visible: region.active && region.value > 0.01 && !round;
+        x: 1px;
+        width: parent.width - 2px;
+        height: (parent.height - 2px) * min(1.0, region.value);
+        y: parent.height - self.height - 1px;
+        border-radius: parent.border-radius;
+        background: Theme.accent-hover;
+    }
+
+    // Hover, not `moved`: Slint only reports `moved` while the pointer is held
+    // down, so a plain hover has to come from `has-hover`.
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if ta.has-hover { root.hovered(); }
+        }
+    }
+
+    Text {
+        text: region.label;
+        color: region.active || region.selected ? Theme.on-accent : Theme.text-secondary;
+        font-size: 9px * BridgeState.ui-scale-factor;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        width: parent.width - 4px;
+        x: 2px;
+    }
+}
+
+// The tester body: a conventional controller silhouette with every control
+// positioned from the bridge's normalized layout. PlayStation and Nintendo
+// differ only in the printed legends, which come from the region labels.
+export component ControllerView inherits Rectangle {
+    in property <[PadRegionItem]> regions;
+    callback hover(int, int, int);
+
+    height: 200px;
+
+    body := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 0px;
+        width: min(parent.width, 380px);
+        height: parent.height;
+        border-radius: Theme.radius-lg;
+        background: Theme.diagram-bg;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        // Grips: decoration only, so the silhouette reads as a controller.
+        Rectangle {
+            x: 10px; y: parent.height - 56px;
+            width: 54px; height: 50px;
+            border-radius: 24px;
+            background: Theme.control-bg;
+            border-width: 1px; border-color: Theme.border;
+        }
+        Rectangle {
+            x: parent.width - 64px; y: parent.height - 56px;
+            width: 54px; height: 50px;
+            border-radius: 24px;
+            background: Theme.control-bg;
+            border-width: 1px; border-color: Theme.border;
+        }
+
+        // The body sits under the controls and only clears the highlight, so a
+        // stale tooltip never survives the pointer leaving. It is declared
+        // first for that reason: later siblings are on top of it.
+        body-ta := TouchArea {
+            changed has-hover => {
+                if (!body-ta.has-hover) { root.hover(-1, -1, 0); }
+            }
+        }
+        for region in root.regions : PadControl {
+            region: region;
+            // A small square control is a face button or a D-pad arm: round.
+            round: region.input-kind == 0 && region.w <= 0.10 && region.h <= 0.20;
+            hovered => { root.hover(region.input-kind, region.input-id, region.direction); }
+        }
+    }
+}
+
+// Hover tooltip: the input's name, type, live value and what it drives.
+component PadTooltip inherits Rectangle {
+    in property <int> kind: -1;
+    in property <int> id: -1;
+    in property <int> direction: 0;
+    in property <PadRegionItem> region;
+
+    visible: kind >= 0 && region.input-id >= 0;
+    height: 24px;
+
+    Rectangle {
+        height: 24px;
+        border-radius: Theme.radius-sm;
+        background: Theme.popover-bg;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+            vertical-alignment: center;
+            Text {
+                text: root.region.label;
+                color: Theme.text-primary;
+                font-size: 11px * BridgeState.ui-scale-factor;
+                font-weight: 600;
+            }
+            Text {
+                text: root.region.input-kind == 1 ? I18n.pad-type-axis : I18n.pad-type-button;
+                color: Theme.text-secondary;
+                font-size: 11px * BridgeState.ui-scale-factor;
+            }
+            Text {
+                text: root.region.active ? I18n.pad-value-active : I18n.pad-value-idle;
+                color: root.region.active ? Theme.accent : Theme.text-muted;
+                font-size: 11px * BridgeState.ui-scale-factor;
+            }
+            Text {
+                text: Math.round(root.region.value * 100) + "%";
+                color: Theme.text-secondary;
+                font-size: 11px * BridgeState.ui-scale-factor;
+            }
+            Text {
+                text: I18n.pad-drives + ": "
+                    + (root.region.bound-rows > 0 ? root.region.bound-rows : I18n.pad-nothing-bound);
+                color: Theme.text-muted;
+                font-size: 11px * BridgeState.ui-scale-factor;
+            }
+        }
+    }
+}
+
+// One device in the Device list. Clicking marks it active; it never rewrites
+// the other devices' bindings.
+component PadDeviceRow inherits Rectangle {
+    in property <PadDeviceItem> device;
+    callback picked;
+
+    height: 46px;
+    border-radius: Theme.radius-md;
+    background: device.active ? Theme.accent-subtle : (ta.has-hover ? Theme.control-hover : transparent);
+    border-width: 1px;
+    border-color: device.active ? Theme.accent : Theme.border;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        vertical-alignment: center;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: device.name;
+                color: Theme.text-primary;
+                font-size: 12px * BridgeState.ui-scale-factor;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                // Source and transport are separate facts: "on the phone over
+                // Bluetooth" is a different problem from "on this PC over USB".
+                text: (device.source == 1 ? I18n.pad-source-phone : I18n.pad-source-pc)
+                    + " · " + (device.connection == 0 ? I18n.pad-conn-usb
+                             : device.connection == 4 ? I18n.pad-conn-unknown
+                             : I18n.pad-conn-bluetooth)
+                    + " · " + device.button-count + " · " + device.axis-count;
+                color: Theme.text-secondary;
+                font-size: 11px * BridgeState.ui-scale-factor;
+                overflow: elide;
+            }
+        }
+        StateTag {
+            text: device.family == 1 ? I18n.pad-family-playstation
+                : device.family == 2 ? I18n.pad-family-switch
+                : device.family == 3 ? I18n.pad-family-generic
+                : I18n.pad-family-xbox;
+            tone: "neutral";
+        }
+        if device.active : StateTag { text: I18n.pad-active; tone: "ok"; }
+    }
+}
+
+// One binding row. Compact by default; the transform controls appear inline for
+// the row being edited, so nothing opens a modal.
+component PadBindingRow inherits Rectangle {
+    in property <PadRowItem> row;
+    in property <bool> editing: false;
+    in property <bool> conflict: false;
+    callback select;
+    callback listen;
+    callback unbind;
+    callback reset;
+    callback options(int, int, int, bool, int, int);
+
+    height: editing ? 122px : 40px;
+    border-radius: Theme.radius-md;
+    background: editing ? Theme.surface-subtle : (ta.has-hover ? Theme.control-hover : transparent);
+    border-width: 1px;
+    border-color: conflict ? Theme.warn : (editing ? Theme.border-strong : transparent);
+
+    // Declared before the layout so it sits below it in hit order: the row's
+    // own buttons stay clickable and only empty row space selects the row.
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.select(); }
+    }
+
+    VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 4px;
+
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            vertical-alignment: center;
+            Text {
+                text: row.target-label;
+                color: Theme.text-primary;
+                font-size: 12px * BridgeState.ui-scale-factor;
+                font-weight: 600;
+                width: 120px;
+                overflow: elide;
+            }
+            Text {
+                text: row.bound ? row.label : I18n.pad-unbound;
+                color: row.bound ? Theme.text-secondary : Theme.text-muted;
+                font-size: 12px * BridgeState.ui-scale-factor;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            // Live value: the same number the driver receives, so "it works in
+            // the tester but not in game" cannot happen silently.
+            Rectangle {
+                width: 54px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.control-active;
+                Rectangle {
+                    width: parent.width * min(1.0, max(0.0, row.value));
+                    height: parent.height;
+                    border-radius: 3px;
+                    background: row.value > 0.01 ? Theme.accent : transparent;
+                }
+            }
+            Text {
+                text: Math.round(row.value * 100) + "%";
+                color: Theme.text-muted;
+                font-size: 11px * BridgeState.ui-scale-factor;
+                width: 34px;
+                horizontal-alignment: right;
+            }
+            ActionButton {
+                text: row.bound ? I18n.pad-bind : I18n.pad-listen;
+                clicked => { root.listen(); }
+            }
+            ActionButton {
+                text: I18n.pad-unbind;
+                enabled: row.bound;
+                clicked => { root.unbind(); }
+            }
+        }
+
+        // Two lines, so the transforms never push the value and the buttons
+        // off the row on a narrow window.
+        if editing : HorizontalLayout {
+            spacing: 6px;
+            vertical-alignment: center;
+            Text { text: I18n.pad-binding-mode; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
+            Dropdown {
+                // Analog versus digital is the most consequential choice on a
+                // row, so it is a visible picker, not a hidden toggle.
+                items: [
+                    {id: "digital", label: I18n.pad-mode-digital, detail: "", enabled: true},
+                    {id: "analog", label: I18n.pad-mode-analog, detail: "", enabled: true}
+                ];
+                current-index: row.mode;
+                picked(it) => {
+                    root.options(row.target, it.id == "analog" ? 1 : 0, row.deadzone, row.invert, row.gain, row.curve);
+                }
+            }
+            Text { text: I18n.pad-curve; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
+            Dropdown {
+                items: [
+                    {id: "linear", label: I18n.pad-curve-linear, detail: "", enabled: true},
+                    {id: "smooth", label: I18n.pad-curve-smooth, detail: "", enabled: true},
+                    {id: "aggressive", label: I18n.pad-curve-aggressive, detail: "", enabled: true}
+                ];
+                current-index: row.curve;
+                picked(it) => {
+                    root.options(row.target, row.mode, row.deadzone, row.invert, row.gain,
+                        it.id == "smooth" ? 1 : it.id == "aggressive" ? 2 : 0);
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            ActionButton { text: I18n.pad-reset; clicked => { root.reset(); } }
+        }
+        if editing : HorizontalLayout {
+            spacing: 6px;
+            vertical-alignment: center;
+            Text { text: I18n.pad-deadzone; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
+            Text { text: "" + row.deadzone + "%"; color: Theme.text-secondary; font-size: 11px * BridgeState.ui-scale-factor; width: 34px; }
+            ActionButton {
+                text: "-";
+                enabled: row.deadzone > 0;
+                clicked => { root.options(row.target, row.mode, row.deadzone - 5, row.invert, row.gain, row.curve); }
+            }
+            ActionButton {
+                text: "+";
+                enabled: row.deadzone < 95;
+                clicked => { root.options(row.target, row.mode, row.deadzone + 5, row.invert, row.gain, row.curve); }
+            }
+            Text { text: I18n.pad-threshold; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
+            Text { text: "" + row.threshold + "%"; color: Theme.text-secondary; font-size: 11px * BridgeState.ui-scale-factor; width: 34px; }
+            Text { text: I18n.pad-gain; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
+            Text { text: "" + row.gain + "%"; color: Theme.text-secondary; font-size: 11px * BridgeState.ui-scale-factor; width: 40px; }
+            ActionButton {
+                text: "-";
+                enabled: row.gain > -200;
+                clicked => { root.options(row.target, row.mode, row.deadzone, row.invert, row.gain - 10, row.curve); }
+            }
+            ActionButton {
+                text: "+";
+                enabled: row.gain < 200;
+                clicked => { root.options(row.target, row.mode, row.deadzone, row.invert, row.gain + 10, row.curve); }
+            }
+            Text { text: I18n.pad-invert; color: Theme.text-muted; font-size: 11px * BridgeState.ui-scale-factor; }
+            ActionButton {
+                text: row.invert ? I18n.on-label : I18n.status-off;
+                clicked => { root.options(row.target, row.mode, row.deadzone, !row.invert, row.gain, row.curve); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}
+
+export component GamepadPage inherits VerticalLayout {
+    spacing: 14px;
+
+    // Localised wording for the listen session. One string, chosen from the
+    // code the bridge sends, so no sentence is ever built in Rust.
+    property <string> listen-text:
+        BridgeState.pad-listen-state == 2 ? I18n.pad-listen-candidate
+        : BridgeState.pad-listen-state == 3 ? I18n.pad-listen-taken
+        : BridgeState.pad-listen-state == 4 ? I18n.pad-listen-ambiguous
+        : BridgeState.pad-listen-state == 5 ? I18n.pad-listen-timeout
+        : BridgeState.pad-listen-state == 6 ? I18n.pad-listen-lost
+        : I18n.pad-listen-waiting;
+
+    // Shown once per event; the bridge clears each after it is displayed.
+    if BridgeState.pad-notice : InlineBanner { text: I18n.pad-notice-disconnected; tone: "warn"; }
+    if BridgeState.pad-cleared-rows.length > 0 : InlineBanner { text: I18n.pad-cleared; tone: "info"; }
+    if BridgeState.pad-conflict-targets.length > 0 : InlineBanner { text: I18n.pad-conflict; tone: "warn"; }
+
+    Rectangle {
+        border-radius: Theme.radius-lg;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            SectionHeader { title: I18n.pad-title; subtitle: I18n.pad-subtitle; }
+            Text {
+                text: I18n.pad-mode-hint;
+                color: Theme.text-secondary;
+                font-size: 12px * BridgeState.ui-scale-factor;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                vertical-alignment: center;
+                Text { text: I18n.pad-hand-label; color: Theme.text-secondary; font-size: 12px * BridgeState.ui-scale-factor; }
+                SegmentedTrack {
+                    SegmentOption {
+                        text: I18n.pad-hand-left;
+                        active: BridgeState.pad-hand == 0;
+                        clicked => { BridgeState.pad-hand-changed(0); }
+                    }
+                    SegmentOption {
+                        text: I18n.pad-hand-right;
+                        active: BridgeState.pad-hand == 1;
+                        clicked => { BridgeState.pad-hand-changed(1); }
+                    }
+                    SegmentOption {
+                        text: I18n.pad-hand-both;
+                        active: BridgeState.pad-hand == 2;
+                        clicked => { BridgeState.pad-hand-changed(2); }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            Divider {}
+
+            Text {
+                text: I18n.pad-device-list;
+                color: Theme.text-primary;
+                font-size: 12px * BridgeState.ui-scale-factor;
+                font-weight: 600;
+            }
+            if BridgeState.pad-devices.length == 0 : Text {
+                text: I18n.pad-no-device;
+                color: Theme.text-muted;
+                font-size: 12px * BridgeState.ui-scale-factor;
+                wrap: word-wrap;
+            }
+            for device in BridgeState.pad-devices : PadDeviceRow {
+                device: device;
+                picked => { BridgeState.pad-select-device(device.key); }
+            }
+        }
+    }
+
+    Rectangle {
+        border-radius: Theme.radius-lg;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            SectionHeader { title: I18n.pad-tester-title; subtitle: I18n.pad-tester-hint; }
+            ControllerView {
+                regions: BridgeState.pad-regions;
+                hover(kind, id, direction) => {
+                    BridgeState.pad-hover(kind, id, direction);
+                }
+            }
+            PadTooltip {
+                kind: BridgeState.pad-hover-kind;
+                id: BridgeState.pad-hover-id;
+                direction: BridgeState.pad-hover-direction;
+                region: BridgeState.pad-region-for(BridgeState.pad-hover-kind, BridgeState.pad-hover-id);
+            }
+        }
+    }
+
+    Rectangle {
+        border-radius: Theme.radius-lg;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                vertical-alignment: center;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    SectionHeader { title: I18n.pad-bindings-title; }
+                }
+                ActionButton { text: I18n.pad-reset-all; clicked => { BridgeState.pad-reset-all(); } }
+            }
+            if BridgeState.pad-listening : VerticalLayout {
+                spacing: 6px;
+                InlineBanner { text: root.listen-text; tone: "info"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton {
+                        text: I18n.pad-listen-confirm;
+                        primary: true;
+                        clicked => { BridgeState.pad-listen-accept(); }
+                    }
+                    ActionButton {
+                        text: I18n.pad-listen-cancel;
+                        clicked => { BridgeState.pad-listen-cancel(); }
+                    }
+                }
+                Text {
+                    text: I18n.pad-listen-hint;
+                    color: Theme.text-muted;
+                    font-size: 11px * BridgeState.ui-scale-factor;
+                    wrap: word-wrap;
+                }
+            }
+            // Column names, so a row reads as "input, action, value" and not as
+            // three unrelated texts.
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: I18n.pad-col-input;
+                    color: Theme.text-muted;
+                    font-size: 11px * BridgeState.ui-scale-factor;
+                    width: 120px;
+                }
+                Text {
+                    text: I18n.pad-col-target;
+                    color: Theme.text-muted;
+                    font-size: 11px * BridgeState.ui-scale-factor;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: I18n.pad-col-value;
+                    color: Theme.text-muted;
+                    font-size: 11px * BridgeState.ui-scale-factor;
+                    width: 54px;
+                    horizontal-alignment: right;
+                }
+                // Space for the row's buttons, so the headers line up with the
+                // columns rather than the buttons.
+                Rectangle { width: 230px; }
+            }
+            for row in BridgeState.pad-rows : PadBindingRow {
+                row: row;
+                editing: BridgeState.pad-editing-target == row.target;
+                conflict: BridgeState.pad-conflict-target(row.target);
+                select => {
+                    BridgeState.pad-editing-target = row.target;
+                    BridgeState.pad-hover(row.source-kind, row.source-id, row.direction);
+                }
+                listen => {
+                    BridgeState.pad-editing-target = row.target;
+                    BridgeState.pad-listen-start(row.target);
+                }
+                unbind => { BridgeState.pad-unbind-row(row.target); }
+                reset => { BridgeState.pad-reset-row(row.target); }
+                options(target, mode, deadzone, invert, gain, curve) => {
+                    BridgeState.pad-row-options(target, mode, deadzone, invert, gain, curve);
+                }
+            }
+        }
+    }
+}

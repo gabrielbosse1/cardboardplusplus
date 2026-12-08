@@ -206,6 +206,81 @@ static void test_ownership_and_full_suppression() {
     }
     std::puts("== PASS exclusive ownership and structural Full single-interface tests");
 }
+// Controller Mode: gamepad mode must reuse the exact same emulated Knuckles
+// device and component set. There is no second driver, no second profile, and
+// no second component table; only which producer owns the Buttons variant
+// changes. These tests pin that contract.
+static void test_controller_mode_selection() {
+    cbpp::InputCapabilities c;
+    // Hand tracking keeps the existing Full/Curl/Buttons ladder untouched.
+    c.mode = cbpp::ControllerMode::HandTracking;
+    c.full = true;
+    Check(cbpp::SelectedHandDevice(c) == cbpp::HandDeviceKind::Full, "hand tracking: Full when full tracking is on");
+    c.full = false; c.capacitive = true;
+    Check(cbpp::SelectedHandDevice(c) == cbpp::HandDeviceKind::Curl, "hand tracking: Curl when capacitive only");
+    c.capacitive = false;
+    Check(cbpp::SelectedHandDevice(c) == cbpp::HandDeviceKind::Buttons, "hand tracking: Buttons as the floor");
+    // Gamepad mode always selects Buttons: a pad has no finger data, so the
+    // richer variants would have nothing to publish. The leftover capability
+    // flags must not re-select them.
+    c.mode = cbpp::ControllerMode::Gamepad;
+    c.full = true; c.capacitive = true;
+    Check(cbpp::SelectedHandDevice(c) == cbpp::HandDeviceKind::Buttons, "gamepad: Buttons regardless of hand flags");
+    c.full = false; c.capacitive = false;
+    Check(cbpp::SelectedHandDevice(c) == cbpp::HandDeviceKind::Buttons, "gamepad: Buttons with hand flags off");
+    // Exactly one variant owns each hand, in both modes, through the shared
+    // publish-order helper.
+    for (auto mode : {cbpp::ControllerMode::HandTracking, cbpp::ControllerMode::Gamepad}) {
+        for (int full : {0, 1}) {
+            for (int capacitive : {0, 1}) {
+                c.mode = mode; c.full = full != 0; c.capacitive = capacitive != 0; c.enabled = true;
+                cbpp::HandOwnership host[2][3]{};
+                cbpp::ForEachHandVariantInPublishOrder(c, [&](int hand, cbpp::HandDeviceKind kind) {
+                    host[hand][static_cast<int>(kind)] = cbpp::ResolveHandOwnership(kind, c, true, true);
+                    for (int h = 0; h < 2; ++h) {
+                        int connected = 0, valid = 0;
+                        for (auto value : host[h]) { connected += value.connected; valid += value.valid; }
+                        Check(connected <= 1 && valid <= 1, "mode change never publishes from two variants");
+                    }
+                });
+                const int selected = static_cast<int>(cbpp::SelectedHandDevice(c));
+                Check(host[0][selected].valid && host[1][selected].valid, "the selected variant owns both hands");
+            }
+        }
+    }
+    std::puts("== PASS controller mode selection and single-owner invariant");
+}
+// A gamepad snapshot must reach the same component set as a hand snapshot:
+// buttons as digital presses, triggers and sticks as analog scalars, and the
+// finger curls cleared because a pad cannot curl a finger.
+static void test_gamepad_snapshot_uses_knuckles_components() {
+    cbpp::InputCapabilities c;
+    c.mode = cbpp::ControllerMode::Gamepad;
+    c.full = true; c.capacitive = true;
+    cbpp::ControllerInput pad;
+    pad.session = 1; pad.sequence = 1;
+    pad.buttons = (1u << wire::TriggerClick) | (1u << wire::AClick) | (1u << wire::StickClick);
+    pad.scalars.fill(0.f);
+    pad.scalars[wire::TriggerValue] = 0.75f;
+    pad.scalars[wire::TriggerTouch] = 0.75f;
+    pad.scalars[wire::GripValue] = 0.5f;
+    pad.scalars[wire::GripForce] = 0.5f;
+    pad.scalars[wire::StickX] = -0.25f;
+    pad.scalars[wire::StickY] = 0.5f;
+    const auto safe = cbpp::ApplyHandInputPolicy(pad, cbpp::SelectedHandDevice(c), c);
+    Check(safe.buttons == pad.buttons, "gamepad buttons reach the Knuckles booleans unchanged");
+    Check(safe.scalars[wire::TriggerValue] == 0.75f, "trigger value reaches the analog leaf");
+    Check(safe.scalars[wire::StickX] == -0.25f, "stick X stays signed");
+    for (unsigned i = wire::FingerThumb; i <= wire::FingerPinky; ++i)
+        Check(safe.scalars[i] == 0.f, "no fabricated finger curl from a gamepad");
+    // Hand tracking must be unaffected by the gamepad branch.
+    c.mode = cbpp::ControllerMode::HandTracking;
+    c.full = false; c.capacitive = true;
+    const auto hand = cbpp::ApplyHandInputPolicy(pad, cbpp::SelectedHandDevice(c), c);
+    Check(hand.buttons == pad.buttons, "hand tracking still publishes every boolean");
+    Check(hand.scalars[wire::StickX] == -0.25f, "hand tracking still publishes the stick");
+    std::puts("== PASS gamepad snapshot reuses Knuckles components and clears curls only");
+}
 static void test_controller_pose_carries_wrist_rotation() {
     const float a = std::sqrt(.5f);
     const float root_pos[3] = {1,2,3}, root_q[4] = {a,0,0,a};
@@ -539,6 +614,8 @@ static void Run() {
     test_packet_validation_and_ordering();
     test_component_sets_and_edges();
     test_ownership_and_full_suppression();
+    test_controller_mode_selection();
+    test_gamepad_snapshot_uses_knuckles_components();
     test_controller_pose_carries_wrist_rotation();
     test_depth_anchor_translation();
     test_partial_skeleton_properties();
