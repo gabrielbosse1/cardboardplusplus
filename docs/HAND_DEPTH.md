@@ -68,13 +68,16 @@ certifies accuracy.
    physical replacement for a camera-to-head translation. Independent normalized
    focal lengths account for the JPEG axes and non-square resizing **only if**
    they actually describe the resulting JPEG; these legacy values need not.
-6. `ovr_bones.rs` reconstructs Valve's 31 bones using model joint directions,
-   a smoothed palm normal, reconstructed metacarpal stubs, Valve bind lengths,
-   and parent-relative orientations. It normalizes phalange lengths to the
-   Valve bind pose, and root-parented auxiliary bones follow distal knuckles.
-   The final skeleton is **not** the MediaPipe landmark set. The shape used for
-   depth is deliberately the pre-normalization MediaPipe shape, not the driver
-   skeleton's standardized lengths.
+6. `hand_orientation.rs` independently estimates a rigid palm quaternion from
+   wrist+MCP geometry and filters it on SO(3); its contract, degeneracy score,
+   assumptions and synthetic tests are documented in `HAND_ORIENTATION.md`.
+   `ovr_bones.rs` uses that frame for the wrist and reconstructed metacarpal
+   stubs, while distal world landmarks continue to drive finger joints. It
+   normalizes phalange lengths to Valve's bind pose, and root-parented auxiliary
+   bones follow distal knuckles. The final skeleton is **not** the MediaPipe
+   landmark set. The shape used for depth is deliberately the
+   pre-normalization MediaPipe shape, not the driver skeleton's standardized
+   lengths.
 7. `apply_head_pose` applies the latest relayed phone head quaternion (wxyz)
    and the existing zero-degree pitch, then composes
    `T_tracking_raw = T_tracking_wrist * inverse(T_raw_wrist)`. The Index

@@ -477,11 +477,11 @@ fn inference_loop(
                     let prev = prev_orientations[hand_id].get_or_insert_with(|| {
                         std::array::from_fn(|_| [1.0f32, 0.0, 0.0, 0.0])
                     });
-                    let mut bones = crate::ovr_bones::compute_world_bones_tracked(
+                    let mut bones = crate::ovr_bones::compute_world_bones_tracked_orientation(
                         &hand.landmarks,
                         &hand.world_landmarks,
                         hand_id == 1,
-                        Some(hand.palm),
+                        hand.palm_orientation,
                         prev,
                     );
                     *prev = bones.map(|b| b.orientation);
@@ -509,7 +509,7 @@ fn inference_loop(
                         static LOG_CNT: AtomicU64 = AtomicU64::new(0);
                         let n = LOG_CNT.fetch_add(1, Ordering::Relaxed);
                         if n % 30 == 0 {
-                            crate::debug_log!(&state, "[depth] hand={hand_id} estimate={depth:?} filtered={filtered:.3}m (assumed FOV/model scale; not calibrated)");
+                            crate::debug_log!(&state, "[depth] hand={hand_id} estimate={depth:?} filtered={filtered:.3}m (assumed FOV/model scale; not calibrated) palm_orientation_confidence={:.2}", hand.orientation_confidence);
                             let w = &hand.world_landmarks;
                             let wr = w[0];
                             let tip = w[12];

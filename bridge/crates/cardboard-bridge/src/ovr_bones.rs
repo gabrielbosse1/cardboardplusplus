@@ -797,8 +797,29 @@ pub fn compute_world_bones_tracked(
     palm: Option<[f32; 3]>,
     prev_orientations: &[[f32; 4]; NUM_BONES],
 ) -> [BoneTransform; NUM_BONES] {
-    let mut bones = compute_world_bones_with_palm(image_landmarks, world_landmarks,
+    let bones = compute_world_bones_with_palm(image_landmarks, world_landmarks,
         is_right_hand, palm, Some(prev_orientations));
+    finish_tracked_bones(bones, is_right_hand, prev_orientations)
+}
+
+/// Sequence-aware production variant using the filtered rigid palm frame.
+pub fn compute_world_bones_tracked_orientation(
+    image_landmarks: &[Landmark; 21],
+    world_landmarks: &[Landmark; 21],
+    is_right_hand: bool,
+    palm_orientation: Option<[f32; 4]>,
+    prev_orientations: &[[f32; 4]; NUM_BONES],
+) -> [BoneTransform; NUM_BONES] {
+    let bones = compute_world_bones_with_orientation(image_landmarks, world_landmarks,
+        is_right_hand, palm_orientation, Some(prev_orientations));
+    finish_tracked_bones(bones, is_right_hand, prev_orientations)
+}
+
+fn finish_tracked_bones(
+    mut bones: [BoneTransform; NUM_BONES],
+    is_right_hand: bool,
+    prev_orientations: &[[f32; 4]; NUM_BONES],
+) -> [BoneTransform; NUM_BONES] {
     let bind=if is_right_hand {&BIND_QUAT_RIGHT}else{&BIND_QUAT_LEFT};
     for i in 2..26 {
         if let Some((_,_))=ORIENT_SEG[i] {
@@ -858,6 +879,32 @@ pub fn compute_world_bones_with_palm(
     world_landmarks: &[Landmark; 21],
     is_right_hand: bool,
     palm: Option<[f32; 3]>,
+    prev_orientations: Option<&[[f32; 4]; NUM_BONES]>,
+) -> [BoneTransform; NUM_BONES] {
+    compute_world_bones_impl(image_landmarks, world_landmarks, is_right_hand, palm, None, false, prev_orientations)
+}
+
+/// Production path: use the complete filtered palm-frame quaternion estimated
+/// from wrist+MCPs. `palm_orientation` is a MediaPipe-axis canonical-frame
+/// rotation; it is converted once to OpenVR axes and compared with the
+/// corresponding Valve bind frame to obtain the rigid wrist delta.
+pub fn compute_world_bones_with_orientation(
+    image_landmarks: &[Landmark; 21],
+    world_landmarks: &[Landmark; 21],
+    is_right_hand: bool,
+    palm_orientation: Option<[f32; 4]>,
+    prev_orientations: Option<&[[f32; 4]; NUM_BONES]>,
+) -> [BoneTransform; NUM_BONES] {
+    compute_world_bones_impl(image_landmarks, world_landmarks, is_right_hand, None, palm_orientation, true, prev_orientations)
+}
+
+fn compute_world_bones_impl(
+    image_landmarks: &[Landmark; 21],
+    world_landmarks: &[Landmark; 21],
+    is_right_hand: bool,
+    palm: Option<[f32; 3]>,
+    palm_orientation: Option<[f32; 4]>,
+    rigid_orientation_mode: bool,
     prev_orientations: Option<&[[f32; 4]; NUM_BONES]>,
 ) -> [BoneTransform; NUM_BONES] {
     if image_landmarks.iter().chain(world_landmarks).any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite()) {
@@ -959,30 +1006,58 @@ pub fn compute_world_bones_with_palm(
     // One palm normal for the whole skeleton. Deriving it twice (once for the
     // stub basis and again for the wrist) leaves two normals to disagree, and
     // the stubs then shear against the wrist instead of moving with it.
-    let palm_bind = palm_plane_normal(bind_pos);
-    let palm_live = match palm {
-        // Wire override arrives in MediaPipe axes; convert it into model space
-        // and orient it out of the palm the same way, since its winding comes
-        // from the caller rather than from these tables.
-        Some(p) if vnorm(p) > 1e-9 => {
-            // The slot already resolves the normal's hemisphere. Re-orienting
-            // it from the moving thumb here flips a flat hand at dot == 0.
-            let n=vnormalize([p[0], -p[1], -p[2]]);
-            // Stateless callers may supply an unoriented plane; preserve that
-            // API. Tracked callers supply the slot's resolved hemisphere.
-            let thumb=vnormalize(vsub(positions[BONE_THUMB0],positions[BONE_WRIST]));
-            Some(if prev_orientations.is_none() && vdot(n,thumb)>0. {n.map(|x|-x)}else{n})
-        }
-        _ => palm_plane_normal(&positions),
+    let (palm_bind, palm_live) = if rigid_orientation_mode {
+        // The production path consumes only the fitted MCP frame below; do not
+        // also calculate the former thumb-signed normal beside it.
+        (None, None)
+    } else {
+        let palm_bind = palm_plane_normal(bind_pos);
+        let palm_live = match palm {
+            // Compatibility path for stateless tests/callers using a normal.
+            Some(p) if vnorm(p) > 1e-9 => {
+                let n=vnormalize([p[0], -p[1], -p[2]]);
+                let thumb=vnormalize(vsub(positions[BONE_THUMB0],positions[BONE_WRIST]));
+                Some(if prev_orientations.is_none() && vdot(n,thumb)>0. {n.map(|x|-x)}else{n})
+            }
+            _ => palm_plane_normal(&positions),
+        };
+        (palm_bind, palm_live)
     };
-    let basis = match (palm_bind, palm_live) {
-        (Some(pb), Some(pl)) => quat_from_basis(
-            vsub(bind_pos[BONE_MIDDLE1], bind_pos[BONE_WRIST]),
-            pb,
-            vsub(positions[BONE_MIDDLE1], positions[BONE_WRIST]),
-            pl,
-        ),
-        _ => [1.0, 0.0, 0.0, 0.0],
+    // The supplied quaternion is a full anatomical frame measured from the
+    // palm points. Convert MediaPipe (+X right,+Y down,+Z away) to the local
+    // OpenVR landmark basis (+X right,+Y up,+Z toward camera), then remove the
+    // selected Valve bind frame. No finger direction or thumb vector enters.
+    let fitted_frame_delta = palm_orientation.and_then(|q_mp| {
+        let bind_lm: [Landmark; 21] = std::array::from_fn(|i| {
+            let p = match i {
+                WRIST => bind_pos[BONE_WRIST],
+                INDEX_MCP => bind_pos[BONE_INDEX1],
+                MIDDLE_MCP => bind_pos[BONE_MIDDLE1],
+                RING_MCP => bind_pos[BONE_RING1],
+                PINKY_MCP => bind_pos[BONE_PINKY1],
+                _ => [0.0; 3],
+            };
+            Landmark { x: p[0], y: p[1], z: p[2] }
+        });
+        let bind_frame = crate::hand_orientation::estimate(&bind_lm)?.rotation;
+        let media_pipe_to_openvr = [0.0, 1.0, 0.0, 0.0];
+        let live_frame = unit_quat(quat_mul(media_pipe_to_openvr, unit_quat(q_mp)));
+        Some(unit_quat(quat_mul(live_frame, quat_conj(bind_frame))))
+    });
+    let basis = if rigid_orientation_mode {
+        // Invalid/degenerate first observation: known-neutral bind orientation
+        // with zero confidence, never a finger-derived substitute.
+        fitted_frame_delta.unwrap_or([1.0, 0.0, 0.0, 0.0])
+    } else {
+        fitted_frame_delta.unwrap_or_else(|| match (palm_bind, palm_live) {
+            (Some(pb), Some(pl)) => quat_from_basis(
+                vsub(bind_pos[BONE_MIDDLE1], bind_pos[BONE_WRIST]),
+                pb,
+                vsub(positions[BONE_MIDDLE1], positions[BONE_WRIST]),
+                pl,
+            ),
+            _ => [1.0, 0.0, 0.0, 0.0],
+        })
     };
     for (bone, mcp_bone) in [
         (BONE_INDEX0, BONE_INDEX1),
@@ -1032,14 +1107,18 @@ pub fn compute_world_bones_with_palm(
             // Curl joints are untouched; this only rolls the glove so the
             // palm faces the same way as the landmarks. Degenerate live
             // basis (zero landmarks): finger-only delta, else identity.
-            let delta = match (palm_bind, palm_live) {
-                (Some(pb), Some(pl)) if vnorm(finger_live) > 1e-9 && vnorm(finger_bind) > 1e-9 => {
-                    quat_from_basis(finger_bind, pb, finger_live, pl)
-                }
-                _ if vnorm(finger_live) > 1e-9 && vnorm(finger_bind) > 1e-9 => {
-                quat_from_to(vnormalize(finger_bind), vnormalize(finger_live))
-                }
-                _ => [1.0, 0.0, 0.0, 0.0],
+            let delta = if rigid_orientation_mode {
+                fitted_frame_delta.unwrap_or([1.0, 0.0, 0.0, 0.0])
+            } else {
+                fitted_frame_delta.unwrap_or_else(|| match (palm_bind, palm_live) {
+                    (Some(pb), Some(pl)) if vnorm(finger_live) > 1e-9 && vnorm(finger_bind) > 1e-9 => {
+                        quat_from_basis(finger_bind, pb, finger_live, pl)
+                    }
+                    _ if vnorm(finger_live) > 1e-9 && vnorm(finger_bind) > 1e-9 => {
+                        quat_from_to(vnormalize(finger_bind), vnormalize(finger_live))
+                    }
+                    _ => [1.0, 0.0, 0.0, 0.0],
+                })
             };
             frames[i] = quat_mul(delta, bind_q[i]);
             continue;
@@ -2749,7 +2828,76 @@ let (_, wrot) = compose_chain(&bones);
         quat_axis_angle(applied).1.to_degrees()
     }
 
-    /// The palm normal is the only input to the 3-DOF wrist roll, and it is
+    #[test]
+    fn robust_palm_quaternion_composes_bind_and_ignores_distal_articulation() {
+        let img=image_hand();
+        let base=bind_pose_landmarks_for(false);
+        let q=crate::hand_orientation::estimate(&base).expect("valid bind palm").rotation;
+        let identity_prev=[[1.0,0.0,0.0,0.0];NUM_BONES];
+        let reference=compute_world_bones_tracked_orientation(&img,&base,false,Some(q),&identity_prev);
+        let wrist_bind=BIND_QUAT_LEFT[BONE_WRIST];
+        let same=reference[BONE_WRIST].orientation.iter().zip(wrist_bind).map(|(a,b)|a*b).sum::<f32>().abs();
+        assert!(same>0.9999,"bind geometry must produce identity rigid delta, dot={same}");
+        for ids in [&[2,3,4,18,19,20][..],&[6,7,8,10,11,12,14,15,16][..]] {
+            let mut articulated=base;
+            for (n,&id) in ids.iter().enumerate() {
+                articulated[id].x += 0.02*(n as f32+1.0);
+                articulated[id].y -= 0.01*(n as f32+1.0);
+            }
+            let frame=crate::hand_orientation::estimate(&articulated).unwrap().rotation;
+            let bones=compute_world_bones_tracked_orientation(&img,&articulated,false,Some(frame),&identity_prev);
+            let d=reference[BONE_WRIST].orientation.iter().zip(bones[BONE_WRIST].orientation).map(|(a,b)|a*b).sum::<f32>().abs();
+            assert!(d>0.99999,"distal articulation changed root wrist orientation, dot={d}");
+        }
+        // Verify the frame-to-bind composition order under a controlled
+        // noncommuting rigid turn (camera frame conversion is also exercised).
+        let half=0.73f32; let r=[half.cos(),0.0,half.sin(),0.0];
+        let mut turned=base;
+        for p in &mut turned { let v=quat_rot_vec(r,[p.x,p.y,p.z]); p.x=v[0];p.y=v[1];p.z=v[2]; }
+        let measured=crate::hand_orientation::estimate(&turned).unwrap().rotation;
+        let flip=[0.0,1.0,0.0,0.0];
+        let in_openvr=unit_quat(quat_mul(quat_mul(flip,r),flip));
+        let expected=unit_quat(quat_mul(in_openvr,wrist_bind));
+        let got=compute_world_bones_tracked_orientation(&img,&turned,false,Some(measured),&identity_prev)[BONE_WRIST].orientation;
+        let d=expected.iter().zip(got).map(|(a,b)|a*b).sum::<f32>().abs();
+        assert!(d>0.9999,"quaternion frame composition/order mismatch, dot={d}");
+    }
+
+    #[test]
+    fn rigid_frame_bind_identity_is_consistent_for_both_hand_sides() {
+        let img=image_hand(); let prev=[[1.0,0.0,0.0,0.0];NUM_BONES];
+        for right in [false,true] {
+            let lm=bind_pose_landmarks_for(right);
+            let q=crate::hand_orientation::estimate(&lm).unwrap().rotation;
+            let bones=compute_world_bones_tracked_orientation(&img,&lm,right,Some(q),&prev);
+            let bind=if right {BIND_QUAT_RIGHT[BONE_WRIST]} else {BIND_QUAT_LEFT[BONE_WRIST]};
+            let d=bones[BONE_WRIST].orientation.iter().zip(bind).map(|(a,b)|a*b).sum::<f32>().abs();
+            assert!(d>0.9999,"right={right} bind frame not identity: dot={d}");
+        }
+    }
+
+    #[test]
+    fn robust_frame_reduces_pinky_mcp_outlier_vs_legacy_frame() {
+        let img=image_hand();
+        let base=bind_pose_landmarks_for(false);
+        let mut perturbed=base;
+        perturbed[PINKY_MCP].z += 0.004;
+        let prev=[[1.0,0.0,0.0,0.0];NUM_BONES];
+        let old0=compute_world_bones_tracked(&img,&base,false,None,&prev)[BONE_WRIST].orientation;
+        let old1=compute_world_bones_tracked(&img,&perturbed,false,None,&prev)[BONE_WRIST].orientation;
+        let get_new=|p:&[Landmark;21]| {
+            let q=crate::hand_orientation::estimate(p).unwrap().rotation;
+            compute_world_bones_tracked_orientation(&img,p,false,Some(q),&prev)[BONE_WRIST].orientation
+        };
+        let new0=get_new(&base); let new1=get_new(&perturbed);
+        let angle=|a:[f32;4],b:[f32;4]|2.0*a.iter().zip(b).map(|(x,y)|x*y).sum::<f32>().abs().clamp(0.0,1.0).acos();
+        let old_jitter=angle(old0,old1); let new_jitter=angle(new0,new1);
+        assert!(new_jitter < old_jitter,
+            "robust weighted plane should reduce pinky MCP outlier: legacy={:.3}deg, new={:.3}deg",
+            old_jitter.to_degrees(),new_jitter.to_degrees());
+    }
+
+    /// The palm normal is the only input to the legacy 3-DOF wrist roll, and it is
     /// built from landmark positions, so its noise lands on wrist roll in full.
     /// Displacing one MCP in depth must move the wrist less when the normal
     /// uses the whole knuckle row (Newell over 5 points) than when it comes

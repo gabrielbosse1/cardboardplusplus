@@ -22,8 +22,11 @@ pub struct TrackedHand {
     /// smoothed wrist / world shape with raw image MCPs creates lag bias.
     pub depth_image: [Landmark; 21],
     pub depth_world: [Landmark; 21],
-    /// Smoothed palm normal (world-landmark space) for the orientation math.
-    pub palm: [f32; 3],
+    /// Filtered full palm-frame quaternion (wxyz), MediaPipe world-landmark
+    /// axes. None means the palm geometry did not constrain orientation.
+    pub palm_orientation: Option<[f32; 4]>,
+    /// Geometric conditioning score, not a calibrated probability.
+    pub orientation_confidence: f32,
 }
 
 /// Wrist travel per frame (normalized image units) allowed to keep a slot.
@@ -47,14 +50,17 @@ const SAMPLE_DT: f32 = 1.0 / 30.0;
 const MIN_CUTOFF_HZ: f32 = 0.7;
 const DERIV_CUTOFF_HZ: f32 = 0.15;
 const BETA: f32 = 100.0;
-/// Floor and gain for the palm-normal follow rate. The normal is a direction
-/// in radians, so the speed term is rad/s rather than m/s; a brisk wrist roll
-/// runs 5-15 rad/s, which needs a gain far smaller than `BETA` or the filter
-/// never filters at all. The normal is the only input to the 3-DOF wrist
-/// orientation, so its lag lands directly on wrist roll while finger curl,
-/// which is computed inside the parent frame, is unaffected.
+/// Floor and gain for the palm-orientation follow rate. The angular-speed
+/// term is rad/s; this adaptive geodesic filter is applied to the full palm
+/// quaternion, not independently to Euler angles or one normal. The old
+/// normal-only path below is retained only for diagnostic jitter statistics.
 const PALM_MIN_CUTOFF_HZ: f32 = 0.7;
 const PALM_BETA: f32 = 0.35;
+// The source MCP points already passed through the joint One-Euro filter, so
+// the quaternion stage is intentionally lighter: it adds about 100 ms rest
+// time constant at 30 Hz rather than cascading another 0.7 Hz pole.
+const ORIENTATION_MIN_CUTOFF_HZ: f32 = 1.4;
+const ORIENTATION_BETA: f32 = 0.30;
 /// Consecutive disagreeing labels on BOTH slots before correcting a swap.
 const SWAP_AFTER: u32 = 90;
 /// Consecutive disagreeing labels before warning about a single slot.
@@ -191,6 +197,20 @@ fn adaptive_step(out: [f32; 3], dx_hat: [f32; 3], raw: [f32; 3]) -> ([f32; 3], [
         next[k] = a * raw[k] + (1.0 - a) * out[k];
     }
     (next, next_dx)
+}
+
+/// One confidence-aware One-Euro step on SO(3), with angular velocity as the
+/// adaptive signal. Quaternion distance is sign-invariant and interpolation is
+/// geodesic, so there are no per-axis Euler discontinuities.
+fn adaptive_orientation_step(
+    current: [f32; 4], speed: f32, target: [f32; 4], confidence: f32,
+) -> ([f32; 4], f32) {
+    let raw_speed=crate::hand_orientation::angular_distance(current,target)/SAMPLE_DT;
+    let deriv_alpha=cutoff_alpha(DERIV_CUTOFF_HZ);
+    let filtered_speed=deriv_alpha*raw_speed+(1.0-deriv_alpha)*speed;
+    let alpha=cutoff_alpha(ORIENTATION_MIN_CUTOFF_HZ+ORIENTATION_BETA*filtered_speed);
+    let alpha=1.0-(1.0-alpha).powf(confidence.clamp(0.0,1.0));
+    (crate::hand_orientation::slerp(current,target,alpha),filtered_speed)
 }
 
 /// Angle between two normals in degrees; None when either is degenerate.
@@ -365,6 +385,12 @@ struct Slot {
     prev_palm: [f32; 3],
     smooth_palm: [f32; 3],
     has_palm: bool,
+    // Full SO(3) palm frame filter. The old normal-only values above are kept
+    // solely for the existing jitter diagnostic; they no longer drive pose.
+    smooth_orientation: [f32; 4],
+    has_orientation: bool,
+    orientation_confidence: f32,
+    orientation_speed: f32,
     acc_raw_dz: [f64; 5],
     acc_sm_dz: [f64; 5],
     acc_palm_deg: f64,
@@ -392,6 +418,10 @@ impl Slot {
             prev_palm: [0.0; 3],
             smooth_palm: [0.0; 3],
             has_palm: false,
+            smooth_orientation: [1.0, 0.0, 0.0, 0.0],
+            has_orientation: false,
+            orientation_confidence: 0.0,
+            orientation_speed: 0.0,
             acc_raw_dz: [0.0; 5],
             acc_sm_dz: [0.0; 5],
             acc_palm_deg: 0.0,
@@ -540,14 +570,9 @@ impl HandSlots {
                         slot.smooth_wx += ANCHOR_ALPHA * (det.landmarks[0].x - slot.smooth_wx);
                         slot.smooth_wy += ANCHOR_ALPHA * (det.landmarks[0].y - slot.smooth_wy);
                     }
-                    // Palm normal: sole input to the wrist's 3-DOF orientation.
-                    // Reads the One-Euro filtered joints rather than the raw
-                    // ones, and follows with a velocity-adaptive rate so a
-                    // rolling hand is not held back by the smoothing that a
-                    // resting hand needs. Finger curl is computed inside the
-                    // parent frame, so it stays sharp either way. First
-                    // sighting snaps; a degenerate ring (hand edge-on to the
-                    // camera) keeps the previous normal.
+                    // Legacy palm-normal jitter diagnostic only. It is not
+                    // sent to the skeleton estimator; the full palm quaternion
+                    // below is estimated independently from wrist+MCP geometry.
                     let mut filtered = [Landmark::default(); 21];
                     for i in 0..21 {
                         filtered[i] = Landmark {
@@ -579,6 +604,34 @@ impl HandSlots {
                             }
                         }
                         slot.prev_palm = pn;
+                    }
+                    // Estimate and filter the complete rigid palm frame, not
+                    // an Euler decomposition or a single normal. Only wrist +
+                    // MCPs enter the geometric fit; distal finger motion is
+                    // intentionally invisible here. Confidence scales the
+                    // gain, while angular speed opens it for real fast turns.
+                    slot.orientation_confidence = 0.0;
+                    if let Some(measurement) = crate::hand_orientation::estimate(&filtered) {
+                        slot.orientation_confidence = measurement.confidence;
+                        if measurement.confidence >= 0.05 {
+                            if !slot.has_orientation {
+                                slot.smooth_orientation = measurement.rotation;
+                                slot.has_orientation = true;
+                                slot.orientation_speed = 0.0;
+                            } else {
+                                // A weakly conditioned observation gets a
+                                // proportionally smaller geodesic step; a
+                                // high-confidence rapid turn is not jump-clamped.
+                                let (orientation, speed) = adaptive_orientation_step(
+                                    slot.smooth_orientation,
+                                    slot.orientation_speed,
+                                    measurement.rotation,
+                                    measurement.confidence,
+                                );
+                                slot.smooth_orientation = orientation;
+                                slot.orientation_speed = speed;
+                            }
+                        }
                     }
                     // Jitter probe: raw per-tip |Î”z| against the |Î”z| that
                     // actually survives the filter, plus raw and smoothed
@@ -663,6 +716,10 @@ impl HandSlots {
             self.slots[0].prev_palm = b.prev_palm;
             self.slots[0].smooth_palm = b.smooth_palm;
             self.slots[0].has_palm = b.has_palm;
+            self.slots[0].smooth_orientation = b.smooth_orientation;
+            self.slots[0].has_orientation = b.has_orientation;
+            self.slots[0].orientation_confidence = b.orientation_confidence;
+            self.slots[0].orientation_speed = b.orientation_speed;
             self.slots[1].active = a.active;
             self.slots[1].last_xy = a.last_xy;
             self.slots[1].smooth_world = a.smooth_world;
@@ -678,6 +735,10 @@ impl HandSlots {
             self.slots[1].prev_palm = a.prev_palm;
             self.slots[1].smooth_palm = a.smooth_palm;
             self.slots[1].has_palm = a.has_palm;
+            self.slots[1].smooth_orientation = a.smooth_orientation;
+            self.slots[1].has_orientation = a.has_orientation;
+            self.slots[1].orientation_confidence = a.orientation_confidence;
+            self.slots[1].orientation_speed = a.orientation_speed;
             warnings.push("hands: corrected swapped left/right assignment".into());
         }
 
@@ -722,7 +783,8 @@ impl HandSlots {
                 world_landmarks: world,
                 depth_image: det.landmarks,
                 depth_world: det.world_landmarks,
-                palm: slot.smooth_palm,
+                palm_orientation: slot.has_orientation.then_some(slot.smooth_orientation),
+                orientation_confidence: slot.orientation_confidence,
             });
         }
         (out, warnings)
@@ -779,6 +841,23 @@ mod tests {
             handedness: handedness.to_string(),
             score: 0.9,
         }
+    }
+
+    #[test]
+    fn quaternion_filter_is_geodesic_confidence_aware_and_velocity_adaptive() {
+        let identity=[1.0,0.0,0.0,0.0];
+        let target=[std::f32::consts::FRAC_1_SQRT_2,0.0,std::f32::consts::FRAC_1_SQRT_2,0.0];
+        let (rest,_)=adaptive_orientation_step(identity,0.0,target,1.0);
+        let (moving,_)=adaptive_orientation_step(identity,8.0,target,1.0);
+        let (uncertain,_)=adaptive_orientation_step(identity,0.0,target,0.2);
+        let rest_angle=crate::hand_orientation::angular_distance(identity,rest);
+        let moving_angle=crate::hand_orientation::angular_distance(identity,moving);
+        let uncertain_angle=crate::hand_orientation::angular_distance(identity,uncertain);
+        assert!(moving_angle>rest_angle,"fast turn should open gain: rest={rest_angle}, moving={moving_angle}");
+        assert!(uncertain_angle<rest_angle,"low confidence should reduce gain");
+        let (sign_flipped,_)=adaptive_orientation_step(identity,8.0,target.map(|v|-v),1.0);
+        assert!(crate::hand_orientation::angular_distance(moving,sign_flipped)<1e-5,
+            "quaternion sign change altered filtered rotation");
     }
 
     #[test]
