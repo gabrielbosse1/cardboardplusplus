@@ -1,8 +1,7 @@
 # Linux port status
 
 This is the authoritative status of the Linux port. Installation steps live in
-`docs/LINUX_SETUP_GUIDE.md`; the full test log is
-`audit-reports/linux-port-test-report.md` (2026-11-25).
+`docs/LINUX_SETUP_GUIDE.md`.
 
 **Status: experimental, partially verified.** On one host (CachyOS, AMD RX 6600M /
 RADV, X11, SteamVR 2.17.10, no HMD and no phone) the Linux driver builds, installs,
