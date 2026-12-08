@@ -92,7 +92,7 @@ fn driver_settings_tab_removed_and_all_18_schema_settings_relocated() {
             }
         }
     }
-    assert_eq!(schema_ids.len(), 18, "expected all 18 driver schema settings");
+    assert_eq!(schema_ids.len(), 19, "expected all 19 driver schema settings");
 
     for id in &schema_ids {
         assert!(

@@ -499,20 +499,22 @@ mod tests {
 
     #[test]
     fn position_offset_translates_along_remapped_axes() {
-        // Remap X→-X: the remapped X axis points along tracking -X, so a
-        // +x offset in the remapped frame lands at tracking -x.
+        // Remap X→-X / Y→-Y (180-degree rotation about Z, the only x-flip
+        // that is a proper rotation): a +x offset in the remapped frame
+        // lands at tracking -x, +y lands at tracking -y, z unchanged.
         let mut cal = ControllerCalibration::default();
         let idx = remap_table()
             .iter()
-            .position(|e| e.matrix == [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-            .expect("x-flip remap exists");
+            .position(|e| e.matrix == [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]])
+            .expect("180z remap exists");
         cal.set_remap(idx).unwrap();
         cal.set_position_offset([0.1, -0.2, 0.3]).unwrap();
         let mut bones = dummy_bones();
         cal.apply(&mut bones);
-        assert!((bones[0].position[0] - (0.1 - 0.1)).abs() < 1e-6);
-        assert!((bones[0].position[1] - (0.2 - 0.2)).abs() < 1e-6);
-        assert!((bones[0].position[2] - (-0.3 + 0.3)).abs() < 1e-6);
+        // M * t = [-0.1, 0.2, 0.3]; p' = [0.1, 0.2, -0.3] + [-0.1, 0.2, 0.3].
+        assert!((bones[0].position[0] - 0.0).abs() < 1e-6);
+        assert!((bones[0].position[1] - 0.4).abs() < 1e-6);
+        assert!((bones[0].position[2] - 0.0).abs() < 1e-6);
     }
 
     #[test]

@@ -8,7 +8,7 @@ Verifies:
 4. Live English (`en`) / Português (Brasil) (`pt-BR`) switching across every UI surface +
    non-translation of technical identifiers (`SteamVR`, `CBR`, `VBR`, `IPD`, `GOP`).
 5. Complete removal of the Driver Settings tab (`current-tab == 4`) and 100% relocation of
-   all 17 authoritative settings from `DriverSettings.cpp` (`BuildSchema()`), plus presets,
+   all 19 driver schema settings from `DriverSettings.cpp` (`BuildSchema()`), plus presets,
    profile import/export/reset, pending/effective/restart/stale/corrupt-recovery states.
 6. Interactive callback invocation tests (`set-theme`, `set-language`, `settings-edit`,
    `settings-preset`, `settings-export-profile`, `settings-import-profile`, `settings-reset`,
@@ -204,7 +204,7 @@ def main():
         r'"((?:stream|decoder|render|headset|encoder|hands|preview|debug)\.[a-z0-9_]+)"',
         cpp_src
     )))
-    check(len(schema_ids) == 18, f"Expected 18 driver schema IDs, found {len(schema_ids)}: {schema_ids}")
+    check(len(schema_ids) == 19, f"Expected 19 driver schema IDs, found {len(schema_ids)}: {schema_ids}")
     for sid in schema_ids:
         check(f'"{sid}"' in combined_slint, f"Driver setting `{sid}` missing from relocated Slint UI")
 
