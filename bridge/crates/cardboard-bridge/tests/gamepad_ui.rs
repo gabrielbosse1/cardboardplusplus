@@ -348,13 +348,26 @@ fn the_periodic_push_does_not_fight_the_page_over_open_controls() {
     .expect("read main.rs");
     let start = main.find("fn push_pad_state(").expect("push_pad_state");
     let body = &main[start..];
-    // End at the next function, not at the first `\n}\n`: the body contains
-    // nested blocks that close at column zero inside a `for` or `if`, so the
-    // first top-level-looking brace is not the end of the function.
-    let end = body[1..]
-        .find("\nfn ")
-        .map(|i| i + 1)
-        .expect("next function after push_pad_state");
+    // Walk to the brace that closes the function's own root block. A simple
+    // search for a newline-brace-newline is not enough: the body contains
+    // nested blocks, and slicing to the next `fn` runs past the function into
+    // whatever follows it.
+    let mut depth = 0i32;
+    let mut end = None;
+    for (index, ch) in body.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(index);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let end = end.expect("push_pad_state has a balanced body");
     assert!(
         !body[..end].contains("pad_editing_target"),
         "the poller must not overwrite the page-owned edit selection"
