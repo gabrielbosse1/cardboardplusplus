@@ -173,10 +173,13 @@ with tempfile.TemporaryDirectory() as tmp:
     win.show()
 
     def later(fn):
+        print(f"TRACE enter {fn.__name__}", flush=True)
+
         def guarded():
             try:
                 fn()
             except Exception as exc:
+                print(f"TRACE failed in {fn.__name__}: {exc}", flush=True)
                 failures.append(str(exc))
                 native.quit_event_loop()
         native.Timer.single_shot(timedelta(milliseconds=80), guarded)
@@ -341,6 +344,9 @@ with tempfile.TemporaryDirectory() as tmp:
     later(resolution_open if args.baseline_ref and args.baseline_popup == "resolution" else start)
     # Avoid leaving a CI worker hung if event delivery regresses.
     def timeout():
+        print(f"TRACE watchdog fired: count={count[0]} action={action[0]} "
+              f"picks={len(picks)} resolution={resolution_cycle[0]} "
+              f"numeric={numeric_cycle[0]}", flush=True)
         failures.append("mouse regression timed out")
         native.quit_event_loop()
     # Hang guard, not a latency budget: the run spawns a process per click, and
