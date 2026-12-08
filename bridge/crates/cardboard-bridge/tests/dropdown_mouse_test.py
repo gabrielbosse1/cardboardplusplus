@@ -108,6 +108,7 @@ with tempfile.TemporaryDirectory() as tmp:
     reproduced = [0]
     picks, after_refresh_picks = [], []
     retries = [0]
+    delivered = [0]
     state = {"ids": [], "order": [], "generation": 0}
     # All IDs, including empty/default and punctuation, repeated selection,
     # repeated outside-click dismissal, and reopening after dismissal.
@@ -130,6 +131,7 @@ with tempfile.TemporaryDirectory() as tmp:
         win.index = state["order"].index(selected)
 
     def picked(it):
+        delivered[0] += 1
         before = snapshot(it)
         picks.append(before)
         if before[0] not in state["ids"]:
@@ -209,6 +211,9 @@ with tempfile.TemporaryDirectory() as tmp:
         win.items = slint.ListModel([choice(v) for v in ids])
         win.index = 0
         action[0] = 0
+        # The first popup of a category has no mapped window yet and takes
+        # longer to appear than a reused one, so a repeatable click on the
+        # item is the only way through: see the retry in verify().
         later(open_popup)
 
     def open_popup():
@@ -236,7 +241,9 @@ with tempfile.TemporaryDirectory() as tmp:
     def verify():
         name, _ = CASES[count[0]]
         expected = [state["expected"]] if state["expected"] is not None else []
-        if expected and not picks and retries[0] < 4:
+        if expected and not picks and delivered[0] == 0 and retries[0] < 6:
+            # Never mapped at all this round (delivered counts every pick this
+            # run, so a popup that worked earlier is not retried here).
             # A pick was due but no callback arrived: the click landed before
             # the popup window was mapped. Re-click through select_item, which
             # is what schedules the next verify; clicking the header instead
