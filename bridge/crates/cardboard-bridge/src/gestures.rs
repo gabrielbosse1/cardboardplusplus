@@ -120,9 +120,8 @@ impl GestureStore {
         }
         // Left pinky pinch → system click only (dashboard stays reachable;
         // the right hand never carries system gestures). Pinch conditions
-        // carry trip distances: 15 = 1.5 cm, a touching or near-touching
-        // pinky-to-thumb pinch.
-        bindings[0][12] = Binding { conds: [Cond::new(8, 15), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
+        // carry trip distances: 5 = 0.5 cm, a near-contact pinky-to-thumb pinch.
+        bindings[0][12] = Binding { conds: [Cond::new(8, 5), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
         GestureStore { version: 3, capacitive: false, full: true, preset: "full_hand".into(), mirror: true, bindings, joystick: JoystickConfig::default() }
     }
 
@@ -493,13 +492,13 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
         "gesture_controller" => {
             for hand in 0..HANDS {
                 let h = &mut s.bindings[hand];
-                h[0] = pinch(15);
+                h[0] = pinch(5);
                 h[1] = one(11, 70);
-                h[2] = one(7, 15);
-                h[3] = one(6, 15);
+                h[2] = one(7, 5);
+                h[3] = one(6, 5);
                 h[10] = analog(11);
                 h[11] = analog(1);
-                if hand == 0 { h[12] = one(8, 15); }
+                if hand == 0 { h[12] = one(8, 5); }
             }
             s.capacitive = true; s.full = false;
         }
@@ -518,9 +517,9 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
                 h[8] = analog(9);
                 h[9] = analog(10);
                 h[5] = one(5, 60);
-                h[2] = pinch(15);
-                h[3] = one(6, 15);
-                if hand == 0 { h[12] = one(8, 15); }
+                h[2] = pinch(5);
+                h[3] = one(6, 5);
+                if hand == 0 { h[12] = one(8, 5); }
                 for (t, src) in [(20, 5), (21, 1), (22, 2), (23, 3), (24, 4)] { h[t] = analog(src); }
             }
             s.capacitive = true; s.full = false;
@@ -748,7 +747,7 @@ mod tests {
             }
         }
         // Left pinky pinch → system click; right system never bound.
-        assert_eq!(s.bindings[0][12].conds[0], Cond::new(8, 15));
+        assert_eq!(s.bindings[0][12].conds[0], Cond::new(8, 5));
         assert!(!s.bindings[1][12].is_bound());
         assert_eq!(s, builtin_preset("full_hand").unwrap());
     }
@@ -941,13 +940,13 @@ mod tests {
         // grip, A ring pinch, B middle pinch, left system pinky pinch, analog
         // index curl -> trigger value, finger-min -> grip force, curls on.
         let base = builtin_preset("gesture_controller").unwrap();
-        assert_eq!(base.bindings[0][0].conds[0], Cond::new(0, 15));
+        assert_eq!(base.bindings[0][0].conds[0], Cond::new(0, 5));
         assert_eq!(base.bindings[0][1].conds[0], Cond::new(11, 70));
-        assert_eq!(base.bindings[0][2].conds[0], Cond::new(7, 15));
-        assert_eq!(base.bindings[0][3].conds[0], Cond::new(6, 15));
+        assert_eq!(base.bindings[0][2].conds[0], Cond::new(7, 5));
+        assert_eq!(base.bindings[0][3].conds[0], Cond::new(6, 5));
         assert_eq!(base.bindings[0][10].source, 11);
         assert_eq!(base.bindings[0][11].source, 1);
-        assert_eq!(base.bindings[0][12].conds[0], Cond::new(8, 15));
+        assert_eq!(base.bindings[0][12].conds[0], Cond::new(8, 5));
         assert!(!base.bindings[1][12].is_bound());
         assert!(base.capacitive && !base.full);
 

@@ -20,6 +20,15 @@ fn smoothstep(x: f32) -> f32 {
     let x = x.clamp(0., 1.);
     x * x * (3. - 2. * x)
 }
+
+/// Output-only shaping for the five Knuckles curl leaves (targets 20..24).
+/// The anatomical source and Full skeleton are deliberately untouched. A small
+/// open-hand floor rejects residual curl noise; a power response reaches useful
+/// curl earlier while preserving a continuous, monotone 0..1 mapping.
+fn knuckles_curl(raw: f32) -> f32 {
+    let x = ((raw.clamp(0., 1.) - 0.06) / 0.94).clamp(0., 1.);
+    x.powf(0.65)
+}
 /// Pinch condition kind (0/6/7/8) -> pinch distance slot
 /// (index/middle/ring/pinky) in `Observation::pinch_cm`.
 fn pinch_slot(kind: i32) -> usize {
@@ -193,7 +202,7 @@ impl Evaluator {
                 // releases below it minus the hysteresis margin.
                 let met = if matches!(c.kind, 0 | 6 | 7 | 8) {
                     let release = if row.clauses[i] {
-                        (c.thresh + binding.hysteresis).min(200)
+                        (c.thresh + binding.hysteresis.min(1)).min(200)
                     } else {
                         c.thresh
                     };
@@ -222,6 +231,10 @@ impl Evaluator {
                 scaled * binding.gain as f32/100.
             }else if firing {1.}else{0.};
             if binding.source>=0 && (any || binding.alt.kind>=0) && !firing {value=0.;}
+            // OUTPUTS targets 20..24 are the Knuckles curl leaves. Shape only
+            // those published leaves; gesture conditions, analog actions and
+            // the full 31-bone skeleton continue to use anatomical sources.
+            if t >= 20 { value = knuckles_curl(value); }
             if output>0 {if firing {out.buttons|=1<<(output-1);}}
             else {out.scalars[(-output-1) as usize]=value.clamp(if matches!(output,-4|-5|-7|-8){-1.}else{0.},1.);}
         }
@@ -273,6 +286,40 @@ mod tests {
         let tx=std::net::UdpSocket::bind("127.0.0.1:0").unwrap();p.send(&tx).unwrap();
         let mut bytes=[0;80];assert_eq!(rx.recv(&mut bytes).unwrap(),80);assert_eq!(bytes,p.encode().unwrap());
     }
+    #[test] fn knuckles_curl_mapping_is_monotone_open_and_saturating() {
+        let samples=[0.0,0.06,0.2,0.5,0.75,0.9,1.0,1.5];
+        let mapped=samples.map(knuckles_curl);
+        assert_eq!(mapped[0],0.);
+        assert_eq!(mapped[1],0.);
+        assert!(mapped.windows(2).all(|w|w[0] <= w[1]));
+        assert!((mapped[4]-0.80).abs()<0.08, "reasonably curled should be near 80%: {}",mapped[4]);
+        assert_eq!(mapped[6],1.);
+        assert_eq!(mapped[6],mapped[7]);
+    }
+
+    #[test] fn pinch_uses_tip_distance_with_tenth_cm_release_hysteresis() {
+        let mut s=GestureStore::defaults();
+        s.bindings[0][0]=Binding{conds:[Cond::new(0,10),Cond::OFF,Cond::OFF,Cond::OFF],hysteresis:15,debounce_ms:0,..Binding::unbound()};
+        let make=|cm:f32|Some(Observation{pinch_cm:[cm,100.,100.,100.],..Observation::default()});
+        let mut e=Evaluator::new(4);
+        assert_eq!(e.evaluate(&s,0,make(2.),0).buttons & 4,0); // arms open
+        assert_ne!(e.evaluate(&s,0,make(1.),1).buttons & 4,0); // activation boundary inclusive
+        assert_ne!(e.evaluate(&s,0,make(1.1),2).buttons & 4,0); // +0.1 cm holds
+        assert_eq!(e.evaluate(&s,0,make(1.101),3).buttons & 4,0); // then releases
+    }
+
+    #[test] fn knuckles_leaf_shapes_curl_without_mutating_source_or_other_curl_rows() {
+        let mut s=GestureStore::defaults();
+        s.bindings[0][20]=Binding{source:1,deadzone:0,..Binding::unbound()};
+        s.bindings[0][10]=Binding{source:1,deadzone:0,..Binding::unbound()};
+        let observation=Observation{sources:{let mut a=[0.;12];a[1]=0.75;a},..Observation::default()};
+        let mut e=Evaluator::new(5);
+        let out=e.evaluate(&s,0,Some(observation),0);
+        assert!((out.scalars[8]-knuckles_curl(0.75)).abs()<1e-6);
+        assert!((out.scalars[2]-0.75).abs()<1e-6, "ordinary analog mapping remains raw-linear");
+        assert_eq!(observation.sources[1],0.75);
+    }
+
     #[test] fn analog_deadzone_signed_and_expiry() {
         let mut s=GestureStore::defaults();s.bindings[0][6]=Binding::analog(9);s.bindings[0][6].deadzone=20;
         let mut e=Evaluator::new(1);
