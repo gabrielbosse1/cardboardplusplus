@@ -317,6 +317,10 @@ private:
     SkeletonHand m_skeletonHands[2]{}; // 0=left, 1=right
 
 public:
+    /// Floor-to-eye height from the driver-owned settings (Hot-applied).
+    /// Shared by the HMD pose and the hand devices so both agree on the
+    /// tracking origin (the floor, y = 0).
+    double HeadHeightMeters() const;
     /// Returns a snapshot of the skeleton hand data; called by HandDriver.
     bool GetSkeletonHand(int handId, SkeletonHand& out);
     cbpp::InputCapabilities GetInputCapabilities() const;

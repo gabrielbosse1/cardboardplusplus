@@ -20,6 +20,11 @@ const MIN_HAND_SCORE: f32 = 0.3;
 /// Floor between sidecar respawn attempts. The sidecar can die mid-session
 /// (native crash), and respawning is far too heavy to retry per camera frame.
 const RESPAWN_INTERVAL: Duration = Duration::from_secs(5);
+/// How long the preview keeps painting the last detected skeleton (dimmed)
+/// when a frame carries no fresh detection. Matches the tracking hold
+/// (~12 frames at 30 fps) and the driver's ~350 ms skeleton timeout; after
+/// this the skeleton is shown as lost, never fabricated.
+const PREVIEW_SKELETON_TTL: Duration = Duration::from_millis(400);
 /// Work item for the detect thread: sequence id and the shared JPEG for
 /// MediaPipe + preview decode. The receive thread never decodes; the detect
 /// thread decodes on demand so the UDP drain is never blocked by CPU work.
@@ -274,6 +279,10 @@ fn inference_loop(
     // Last frame's bone orientations per hand, for quaternion sign continuity.
     let mut prev_orientations: [Option<[[f32; 4]; NUM_BONES]>; 2] = [None, None];
     let mut prev_root_quat: [Option<[f32; 4]>; 2] = [None, None];
+    // Last skeleton the preview painted, for frames without a fresh
+    // detection: drawn dimmed (stale) instead of vanishing, never older
+    // than PREVIEW_SKELETON_TTL.
+    let mut last_drawn: Option<(Instant, Vec<crate::net::mediapipe::DetectedHand>)> = None;
     loop {
         let mut job = match rx.recv() {
             Ok(j) => j,
@@ -283,9 +292,13 @@ fn inference_loop(
             job = newer;
         }
         let (seq, jpeg) = job;
-        let (overlay, head_quat) = match state.lock() {
-            Ok(s) => (s.hand_overlay, s.head_quat),
-            Err(_) => (true, [1.0, 0.0, 0.0, 0.0]),
+        let (overlay, head_quat, calibration) = match state.lock() {
+            Ok(s) => (s.hand_overlay, s.head_quat, s.controller_calibration.clone()),
+            Err(_) => (
+                true,
+                [1.0, 0.0, 0.0, 0.0],
+                crate::controller_calibration::ControllerCalibration::default(),
+            ),
         };
         // A sidecar that died leaves `client` holding a dead TCP stream, so the
         // lazy-connect branch below would never run again. try_wait() is the
@@ -481,6 +494,11 @@ fn inference_loop(
                     // Tracking-space /pose/raw device pose is composed here so
                     // driver variants consume a unified controller base pose.
                     crate::ovr_bones::apply_head_pose(&mut bones, head_quat, hand_id == 1);
+                    // Mount calibration (camera not aligned with the gaze):
+                    // trims the /pose/raw pose, applied after the remap it
+                    // carries; the sign-continuity pass below then sees the
+                    // exact orientation that goes on the wire.
+                    calibration.apply(&mut bones);
                     if let Some(pr) = prev_root_quat[hand_id] {
                         bones[0].orientation =
                             crate::ovr_bones::match_sign_to_previous(bones[0].orientation, pr);
@@ -539,6 +557,17 @@ fn inference_loop(
             if let Some((w, h, mut rgba)) = decode_jpeg(&jpeg) {
                 if count > 0 {
                     crate::hand_overlay::draw_hands(&mut rgba, w, h, &hands);
+                    if !hands.is_empty() {
+                        last_drawn = Some((Instant::now(), hands.clone()));
+                    }
+                } else if let Some((at, stale)) = &last_drawn {
+                    // No new landmarks on this frame: keep the last valid
+                    // skeleton visible (dimmed) while it is still inside the
+                    // hold window. Beyond the TTL the skeleton is reported as
+                    // lost instead of coasting — matches the driver timeout.
+                    if at.elapsed() <= PREVIEW_SKELETON_TTL {
+                        crate::hand_overlay::draw_hands_stale(&mut rgba, w, h, stale);
+                    }
                 }
                 if let Ok(mut s) = state.lock() {
                     s.store_camera_frame(w, h, rgba);

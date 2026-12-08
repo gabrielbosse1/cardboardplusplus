@@ -761,6 +761,37 @@ export component ControlsPage inherits ScrollView {
                         changed(v)=>{BridgeState.joystick-hold=v;root.joystick-options();}}
                 }
 
+                DisclosureHeader { title:I18n.cal-section-title; open <=> BridgeState.calibration-open; }
+                if BridgeState.calibration-open : VerticalLayout {
+                    spacing: 8px;
+                    Text {text:I18n.cal-advanced-body;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;wrap:word-wrap;}
+                    Text {text:I18n.cal-remap;color:Theme.text-secondary;font-size: 12px * BridgeState.ui-scale-factor;}
+                    Dropdown {
+                        items: BridgeState.cal-remap-options;
+                        current-index: BridgeState.cal-remap;
+                        accessible-name: I18n.cal-remap;
+                        item-text(it) => { return it.label; }
+                        picked(it) => { BridgeState.cal-remap-changed(BridgeState.cal-index(it.id)); }
+                    }
+                    StepperRow {label:I18n.cal-pos-x;value:BridgeState.cal-pos-x;min:-50;max:50;step:1;unit:I18n.cal-cm;
+                        changed(v)=>{BridgeState.cal-offset-changed("pos-x",v);}}
+                    StepperRow {label:I18n.cal-pos-y;value:BridgeState.cal-pos-y;min:-50;max:50;step:1;unit:I18n.cal-cm;
+                        changed(v)=>{BridgeState.cal-offset-changed("pos-y",v);}}
+                    StepperRow {label:I18n.cal-pos-z;value:BridgeState.cal-pos-z;min:-50;max:50;step:1;unit:I18n.cal-cm;
+                        changed(v)=>{BridgeState.cal-offset-changed("pos-z",v);}}
+                    StepperRow {label:I18n.cal-rot-x;value:BridgeState.cal-rot-x;min:-180;max:180;step:1;unit:I18n.cal-deg;
+                        changed(v)=>{BridgeState.cal-offset-changed("rot-x",v);}}
+                    StepperRow {label:I18n.cal-rot-y;value:BridgeState.cal-rot-y;min:-180;max:180;step:1;unit:I18n.cal-deg;
+                        changed(v)=>{BridgeState.cal-offset-changed("rot-y",v);}}
+                    StepperRow {label:I18n.cal-rot-z;value:BridgeState.cal-rot-z;min:-180;max:180;step:1;unit:I18n.cal-deg;
+                        changed(v)=>{BridgeState.cal-offset-changed("rot-z",v);}}
+                    if BridgeState.cal-error != "" : InlineBanner {text:BridgeState.cal-error;tone:"err";}
+                    HorizontalLayout {spacing:8px;
+                        Rectangle {horizontal-stretch:1;}
+                        ActionButton {text:I18n.cal-reset;clicked=>{BridgeState.cal-reset();}}
+                    }
+                }
+
                 HorizontalLayout {spacing:10px;
                     LineEdit {
                         horizontal-stretch:1;

@@ -565,7 +565,8 @@ component StreamSettingsColumn inherits VerticalLayout {
                 spacing: 0px;
                 for r in BridgeState.settings-rows : VerticalLayout {
                     spacing: 0px;
-                    if r.id == "headset.ipd_meters" : SchemaSettingRow { setting: r; }
+                    if r.id == "headset.ipd_meters"
+                    || r.id == "headset.height_meters" : SchemaSettingRow { setting: r; }
                 }
             }
         }

@@ -83,6 +83,27 @@ export global BridgeState {
     // Progressive disclosure UI state (Stream Advanced & General Diagnostics).
     in-out property <bool> stream-advanced-open: false;
     in-out property <bool> diagnostics-open: false;
+    // General tab: Advanced Settings toggle (hidden by default).
+    in-out property <bool> advanced-open: false;
+    // Controls tab: Offsets & Calibration (controller mount trim).
+    in-out property <bool> calibration-open: false;
+    // Axis remap index into cal-remap-options (0 = identity).
+    in-out property <int> cal-remap: 0;
+    in-out property <[ChoiceItem]> cal-remap-options: [];
+    // Position offset in centimeters (UI ints; wire as meters).
+    in-out property <int> cal-pos-x: 0;
+    in-out property <int> cal-pos-y: 0;
+    in-out property <int> cal-pos-z: 0;
+    // Rotation offset in degrees (about the remapped axes).
+    in-out property <int> cal-rot-x: 0;
+    in-out property <int> cal-rot-y: 0;
+    in-out property <int> cal-rot-z: 0;
+    in-out property <string> cal-error: "";
+    callback cal-remap-changed(int);
+    pure callback cal-index(string) -> int;
+    // field: "pos-x" | "pos-y" | "pos-z" | "rot-x" | "rot-y" | "rot-z"; value in cm or degrees.
+    callback cal-offset-changed(string, int);
+    callback cal-reset();
 
     // Navigation (0 = Stream, 1 = Hand Tracking, 2 = Controls, 3 = General) + setup wizard.
     in-out property <int> current-tab: 0;

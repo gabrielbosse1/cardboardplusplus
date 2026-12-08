@@ -13,6 +13,7 @@ import {
     SegmentOption,
     SchemaSettingRow,
     OfflineSettingRow,
+    SwitchControl,
 } from "widgets.slint";
 import { AudioSection } from "audio_section.slint";
 
@@ -306,7 +307,37 @@ export component GeneralPage inherits ScrollView {
 
                         Divider {}
 
-                        // 3. Driver Profile (relocated from Driver Settings)
+                        // 3. Advanced Settings (collapsed by default; safe fallback lives elsewhere)
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: I18n.advanced-section-title;
+                                    color: Theme.text-primary;
+                                    font-size: 13px * BridgeState.ui-scale-factor;
+                                    font-weight: 500;
+                                }
+                                if BridgeState.advanced-open : Text {
+                                    text: I18n.advanced-body;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px * BridgeState.ui-scale-factor;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                SwitchControl {
+                                    accessible-name: I18n.advanced-section-title;
+                                    checked <=> BridgeState.advanced-open;
+                                }
+                            }
+                        }
+
+                        Divider {}
+
+                        // 4. Driver Profile (relocated from Driver Settings)
                         SectionHeader {
                             title: I18n.section-profile;
                             subtitle: I18n.profile-desc;
@@ -343,7 +374,7 @@ export component GeneralPage inherits ScrollView {
 
                         Divider {}
 
-                        // 4. Progressive Disclosure: Diagnostics & Logs (relocated `debug.log_level` + IMU + log)
+                        // 5. Progressive Disclosure: Diagnostics & Logs (relocated `debug.log_level` + IMU + log)
                         DisclosureHeader {
                             title: I18n.section-diagnostics;
                             summary: BridgeState.phone-connected ? BridgeState.phone-ip : "";

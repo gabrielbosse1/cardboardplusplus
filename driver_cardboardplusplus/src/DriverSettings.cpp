@@ -233,6 +233,10 @@ std::vector<SettingDesc> DriverSettings::BuildSchema() {
         "Interpupillary distance reported to SteamVR apps.",
         "Distância interpupilar informada aos aplicativos SteamVR.",
         ApplyMode::SteamVRRestart, 0.050, 0.080, 0.001, 0.064);
+    Flt("headset.height_meters", "Standing height (meters)", "Altura em pé (metros)",
+        "Floor-to-eye height the virtual HMD stands at, and the height the hand controllers are placed above the tracking origin (the floor of this driver's universe). Measure your eyes, not the top of your head.",
+        "Altura do piso aos olhos, na qual o HMD virtual fica posicionado — e na qual os controles das mãos são colocados acima da origem de rastreamento (o chão do universo deste driver). Meça até os olhos, não o topo da cabeça.",
+        ApplyMode::Hot, 1.00, 2.10, 0.01, 1.60);
 
     // Features + debugging.
     Bool("hands.enabled", "Hand tracking", "Rastreamento de mãos",

@@ -7,6 +7,7 @@ pub mod app;
 pub mod audio;
 pub mod audio_settings;
 pub mod bandwidth;
+pub mod controller_calibration;
 pub mod core;
 pub mod gestures;
 pub mod input_eval;

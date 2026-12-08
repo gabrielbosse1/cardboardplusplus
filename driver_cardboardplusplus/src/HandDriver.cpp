@@ -87,7 +87,12 @@ void HandDriver::RunFrame(const cbpp::InputCapabilities& capabilities) {
         const auto& wrist = hand.bones[1];
         const auto base = cbpp::ComposeHandDeviceTransform(m_handId, m_kind,
             root.pos, root.rot, wrist.pos, wrist.rot);
-        for (int j = 0; j < 3; ++j) m_pose.vecPosition[j] = base.position[j];
+        // The wire skeleton is head-relative (origin = the head); the tracking
+        // universe has its floor at y = 0, so place the hand at the same
+        // standing height as the HMD. The whole skeleton rides along: it is
+        // parent-relative to the device pose.
+        float pos[3] = { base.position[0], base.position[1] + (float)m_hmd->HeadHeightMeters(), base.position[2] };
+        for (int j = 0; j < 3; ++j) m_pose.vecPosition[j] = pos[j];
         m_pose.qRotation = {base.rotation[0], base.rotation[1], base.rotation[2], base.rotation[3]};
     }
     VRServerDriverHost()->TrackedDevicePoseUpdated(m_deviceId, m_pose, sizeof(m_pose));

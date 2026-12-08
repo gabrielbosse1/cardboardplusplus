@@ -364,6 +364,28 @@ export global I18n {
     out property <string> wiz-back: root.pt ? "Voltar" : "Back";
     out property <string> wiz-next: root.pt ? "Avançar" : "Next";
     out property <string> wiz-finish: root.pt ? "Abrir Cardboard++" : "Open Cardboard++";
+    // Offsets & Calibration (Controls tab)
+    out property <string> cal-section-title: root.pt ? "Calibração do controle" : "Controller calibration";
+    out property <string> cal-advanced-body: root.pt
+        ? "Se o celular detecta o controle torto no Cardboard, ajuste o eixo e as medidas aqui.\nPrimeiro escolha a rotação dos eixos; depois meça a posição e o giro do controle em relação aos eixos já invertidos."
+        : "If the phone detects the controller crooked in the Cardboard, adjust the axes and measurements here.\nFirst pick the axis rotation, then measure the controller's position and rotation relative to the already-remapped axes.";
+    out property <string> cal-reset: root.pt ? "Restaurar padrões" : "Reset to defaults";
+    out property <string> cal-remap: root.pt ? "Rotação dos eixos" : "Axis rotation";
+    out property <string> cal-cm: root.pt ? "cm" : "cm";
+    out property <string> cal-deg: root.pt ? "°" : "°";
+    out property <string> cal-pos-x: root.pt ? "Posição X (eixo invertido)" : "Position X (remapped)";
+    out property <string> cal-pos-y: root.pt ? "Posição Y (eixo invertido)" : "Position Y (remapped)";
+    out property <string> cal-pos-z: root.pt ? "Posição Z (eixo invertido)" : "Position Z (remapped)";
+    out property <string> cal-rot-x: root.pt ? "Giro X (eixo invertido)" : "Rotation X (remapped)";
+    out property <string> cal-rot-y: root.pt ? "Giro Y (eixo invertido)" : "Rotation Y (remapped)";
+    out property <string> cal-rot-z: root.pt ? "Giro Z (eixo invertido)" : "Rotation Z (remapped)";
+
+    // General tab: Advanced Settings
+    out property <string> advanced-section-title: root.pt ? "Configurações avançadas" : "Advanced Settings";
+    out property <string> advanced-body: root.pt
+        ? "Ajustes que não devem ser necessários no uso normal.\n\nCorreção de enquadramento horizontal (pivot) ainda não verificada. Gire o celular no suporte se a imagem parecer torta em vez de usar ajustes aqui."
+        : "Settings that should not be needed in normal use.\n\nHorizontal framing (pivot) correction is not yet verified. Rotate the phone in the mount if the picture looks crooked instead of using settings here.";
+
     out property <string> wiz-step-of: root.pt
         ? "Passo " + (BridgeState.wizard-step + 1) + " de 4"
         : "Step " + (BridgeState.wizard-step + 1) + " of 4";

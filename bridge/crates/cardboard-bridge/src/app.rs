@@ -225,6 +225,9 @@ pub struct AppState {
     pub settings: SettingsView,
     /// Controls-tab gesture bindings (loaded from gesture_bindings.json).
     pub gestures: crate::gestures::GestureStore,
+    /// Controller mount calibration (axis remap + offsets), loaded from
+    /// controller_calibration.json; applied to the /pose/raw device pose.
+    pub controller_calibration: crate::controller_calibration::ControllerCalibration,
     /// Explicit profile activation, even when its driver projection is equal.
     pub input_profile_revision: u64,
     pub input_undo: Vec<crate::gestures::GestureStore>,
@@ -312,6 +315,7 @@ impl Default for AppState {
             steamvr_note: String::new(),
             settings: SettingsView::default(),
             gestures: crate::gestures::GestureStore::defaults(),
+            controller_calibration: crate::controller_calibration::ControllerCalibration::default(),
             input_profile_revision: 0, input_undo: Vec::new(), input_error:String::new(), input_live:[[0.;25];2], input_seen:None,
             input_presets: crate::gestures::PresetLibrary::default(),
             gyro_pulse_count: 0,
@@ -322,6 +326,10 @@ impl Default for AppState {
         }
     }
 }
+/// Minimum late-reset growth within one phone audio report that is treated
+/// as a genuine stream failure (not idle/corking noise).
+const RESET_ALERT_MIN_DELTA: u64 = 3;
+
 impl AppState {
     /// Appends a ring-log line, dropping the oldest past MAX_LOG_LINES.
     /// All user-visible events (connects, installs, timeouts) flow through here.
@@ -391,12 +399,17 @@ impl AppState {
     /// pushes bitrate by itself: only the bandwidth allocator does.
     pub fn note_net_stats(&mut self, stats: &crate::net::telemetry::NetStats) {
         // The phone counts a stall when no frame decoded for 3 s: that is an
-        // unexpected video interruption worth surfacing (deduplicated).
+        // unexpected video interruption worth surfacing (deduplicated). The
+        // first report after connect only sets the baseline.
         if stats.stalls > self.net_stalls && self.phone_connected && self.net_stalls_seen {
             self.alerts.raise(
                 crate::alerts::AlertKind::VideoStreamReset,
                 format!("phone decoder stalled ({} total)", stats.stalls),
             );
+        } else if stats.stalls == self.net_stalls && stats.decoded_fps > 0.0 {
+            // Frames are decoding again and no new stall accrued: the stream
+            // recovered — drop any obsolete pending reset warning.
+            self.alerts.clear(crate::alerts::AlertKind::VideoStreamReset);
         }
         self.net_stalls_seen = true;
         self.net_frames_decoded = stats.frames_decoded;
@@ -446,15 +459,24 @@ impl AppState {
         // The first report is the baseline; a counter that moved backwards
         // (phone app restarted) re-baselines silently.
         if let Some(prev) = self.phone_audio {
-            if totals.late_resets > prev.late_resets
+            let delta = totals.late_resets.saturating_sub(prev.late_resets);
+            // Reports arrive roughly every 2 s. One or two jitter-buffer
+            // resets per report are the idle/corking noise floor (an idle
+            // desktop monitor goes quiet, the buffer re-anchors); three or
+            // more in one report means the stream genuinely fell apart.
+            if delta >= RESET_ALERT_MIN_DELTA
                 && self.audio_playback_enabled
                 && self.audio_stream_active
                 && self.phone_connected
             {
                 self.alerts.raise(
                     crate::alerts::AlertKind::AudioStreamReset,
-                    format!("phone audio buffer reset ({} total)", totals.late_resets),
+                    format!("phone audio buffer reset ({} since last report)", delta),
                 );
+            } else if delta == 0 {
+                // Clean report: the stream recovered (or never broke) — drop
+                // any obsolete pending reset warning.
+                self.alerts.clear(crate::alerts::AlertKind::AudioStreamReset);
             }
         }
         self.phone_audio = Some(totals);
@@ -558,11 +580,48 @@ mod tests {
         let totals = |late_resets| PhoneAudioTotals { lost: 0, concealed: 0, late_resets };
         s.note_phone_audio(totals(5));
         assert!(s.alerts.pop().is_none(), "first report is only the baseline");
+        // Idle/corking noise: fewer than RESET_ALERT_MIN_DELTA resets per
+        // report are not a failure and must not popup.
         s.note_phone_audio(totals(6));
+        s.note_phone_audio(totals(7));
+        assert!(s.alerts.pop().is_none(), "small deltas stay silent");
+        // A genuine failure accrues several resets inside one report window.
+        s.note_phone_audio(totals(10));
         assert_eq!(s.alerts.pop().map(|e| e.key), Some("audio_stream_reset"));
         s.audio_stream_active = false;
-        s.note_phone_audio(totals(9));
+        s.note_phone_audio(totals(20));
         assert!(s.alerts.pop().is_none(), "no alert while the bridge is not sending");
+    }
+
+    #[test]
+    fn phone_audio_clean_report_clears_a_pending_reset_alert() {
+        use crate::net_monitor::PhoneAudioTotals;
+        let mut s = AppState::default();
+        s.phone_connected = true;
+        s.audio_stream_active = true;
+        let totals = |late_resets| PhoneAudioTotals { lost: 0, concealed: 0, late_resets };
+        s.note_phone_audio(totals(0));
+        s.note_phone_audio(totals(4)); // >= 3 in one report: fires
+        assert_eq!(s.alerts.pending_count(), 1, "genuine failure raises");
+        s.note_phone_audio(totals(4)); // no growth: recovered
+        assert_eq!(s.alerts.pending_count(), 0, "recovery drops the obsolete warning");
+    }
+
+    #[test]
+    fn net_stats_recovery_clears_a_pending_video_reset_alert() {
+        let stats = |stalls: u32, decoded_fps: f32| crate::net::telemetry::NetStats {
+            timestamp_ms: 0,
+            frames_decoded: 100,
+            stalls,
+            decoded_fps,
+        };
+        let mut s = AppState::default();
+        s.phone_connected = true;
+        s.note_net_stats(&stats(0, 30.0)); // baseline
+        s.note_net_stats(&stats(1, 0.0));  // stall: fires
+        assert_eq!(s.alerts.pending_count(), 1);
+        s.note_net_stats(&stats(1, 25.0)); // same stall, frames decoding: recovered
+        assert_eq!(s.alerts.pending_count(), 0, "recovery drops the obsolete warning");
     }
     #[test]
     fn log_ring_keeps_only_the_newest_lines() {

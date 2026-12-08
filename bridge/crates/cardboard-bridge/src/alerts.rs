@@ -116,6 +116,21 @@ impl AlertQueue {
 
     /// How many alerts are waiting right now.
     pub fn pending_count(&self) -> usize { self.pending.len() }
+
+    /// Drops pending alerts of one kind (used when the condition that raised
+    /// them recovered) and re-arms the cooldown so a later, genuine
+    /// recurrence is reported immediately instead of being swallowed by the
+    /// cooldown of an already-obsolete alert.
+    pub fn clear(&mut self, kind: AlertKind) -> usize {
+        let before = self.pending.len();
+        self.pending.retain(|e| e.key != kind.key());
+        let removed = before - self.pending.len();
+        if removed > 0 {
+            self.suppressed.remove(kind.key());
+            self.last_raised.remove(kind.key());
+        }
+        removed
+    }
 }
 
 #[cfg(test)]
@@ -157,6 +172,20 @@ mod tests {
         q.raise(AlertKind::VirtualMicSetupRequired, "VB-CABLE is not installed".into());
         q.raise(AlertKind::VirtualMicSetupRequired, "VB-CABLE is not installed".into());
         assert_eq!(q.pending_count(), 1, "re-detection attempts do not stack popups");
+    }
+
+    #[test]
+    fn clearing_a_kind_drops_pending_alerts_and_rearms_the_cooldown() {
+        let mut q = AlertQueue::default();
+        q.raise(AlertKind::AudioStreamReset, "a".into());
+        q.raise(AlertKind::VideoStreamReset, "v".into());
+        assert_eq!(q.clear(AlertKind::AudioStreamReset), 1);
+        assert_eq!(q.pending_count(), 1);
+        // Cooldown re-armed: a fresh raise is queued, not suppressed.
+        q.raise(AlertKind::AudioStreamReset, "again".into());
+        assert_eq!(q.pending_count(), 2);
+        // Clearing an absent kind is a no-op.
+        assert_eq!(q.clear(AlertKind::MicPermissionDenied), 0);
     }
 
     #[test]
