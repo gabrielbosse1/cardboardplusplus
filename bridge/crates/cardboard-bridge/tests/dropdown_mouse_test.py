@@ -228,8 +228,9 @@ with tempfile.TemporaryDirectory() as tmp:
         if state["target"] is not None and not picks and retries[0] < 4:
             # No callback at all: the click arrived before the popup window was
             # mapped. Wait a frame and click the same item again.
+            # Re-click the same item: the header click toggles the popup, so
+            # clicking it here would close a popup that is still opening.
             retries[0] += 1
-            click(30, 25)  # make sure the popup is open
             later(same_item_click)
             return
         retries[0] = 0

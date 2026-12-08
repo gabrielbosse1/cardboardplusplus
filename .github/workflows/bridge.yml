@@ -281,7 +281,10 @@ jobs:
         for log in dropdown-baseline.log dropdown-mouse.log; do
           echo "---- $log (tail)"
           tail -25 "$log"
-          tail -25 "$log" | paste -sd '|' | fold -w 3000 | head -5 | while IFS= read -r line; do echo "::notice title=$log::$line"; done
+          # Errors, not notices: the notice budget is small and the renders in
+          # the next steps fill it, which is how a failing run kept losing its
+          # only explanation.
+          tail -25 "$log" | paste -sd '|' | fold -w 3000 | head -5 | while IFS= read -r line; do echo "::error title=$log::$line"; done
         done
         echo "baseline=$baseline fixed=$fixed"
         if [ "$baseline" -ne 0 ] || [ "$fixed" -ne 0 ]; then exit 1; fi
