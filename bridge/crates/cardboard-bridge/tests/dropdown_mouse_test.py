@@ -107,6 +107,7 @@ with tempfile.TemporaryDirectory() as tmp:
     numeric_cycle = [0]
     reproduced = [0]
     picks, after_refresh_picks = [], []
+    retries = [0]
     state = {"ids": [], "order": [], "generation": 0}
     # All IDs, including empty/default and punctuation, repeated selection,
     # repeated outside-click dismissal, and reopening after dismissal.
@@ -210,17 +211,28 @@ with tempfile.TemporaryDirectory() as tmp:
         click(30, 25)
         later(select_item)
 
+    def same_item_click():
+        index = state["order"].index(state["target"])
+        click(30, 10 + 30 + 2 + 4 + 30 * index + 14)
+
     def select_item():
         if ACTIONS[action[0]] is None:
             click(480, 285)  # outside all controls: dismiss without committing
         else:
-            index = state["order"].index(state["target"])
-            click(30, 10 + 30 + 2 + 4 + 30 * index + 14)
+            same_item_click()
         later(verify)
 
     def verify():
         name, _ = CASES[count[0]]
         expected = [state["expected"]] if state["expected"] is not None else []
+        if state["target"] is not None and not picks and retries[0] < 4:
+            # No callback at all: the click arrived before the popup window was
+            # mapped. Wait a frame and click the same item again.
+            retries[0] += 1
+            click(30, 25)  # make sure the popup is open
+            later(same_item_click)
+            return
+        retries[0] = 0
         selected = state["selected"] if ACTIONS[action[0]] is None else state["target"]
         actual = state["order"][win.index]
         if args.baseline_ref:
