@@ -4,7 +4,9 @@
 # Copies mediapipe_server.py + the hand model into the per-user data dir and
 # installs bridge/crates/cardboard-bridge/requirements.txt (ai-edge-litert,
 # opencv-python, numpy) into a per-user venv, which works on distros that
-# mark the system Python as externally managed.
+# mark the system Python as externally managed. The split pipeline needs a
+# TF Lite runtime (ai-edge-litert); the `mediapipe` package itself is only
+# an optional fallback and is not installed here.
 #
 # Options: --system (pip install --user into the system python3 instead of a venv).
 # Output: ${XDG_DATA_HOME:-~/.local/share}/CardboardPlusPlus/{mediapipe_server.py,
@@ -57,12 +59,44 @@ fi
 
 if [ "$system" -eq 0 ]; then
     "$venv/bin/python" - <<'PY'
-import cv2, mediapipe, numpy
+# The sidecar runs the split pipeline on a TF Lite runtime; the `mediapipe`
+# package is only an optional Tasks-API fallback, so it is not required here.
+import numpy
+try:
+    import cv2
+except ImportError as exc:
+    raise SystemExit(f"[mediapipe] FATAL: {exc}")
+for mod in ("ai_edge_litert.interpreter", "tflite_runtime.interpreter",
+            "tensorflow.lite.interpreter"):
+    try:
+        __import__(mod)
+        break
+    except ImportError:
+        continue
+else:
+    raise SystemExit(
+        "[mediapipe] FATAL: no TF Lite runtime found (expected ai-edge-litert); "
+        "re-run the installer so pip can install requirements.txt")
 print("mediapipe sidecar deps OK")
 PY
 else
     "$py" - <<'PY'
-import cv2, mediapipe, numpy
+import numpy
+try:
+    import cv2
+except ImportError as exc:
+    raise SystemExit(f"[mediapipe] FATAL: {exc}")
+for mod in ("ai_edge_litert.interpreter", "tflite_runtime.interpreter",
+            "tensorflow.lite.interpreter"):
+    try:
+        __import__(mod)
+        break
+    except ImportError:
+        continue
+else:
+    raise SystemExit(
+        "[mediapipe] FATAL: no TF Lite runtime found (expected ai-edge-litert); "
+        "re-run the installer so pip can install requirements.txt")
 print("mediapipe sidecar deps OK")
 PY
 fi
