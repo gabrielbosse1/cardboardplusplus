@@ -351,17 +351,18 @@ fn inference_loop(
             .into_iter()
             .filter(|h| h.score >= MIN_HAND_SCORE)
             .collect();
-        // A hand must persist across frames, and a one-frame dip does not blink it.
-        let hands = detection_gate.update(hands);
-        // A hand the depth model cannot explain at any reachable depth is a
-        // detector false positive: never show or send it. Real hands latch on
-        // their first consistent frame.
         let now_s = input_epoch.elapsed().as_secs_f64();
+        // A hand must persist across frames, and a one-frame dip does not blink it.
+        let hands = detection_gate.update(hands, now_s);
+        // A hand whose palm cannot be explained at any reachable depth is a
+        // detector false positive: never show or send it. Only the palm is
+        // required, so a pinch or fist cannot hide a real hand. Real hands
+        // latch on their first consistent frame.
         for side in 0..2 {
             let present = hands.iter().any(|h| usize::from(h.handedness.eq_ignore_ascii_case("Right")) == side);
             let valid = present && hands.iter().any(|h| {
                 usize::from(h.handedness.eq_ignore_ascii_case("Right")) == side
-                    && crate::hand_depth::estimate(&h.landmarks, &h.world_landmarks, crate::hand_depth::Intrinsics::LEGACY).is_some()
+                    && crate::hand_depth::palm_depth(&h.landmarks, &h.world_landmarks, crate::hand_depth::Intrinsics::LEGACY).is_some()
             });
             depth_confirmation.observe(side, present, valid, now_s);
         }
