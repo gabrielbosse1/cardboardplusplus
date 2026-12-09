@@ -3,7 +3,8 @@
 //! The model's learned hand size and the legacy camera FOV are *priors*, not
 //! measurements. No value returned here should be called calibrated depth.
 //! Palm pairs give candidate depths; anatomical reach bounds, finger-curl
-//! plausibility and a full-hand reprojection check decide whether one is kept.
+//! plausibility, a full-hand reprojection check and a model-scale plausibility
+//! check decide whether one is kept.
 use crate::net::mediapipe::Landmark;
 
 /// A wrist seen by the head-mounted camera cannot be farther than a fully
@@ -61,6 +62,15 @@ const MAX_MEDIAN_RESIDUAL: f32 = 0.15;
 /// detector false positive cannot explain its own palm at a reachable depth.
 const MAX_PALM_RESIDUAL: f32 = 0.12;
 
+/// Band for the model-scale consistency check (see `model_scale_plausible`).
+/// A real frame's world palm width sits within roughly half a decade of the
+/// palm width the image implies at the candidate depth. The band is wide on
+/// purpose: it only rejects frames where the hand is physically large yet
+/// appears tiny (or the reverse), which is the signature of a collapsed
+/// model shape or a detector false positive — the frames that make the depth
+/// teleport.
+const MODEL_SCALE_RATIO: (f32, f32) = (0.30, 3.5);
+
 /// Huber scale bounds for the full-hand fit, in normalized image units. The
 /// scale comes from the frame's own median residual: a clean frame keeps every
 /// landmark quadratic, an inconsistent one downweights the minority instead of
@@ -117,6 +127,13 @@ fn hyperextended_mcps(world: &[Landmark; 21]) -> [bool; 21] {
 /// the full-hand reprojection residual and bounded by human reach. Fingers
 /// participate only through that residual, so articulation helps the fit
 /// instead of biasing it.
+///
+/// After the fit, a model-scale check rejects frames whose world palm width
+/// cannot be reconciled with the image palm span at the candidate depth (the
+/// hand-sized-but-image-tiny signature of a collapsing model shape), and a
+/// cross-finger anatomy check rejects internally inconsistent hand shapes.
+/// A rejected frame reports None, which makes the depth filter hold the last
+/// good depth instead of teleporting the anchor.
 pub fn estimate(image: &[Landmark; 21], world: &[Landmark; 21], k: Intrinsics) -> Option<f32> {
     let z0 = palm_depth(image, world, k)?;
     let z = refine(image, world, k, z0);
@@ -124,7 +141,53 @@ pub fn estimate(image: &[Landmark; 21], world: &[Landmark; 21], k: Intrinsics) -
     // Disagreement between them is expected when one landmark group is wrong,
     // so the residual below, not the distance from the seed, is the test.
     if median_reprojection_error(image, world, k, z) > MAX_MEDIAN_RESIDUAL { return None; }
+    if !model_scale_plausible(image, world, k, z) { return None; }
+    if let Some(shape) = crate::hand_geometry::measure(world) {
+        if !shape.plausible { return None; }
+    }
     Some(z)
+}
+
+/// True when the frame's model-space hand size is consistent with its image
+/// space at depth `z`. The world palm vector (index MCP to pinky MCP) is
+/// projected through the pinhole model at depth `z` and its image span is
+/// compared with the observed image span. This is foreshortening-aware: a
+/// palm turned edge-on projects short in x but stretches in y, and the
+/// projection reproduces both. A frame whose world hand is physically large
+/// while its image span stays tiny can only be consistent at a far depth;
+/// that is the signature of a collapsing model shape or a false positive,
+/// and trusting its depth makes the wrist teleport. When either side is
+/// degenerate the check is skipped: a partial frame must not lose its depth.
+fn model_scale_plausible(image: &[Landmark; 21], world: &[Landmark; 21], k: Intrinsics, z: f32) -> bool {
+    // A clipped or non-finite palm endpoint is dropped from the pair set in
+    // palm_depth for the same reason: the span it produces is meaningless.
+    let clipped = |p: &Landmark| !p.x.is_finite() || !p.y.is_finite() || p.x <= 0.01 || p.x >= 0.99 || p.y <= 0.01 || p.y >= 0.99;
+    if clipped(&image[5]) || clipped(&image[17]) { return true; }
+    let observed = {
+        let dx = image[17].x - image[5].x;
+        let dy = image[17].y - image[5].y;
+        (dx * dx + dy * dy).sqrt()
+    };
+    let world_palm = sub(world[17], world[5]);
+    if !(observed.is_finite() && world_palm.iter().all(|v| v.is_finite())) || observed < 1e-4 {
+        return true;
+    }
+    // Project both MCP endpoints through the pinhole at their own depths,
+    // anchored at the wrist image position (the same convention the
+    // reprojection checks use). The hand is small against the reach, so the
+    // wrist-depth approximation z is the reference.
+    let r0 = [(image[0].x - k.cx) / k.fx, (image[0].y - k.cy) / k.fy];
+    let proj = |p: &Landmark| -> Option<[f32; 2]> {
+        let zc = z + p.z - world[0].z;
+        if zc <= 0.05 { return None; }
+        Some([k.cx + k.fx * (r0[0] + (p.x - world[0].x)) / zc,
+              k.cy + k.fy * (r0[1] + (p.y - world[0].y)) / zc])
+    };
+    let (Some(a), Some(b)) = (proj(&world[5]), proj(&world[17])) else { return true; };
+    let predicted = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+    if !predicted.is_finite() || predicted < 1e-4 { return true; }
+    let ratio = observed / predicted;
+    (MODEL_SCALE_RATIO.0..=MODEL_SCALE_RATIO.1).contains(&ratio)
 }
 
 /// Palm-only depth with a palm reprojection check.
@@ -421,6 +484,8 @@ mod tests {
         render(&open_local(), z, tilt, scale, k)
     }
 
+
+
     #[test] fn perspective_and_tilt() {
         let k = Intrinsics::LEGACY;
         for z in [0.2, 0.35, 0.5, 0.7] { for tilt in [0.0, 0.6, 1.1, 1.4] {
@@ -674,6 +739,22 @@ mod tests {
         assert!(palm_depth(&im, &w, Intrinsics::LEGACY).is_some(), "the palm is consistent");
         let z = estimate(&im, &w, Intrinsics::LEGACY).expect("an edge-clipped palm is still a hand");
         assert!((0.25..=0.5).contains(&z), "{z}");
+    }
+
+    #[test] fn a_physically_wide_but_image_tiny_hand_is_rejected() {
+        // The grab-teleport signature: the model claims a physically wide
+        // hand while the image shows a small one. The only depth that makes
+        // that consistent is far away, so the depth check must refuse the
+        // frame (None), letting the filter hold the last good depth instead.
+        let k = Intrinsics::LEGACY;
+        let (image, world) = fixture(0.5, 0.0, 1.0, k);
+        assert!(estimate(&image, &world, k).is_some(), "baseline must pass");
+        // Widen the model shape (world palm and fingers) while keeping the
+        // image landmarks: the fit now wants a far depth to reconcile them.
+        let mut wide = world;
+        for l in wide.iter_mut() { l.x *= 2.5; l.y *= 2.5; l.z *= 2.5; }
+        assert!(estimate(&image, &wide, k).is_none(),
+            "a hand-wide-but-image-tiny frame must not produce a depth");
     }
 
     #[test] fn single_bad_landmark_cannot_produce_a_confident_distant_hand() {

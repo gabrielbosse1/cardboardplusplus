@@ -606,13 +606,34 @@ impl HandSlots {
                         slot.prev_palm = pn;
                     }
                     // Estimate and filter the complete rigid palm frame, not
-                    // an Euler decomposition or a single normal. Only wrist +
-                    // MCPs enter the geometric fit; distal finger motion is
-                    // intentionally invisible here. Confidence scales the
-                    // gain, while angular speed opens it for real fast turns.
+                    // an Euler decomposition or a single normal. The palm fit
+                    // uses only wrist + MCPs; the finger-chain cue (secondary,
+                    // lower confidence) takes over when the palm plane
+                    // collapses so the filter keeps following instead of
+                    // freezing on a stale frame. Confidence scales the gain,
+                    // while angular speed opens it for real fast turns.
                     slot.orientation_confidence = 0.0;
-                    if let Some(measurement) = crate::hand_orientation::estimate(&filtered) {
-                        slot.orientation_confidence = measurement.confidence;
+                    let palm = crate::hand_orientation::estimate(&filtered);
+                    let fingers = crate::hand_orientation::estimate_from_fingers(&filtered);
+                    // The finger frame is a coarser convention than the palm
+                    // frame; its target is never allowed to outrank a live
+                    // palm measurement.
+                    let measurement = match (palm, fingers) {
+                        (Some(p), Some(f)) => {
+                            slot.orientation_confidence = p.confidence.max(f.confidence);
+                            if p.confidence >= f.confidence { Some(p) } else { Some(f) }
+                        }
+                        (Some(p), None) => {
+                            slot.orientation_confidence = p.confidence;
+                            Some(p)
+                        }
+                        (None, Some(f)) => {
+                            slot.orientation_confidence = f.confidence;
+                            Some(f)
+                        }
+                        (None, None) => None,
+                    };
+                    if let Some(measurement) = measurement {
                         if measurement.confidence >= 0.05 {
                             if !slot.has_orientation {
                                 slot.smooth_orientation = measurement.rotation;

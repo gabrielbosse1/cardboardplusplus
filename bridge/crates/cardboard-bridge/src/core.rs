@@ -3576,7 +3576,7 @@ mod tests {
         assert!(core.input_preset_import().is_err());
         assert!(PresetLibrary::load().get("traveler").is_some());
 
-        // Migration at the real path: a pre-v3 library keeps the custom
+        // Migration at the real path: a pre-v4 library keeps the custom
         // entry (identity rewritten) and drops the legacy built-in-named
         // entry (its content lives in the code-defined presets).
         let mut legacy = PresetLibrary::default();
@@ -3595,7 +3595,7 @@ mod tests {
         )
         .expect("write legacy library");
         let loaded = PresetLibrary::load();
-        assert_eq!(loaded.version, 3);
+        assert_eq!(loaded.version, 4);
         assert_eq!(loaded.presets.len(), 1, "legacy built-in-named entry collapses");
         assert_eq!(loaded.presets[0].name, "my old gloves");
         assert_eq!(loaded.presets[0].store.preset, "my old gloves");

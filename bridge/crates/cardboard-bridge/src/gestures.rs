@@ -10,10 +10,11 @@ pub const TARGETS: usize = 25;
 /// 4 pinky (matches the ConditionEditor segmented options). Finger curls
 /// (kinds 1..=4, 5, 11) keep `thresh` as the minimum curl % (5..95, step 5).
 /// Pinches (kinds 0, 6, 7, 8) are DISTANCES: `thresh` is the trip distance in
-/// tenths of a centimetre (storage 5..95; the editor offers 0.5–6.0 cm in
-/// 0.5 cm steps) between the thumb tip and that fingertip — the condition
+/// tenths of a palm width (the world index-MCP to pinky-MCP span) — storage
+/// 1..95, the editor offers 0.1–9.5 palm widths in 0.1 steps. The condition
 /// trips while the tips are closer than it, and releases at the distance plus
-/// the hysteresis margin.
+/// the hysteresis margin. Palm-width units are scale-free: the same threshold
+/// trips at the same relative pose for every hand size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cond {
     pub kind: i32,
@@ -120,9 +121,11 @@ impl GestureStore {
         }
         // Left pinky pinch → system click only (dashboard stays reachable;
         // the right hand never carries system gestures). Pinch conditions
-        // carry trip distances: 5 = 0.5 cm, a near-contact pinky-to-thumb pinch.
-        bindings[0][12] = Binding { conds: [Cond::new(8, 5), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
-        GestureStore { version: 3, capacitive: false, full: true, preset: "full_hand".into(), mirror: true, bindings, joystick: JoystickConfig::default() }
+        // carry trip distances in tenths of a palm width: 8 = 0.8 palm
+        // widths, a deliberate approach to a touching pinch (the old 0.5 cm
+        // floor sat below what a landmark-measured pinch ever reaches).
+        bindings[0][12] = Binding { conds: [Cond::new(8, 8), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
+        GestureStore { version: 4, capacitive: false, full: true, preset: "full_hand".into(), mirror: true, bindings, joystick: JoystickConfig::default() }
     }
 
     /// Mirror enforcement: with mirroring on the right column follows the
@@ -154,7 +157,7 @@ impl GestureStore {
     }
 
     /// Row summary for the bindings list: `"unbound"` (the UI maps the
-    /// sentinel to i18n), `"Pinch ≤ 1.5 cm"`, `"Index ≥ 70% + …"`,
+    /// sentinel to i18n), `"Pinch ≤ 0.8 palm widths"`, `"Index ≥ 70% + …"`,
     /// `"Middle ≥ 70%"`.
     pub fn summary(&self, hand: i32, target: i32) -> String {
         let Some((h, t)) = Self::valid(hand, target) else { return "unbound".into() };
@@ -167,8 +170,8 @@ impl GestureStore {
         };
         let mut s = kind_name(first.kind).to_string();
         if matches!(first.kind, 0 | 6 | 7 | 8) {
-            // Pinch thresholds are distances (tenths of a cm).
-            s.push_str(&format!(" ≤ {:.1} cm", first.thresh as f32 / 10.));
+            // Pinch thresholds are distances in tenths of a palm width.
+            s.push_str(&format!(" ≤ {:.1} palm widths", first.thresh as f32 / 10.));
         } else if first.kind >= 1 {
             s.push_str(&format!(" ≥ {}%", first.thresh));
         }
@@ -209,7 +212,7 @@ impl GestureStore {
     /// Writes one binding from the `sel-*` arrays (clamped to legal values).
     pub fn set_binding(&mut self, hand: i32, target: i32, kinds: [i32; 5], threshes: [i32; 5]) {
         let Some((h, t)) = Self::valid(hand, target) else { return };
-        let sanitize = |k: i32, th: i32| Cond::new(k.clamp(-1, 11), th.clamp(5, 95));
+        let sanitize = |k: i32, th: i32| Cond::new(k.clamp(-1, 11), th.clamp(1, 95));
         self.bindings[h][t] = Binding {
             conds: [
                 sanitize(kinds[0], threshes[0]),
@@ -277,14 +280,14 @@ impl GestureStore {
     }
 
     pub fn validate(&self)->Result<(),String> {
-        if self.version!=3 {return Err("unsupported input schema".into());}
+        if self.version!=4 {return Err("unsupported input schema".into());}
         self.joystick.validate()?;
         if self.preset.is_empty() || self.preset.len()>64 {return Err("invalid preset name".into());}
         for b in self.bindings.iter().flatten() {
             if !(-1..=11).contains(&b.source) || !(0..=95).contains(&b.deadzone) || !(-200..=200).contains(&b.gain)
                 || !(0..=50).contains(&b.hysteresis) || b.debounce_ms>500 {return Err("invalid binding options".into());}
             for c in b.conds.iter().chain(std::iter::once(&b.alt)) {
-                if !(-1..=11).contains(&c.kind) || !(5..=95).contains(&c.thresh) {return Err("invalid condition".into());}
+                if !(-1..=11).contains(&c.kind) || !(1..=95).contains(&c.thresh) {return Err("invalid condition".into());}
             }
         }
         Ok(())
@@ -335,7 +338,7 @@ impl GestureStore {
         store.mirror = doc.mirror;
         for (h, row) in doc.bindings.iter().take(HANDS).enumerate() {
             for (t, b) in row.iter().take(TARGETS).enumerate() {
-                let sanitize = |c: Cond| Cond::new(c.kind.clamp(-1, 11), c.thresh.clamp(5, 95));
+                let sanitize = |c: Cond| Cond::new(c.kind.clamp(-1, 11), c.thresh.clamp(1, 95));
                 store.bindings[h][t] = Binding {
                     conds: [
                         sanitize(b.conds[0]),
@@ -421,29 +424,52 @@ const LEGACY_PALM_CM: f32 = 7.5;
 
 /// v2 → v3 binding migration: pinch thresholds were percentages of the old
 /// strength ramp and are distances now, so each legacy percentage maps to the
-/// tip distance that used to trip it (stored ×10, clamped to the legal
-/// 0.5–6 cm range). Curl thresholds stay percentages and pass through.
+/// tip distance that used to trip it. The intermediate v3 unit is centimetres
+/// ×10, but the value is converted onward to palm-width units immediately and
+/// clamped to the final legal range (0.1–9.5 palm widths). Curl thresholds
+/// stay percentages and pass through.
 fn migrate_v2_pinch_thresholds(bindings: &mut [[Binding; TARGETS]; HANDS]) {
     for row in bindings.iter_mut().flatten() {
         for c in row.conds.iter_mut().chain(std::iter::once(&mut row.alt)) {
             if matches!(c.kind, 0 | 6 | 7 | 8) {
                 let dist_cm = (1. - c.thresh as f32 / 100.) * 0.65 * LEGACY_PALM_CM;
-                c.thresh = ((dist_cm * 10.).round() as i32).clamp(5, 60);
+                // Straight to the final unit: centimetres → tenths of a palm
+                // width on the 7.5 cm reference palm (÷ palm width × 10).
+                c.thresh = ((dist_cm * 10. / LEGACY_PALM_CM).round() as i32).clamp(1, 95);
             }
         }
     }
 }
 
-/// Brings a deserialized store up to the current schema. Schema v3 = pinch
-/// condition thresholds are centimetres (×10) instead of ramp percentages.
-/// Idempotent: v3 stores pass through untouched, so callers can run it on
-/// every load/import path before validation.
-pub fn migrate_store(store: &mut GestureStore) {
-    if store.version >= 3 {
-        return;
+/// v3 → v4 binding migration: pinch thresholds were centimetres (×10) and
+/// are palm-width units (×10) now. The v3 reference palm was 7.5 cm, so a
+/// stored v3 threshold `t` (tenths of cm) becomes `t / 7.5` tenths of a
+/// palm width: the same physical tip distance in the new units.
+fn migrate_v3_cm_to_palm_widths(bindings: &mut [[Binding; TARGETS]; HANDS]) {
+    for row in bindings.iter_mut().flatten() {
+        for c in row.conds.iter_mut().chain(std::iter::once(&mut row.alt)) {
+            if matches!(c.kind, 0 | 6 | 7 | 8) {
+                c.thresh = ((c.thresh as f32 / LEGACY_PALM_CM).round() as i32).clamp(1, 95);
+            }
+        }
     }
-    migrate_v2_pinch_thresholds(&mut store.bindings);
-    store.version = 3;
+}
+
+/// Brings a deserialized store up to the current schema. Schema v4 = pinch
+/// condition thresholds are palm-width units (×10) instead of centimetres
+/// (v3) or ramp percentages (v2). Idempotent: v4 stores pass through
+/// untouched, so callers can run it on every load/import path before
+/// validation.
+pub fn migrate_store(store: &mut GestureStore) {
+    // The v2 stage already emits final palm-width units, so the v3 centimetre
+    // stage must only run for stores that genuinely stopped at v3.
+    if store.version < 3 {
+        migrate_v2_pinch_thresholds(&mut store.bindings);
+        store.version = 4;
+    } else if store.version < 4 {
+        migrate_v3_cm_to_palm_widths(&mut store.bindings);
+        store.version = 4;
+    }
 }
 
 /// Strips the retired "— built-in" display suffix from a stored custom name.
@@ -472,6 +498,12 @@ fn migrated_custom_name(name: &str) -> String {
 /// OpenGloves / Index-knuckles-class glove drivers. Menu gestures stay
 /// left-only under mirroring.
 pub fn builtin_preset(name: &str) -> Option<GestureStore> {
+    // Built-in pinch trip distance in tenths of a palm width: 0.8 palm
+    // widths. A thumb tip meeting its fingertip reads ~0.3–0.6 palm widths
+    // on the world landmarks, so 0.8 fires on a deliberate approach to a
+    // touching pinch; the old 0.5 cm floor (~0.07 palm widths) sat below
+    // what landmark noise ever reaches and could never trip.
+    const PINCH_TRIP: i32 = 8;
     let pinch = |t: i32| Binding { conds: [Cond::new(0, t), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
     let one = |k: i32, t: i32| Binding { conds: [Cond::new(k, t), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
     let analog = |src: i32| Binding { source: src, ..Binding::unbound() };
@@ -492,13 +524,13 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
         "gesture_controller" => {
             for hand in 0..HANDS {
                 let h = &mut s.bindings[hand];
-                h[0] = pinch(5);
+                h[0] = pinch(PINCH_TRIP);
                 h[1] = one(11, 70);
-                h[2] = one(7, 5);
-                h[3] = one(6, 5);
+                h[2] = one(7, PINCH_TRIP);
+                h[3] = one(6, PINCH_TRIP);
                 h[10] = analog(11);
                 h[11] = analog(1);
-                if hand == 0 { h[12] = one(8, 5); }
+                if hand == 0 { h[12] = one(8, PINCH_TRIP); }
             }
             s.capacitive = true; s.full = false;
         }
@@ -517,9 +549,9 @@ pub fn builtin_preset(name: &str) -> Option<GestureStore> {
                 h[8] = analog(9);
                 h[9] = analog(10);
                 h[5] = one(5, 60);
-                h[2] = pinch(5);
-                h[3] = one(6, 5);
-                if hand == 0 { h[12] = one(8, 5); }
+                h[2] = pinch(PINCH_TRIP);
+                h[3] = one(6, PINCH_TRIP);
+                if hand == 0 { h[12] = one(8, PINCH_TRIP); }
                 for (t, src) in [(20, 5), (21, 1), (22, 2), (23, 3), (24, 4)] { h[t] = analog(src); }
             }
             s.capacitive = true; s.full = false;
@@ -549,10 +581,10 @@ pub struct CustomPreset {
     pub store: GestureStore,
 }
 
-/// Library schema: version 3 = neutral, behavior-describing preset identities
-/// (`full_hand`, `gesture_controller`, `glove_index`) over the v2
-/// app-preset-only world. Version 1/2 files are migrated on load/import:
-/// legacy identities map through `migrated_preset_name`, retired "— built-in"
+/// Library schema: version 4 = neutral, behavior-describing preset identities
+/// (`full_hand`, `gesture_controller`, `glove_index`) over palm-width pinch
+/// thresholds. Version 1/2/3 files are migrated on load/import: legacy
+/// identities map through `migrated_preset_name`, retired "— built-in"
 /// display suffixes are stripped from custom names, entries named after any
 /// built-in are dropped without data loss (their content lives in the
 /// code-defined presets) and capability-state presets are reproduced by the
@@ -565,10 +597,10 @@ pub struct PresetLibrary {
 }
 
 impl Default for PresetLibrary {
-    /// Version 3 from birth so an in-memory fresh library equals what
+    /// Version 4 from birth so an in-memory fresh library equals what
     /// `save_to` persists and `load_from` reads back (restart parity).
     fn default() -> Self {
-        Self { version: 3, presets: Vec::new() }
+        Self { version: 4, presets: Vec::new() }
     }
 }
 
@@ -600,15 +632,15 @@ impl PresetLibrary {
     pub fn load_from(path: &Path) -> PresetLibrary {
         let Ok(raw) = std::fs::read_to_string(path) else { return PresetLibrary::default() };
         match serde_json::from_str::<PresetLibrary>(&raw) {
-            Ok(mut lib) if lib.version <= 3 => {
+            Ok(mut lib) if lib.version <= 4 => {
                 if lib.version < 3 { lib.presets = migrate_legacy_presets(lib.presets); }
-                // Entries saved before schema v3 carry v2 stores (pinch
-                // thresholds as ramp percentages); migrate in place so they
-                // validate instead of being silently dropped.
+                // Entries saved before schema v4 carry older stores (pinch
+                // thresholds as ramp percentages or centimetres); migrate in
+                // place so they validate instead of being silently dropped.
                 for preset in &mut lib.presets {
                     migrate_store(&mut preset.store);
                 }
-                lib.version = 3;
+                lib.version = 4;
                 lib.retain_valid();
                 lib
             }
@@ -624,7 +656,7 @@ impl PresetLibrary {
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
-        let mut lib = self.clone(); lib.version = 3; lib.retain_valid();
+        let mut lib = self.clone(); lib.version = 4; lib.retain_valid();
         let text = serde_json::to_vec_pretty(&lib)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         atomic_write(path, &text)
@@ -657,7 +689,7 @@ impl PresetLibrary {
     /// currently applied store (so a tweaked built-in can travel to another
     /// machine). Atomic replacement; returns the entry count.
     pub fn export_to(&self, extra: Option<&GestureStore>, path: &Path) -> std::io::Result<usize> {
-        let mut out = PresetLibrary { version: 3, presets: self.presets.clone() };
+        let mut out = PresetLibrary { version: 4, presets: self.presets.clone() };
         if let Some(store) = extra {
             if out.presets.iter().all(|p| p.name != store.preset) {
                 out.presets.push(CustomPreset { name: store.preset.clone(), store: store.clone() });
@@ -680,7 +712,7 @@ impl PresetLibrary {
     pub fn import_from(&mut self, path: &Path) -> Result<(usize, usize), String> {
         let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let lib: PresetLibrary = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        if lib.version > 3 { return Err("unsupported preset schema".into()); }
+        if lib.version > 4 { return Err("unsupported preset schema".into()); }
         // Pre-v3 transfer files are migrated (legacy preset identities
         // collapse into the current presets / capability toggles); v3 passes
         // through.
@@ -747,7 +779,7 @@ mod tests {
             }
         }
         // Left pinky pinch → system click; right system never bound.
-        assert_eq!(s.bindings[0][12].conds[0], Cond::new(8, 5));
+        assert_eq!(s.bindings[0][12].conds[0], Cond::new(8, 8));
         assert!(!s.bindings[1][12].is_bound());
         assert_eq!(s, builtin_preset("full_hand").unwrap());
     }
@@ -756,11 +788,11 @@ mod tests {
     fn summary_formats_unbound_pinch_and_multi_cond() {
         let mut s = GestureStore::defaults();
         // Defaults bind only system + curls; seed the summary fixtures.
-        s.set_binding(0, 0, [0, -1, -1, -1, -1], [15, 70, 70, 70, 70]);
+        s.set_binding(0, 0, [0, -1, -1, -1, -1], [8, 70, 70, 70, 70]);
         s.set_binding(0, 1, [1, 2, 3, 4, -1], [70, 70, 70, 70, 70]);
         s.set_binding(0, 3, [2, -1, -1, -1, -1], [70, 70, 70, 70, 70]);
         assert_eq!(s.summary(0, 4), "unbound");
-        assert_eq!(s.summary(0, 0), "Pinch ≤ 1.5 cm");
+        assert_eq!(s.summary(0, 0), "Pinch ≤ 0.8 palm widths");
         assert_eq!(s.summary(0, 1), "Index ≥ 70% + …");
         assert_eq!(s.summary(0, 3), "Middle ≥ 70%");
         // Custom threshold, single clause.
@@ -867,25 +899,27 @@ mod tests {
     }
 
     #[test]
-    fn v2_stores_migrate_pinch_thresholds_to_centimetres() {
+    fn v2_stores_migrate_pinch_thresholds_to_palm_widths() {
         // A v2 store (pinch thresholds as ramp percentages) loads migrated:
-        // version bumps to 3 and every pinch condition maps to the tip
-        // distance that used to trip it, while curl thresholds pass through.
+        // version bumps to 4 and every pinch condition maps through the v3
+        // centimetre stage to palm-width units, while curl thresholds pass
+        // through.
         let path = tmp_path("v2-pinch");
         let mut old = builtin_preset("gesture_controller").unwrap();
         old.version = 2;
-        // Write true v2 pinch percentages (the preset itself carries v3 cm).
+        // Write true v2 pinch percentages (the preset itself carries v4).
         old.bindings[0][0].conds[0] = Cond::new(0, 70);
         old.bindings[0][2].conds[0] = Cond::new(7, 70);
         old.bindings[0][3].conds[0] = Cond::new(6, 70);
         old.bindings[0][12].conds[0] = Cond::new(8, 70);
         std::fs::write(&path, serde_json::to_string(&old).unwrap()).expect("write v2 store");
         let loaded = GestureStore::load_from(&path);
-        assert_eq!(loaded.version, 3);
-        // 70% of the old 0.65-palm ramp ≈ 1.46 cm on the 7.5 cm reference palm.
-        assert_eq!(loaded.bindings[0][0].conds[0], Cond::new(0, 15));
-        assert_eq!(loaded.bindings[0][2].conds[0], Cond::new(7, 15));
-        assert_eq!(loaded.bindings[0][12].conds[0], Cond::new(8, 15));
+        assert_eq!(loaded.version, 4);
+        // 70% of the old 0.65-palm ramp ≈ 1.46 cm ≈ 0.2 palm widths on the
+        // 7.5 cm reference palm (stored ×10).
+        assert_eq!(loaded.bindings[0][0].conds[0], Cond::new(0, 2));
+        assert_eq!(loaded.bindings[0][2].conds[0], Cond::new(7, 2));
+        assert_eq!(loaded.bindings[0][12].conds[0], Cond::new(8, 2));
         // Curl conditions keep their percentages.
         assert_eq!(loaded.bindings[0][1].conds[0], Cond::new(11, 70));
         // Saved pinch percentages at the extremes clamp into the legal range.
@@ -896,9 +930,9 @@ mod tests {
         extreme.bindings[0][2] = Binding { conds: [Cond::new(7, 95), Cond::OFF, Cond::OFF, Cond::OFF], ..Binding::unbound() };
         std::fs::write(&path2, serde_json::to_string(&extreme).unwrap()).expect("write v2 extremes");
         let loaded = GestureStore::load_from(&path2);
-        assert_eq!(loaded.bindings[0][12].conds[0], Cond::new(8, 46), "5% was nearly 4.6 cm apart");
-        assert_eq!(loaded.bindings[0][2].conds[0], Cond::new(7, 5), "95% was a touching pinch");
-        // The migrated store round-trips as v3.
+        assert_eq!(loaded.bindings[0][12].conds[0], Cond::new(8, 6), "5% was nearly 4.6 cm ≈ 0.6 palm widths");
+        assert_eq!(loaded.bindings[0][2].conds[0], Cond::new(7, 1), "95% was a touching pinch, clamped to the floor");
+        // The migrated store round-trips as v4.
         let path3 = tmp_path("v2-pinch-roundtrip");
         loaded.save_to(&path3).expect("save migrated");
         assert_eq!(GestureStore::load_from(&path3), loaded);
@@ -906,24 +940,43 @@ mod tests {
     }
 
     #[test]
-    fn preset_library_entries_with_v2_stores_migrate_instead_of_dropping() {
-        // A v3 library saved before the pinch-distance schema carries v2
-        // stores; loading migrates each entry so it survives retain_valid.
+    fn v3_stores_migrate_cm_pinch_thresholds_to_palm_widths() {
+        // A v3 store (pinch thresholds as centimetres ×10) loads migrated:
+        // the same physical tip distance expressed in tenths of a palm width
+        // on the 7.5 cm reference palm (15 tenths-cm = 1.5 cm = 2.0 widths).
+        let path = tmp_path("v3-pinch");
+        let mut old = builtin_preset("gesture_controller").unwrap();
+        old.version = 3;
+        old.bindings[0][0].conds[0] = Cond::new(0, 15);
+        old.bindings[0][12].conds[0] = Cond::new(8, 5);
+        std::fs::write(&path, serde_json::to_string(&old).unwrap()).expect("write v3 store");
+        let loaded = GestureStore::load_from(&path);
+        assert_eq!(loaded.version, 4);
+        assert_eq!(loaded.bindings[0][0].conds[0], Cond::new(0, 2));
+        assert_eq!(loaded.bindings[0][12].conds[0], Cond::new(8, 1), "0.5 cm ≈ 0.7 palm widths, clamped to the floor");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn preset_library_entries_with_old_stores_migrate_instead_of_dropping() {
+        // A v4 library saved before the palm-width schema carries v2 stores;
+        // loading migrates each entry so it survives retain_valid.
         let path = tmp_path("library-v2-stores");
         let mut custom = builtin_preset("gesture_controller").unwrap();
         custom.preset = "my pinches".into();
         custom.version = 2;
-        // A true v2 percentage: migrates to the 1.5 cm-equivalent distance.
+        // A true v2 percentage: migrates to the 2.0-palm-width-equivalent
+        // distance.
         custom.bindings[0][0].conds[0] = Cond::new(0, 70);
-        let v3 = format!(
-            r#"{{"version":3,"presets":[{{"name":"my pinches","store":{}}}]}}"#,
+        let v2 = format!(
+            r#"{{"version":4,"presets":[{{"name":"my pinches","store":{}}}]}}"#,
             serde_json::to_string(&custom).unwrap(),
         );
-        std::fs::write(&path, v3).expect("write library");
+        std::fs::write(&path, v2).expect("write library");
         let lib = PresetLibrary::load_from(&path);
         let got = lib.get("my pinches").expect("v2 store entry survives");
-        assert_eq!(got.version, 3);
-        assert_eq!(got.bindings[0][0].conds[0], Cond::new(0, 15));
+        assert_eq!(got.version, 4);
+        assert_eq!(got.bindings[0][0].conds[0], Cond::new(0, 2));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -940,13 +993,13 @@ mod tests {
         // grip, A ring pinch, B middle pinch, left system pinky pinch, analog
         // index curl -> trigger value, finger-min -> grip force, curls on.
         let base = builtin_preset("gesture_controller").unwrap();
-        assert_eq!(base.bindings[0][0].conds[0], Cond::new(0, 5));
+        assert_eq!(base.bindings[0][0].conds[0], Cond::new(0, 8));
         assert_eq!(base.bindings[0][1].conds[0], Cond::new(11, 70));
-        assert_eq!(base.bindings[0][2].conds[0], Cond::new(7, 5));
-        assert_eq!(base.bindings[0][3].conds[0], Cond::new(6, 5));
+        assert_eq!(base.bindings[0][2].conds[0], Cond::new(7, 8));
+        assert_eq!(base.bindings[0][3].conds[0], Cond::new(6, 8));
         assert_eq!(base.bindings[0][10].source, 11);
         assert_eq!(base.bindings[0][11].source, 1);
-        assert_eq!(base.bindings[0][12].conds[0], Cond::new(8, 5));
+        assert_eq!(base.bindings[0][12].conds[0], Cond::new(8, 8));
         assert!(!base.bindings[1][12].is_bound());
         assert!(base.capacitive && !base.full);
 
@@ -1018,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn preset_library_legacy_files_and_transfers_migrate_to_v3() {
+    fn preset_library_legacy_files_and_transfers_migrate_to_v4() {
         // A v1 library file (with the old suppress field present) migrates:
         // legacy builtin-named entries collapse into the code-defined
         // presets, customs pass through (retired display suffixes stripped).
@@ -1039,7 +1092,7 @@ mod tests {
         );
         std::fs::write(&path, v1).expect("write v1 library");
         let lib = PresetLibrary::load_from(&path);
-        assert_eq!(lib.version, 3);
+        assert_eq!(lib.version, 4);
         assert_eq!(lib.presets.len(), 1, "legacy builtin-named entries collapse, customs survive");
         assert_eq!(lib.get("glove tune"), Some(custom.clone()));
         assert!(lib.get("glove tune — built-in").is_none(), "display suffix stripped");
@@ -1066,19 +1119,20 @@ mod tests {
         assert!(target.get("alvr_style").is_none() && target.get("default").is_none());
         let _ = std::fs::remove_file(&export_path);
 
-        // A v2-era library file migrates in place; the v3 result round-trips
+        // A v2-era library file migrates in place; the v4 result round-trips
         // stably and never resurrects legacy names. The file is built the
         // way a real v2 save looked: library version 2 and stores that carry
         // version 2 with pinch thresholds as ramp PERCENTAGES (a blind
-        // version-string rewrite of a v3 file would fabricate an impossible
-        // "v2" store with cm thresholds, which double-migrates by design).
+        // version-string rewrite of a v4 file would fabricate an impossible
+        // "v2" store with palm-width thresholds, which double-migrates by
+        // design).
         let path = tmp_path("library-v2");
         let mut lib = PresetLibrary::default();
         let mut pct_store = builtin_preset("glove_index").unwrap();
         pct_store.preset = "glove tune".into();
         // True v2 content: every pinch condition is a ramp percentage. The
         // version downgrade happens on the serialized doc below (upsert
-        // validates the current schema, so the in-memory store stays v3).
+        // validates the current schema, so the in-memory store stays v4).
         pct_store.bindings[0][0].conds[0] = Cond::new(0, 70);
         pct_store.bindings[0][2].conds[0] = Cond::new(7, 70);
         pct_store.bindings[0][3].conds[0] = Cond::new(6, 70);
@@ -1091,15 +1145,15 @@ mod tests {
         doc["presets"][0]["store"]["version"] = serde_json::json!(2);
         std::fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap()).expect("write v2 library");
         let migrated = PresetLibrary::load_from(&path);
-        assert_eq!(migrated.version, 3);
+        assert_eq!(migrated.version, 4);
         let got = migrated.get("glove tune").expect("entry survives the v2 migration");
-        assert_eq!(got.version, 3);
+        assert_eq!(got.version, 4);
         for (t, kind) in [(0, 0), (2, 7), (3, 6), (12, 8)] {
-            assert_eq!(got.bindings[0][t].conds[0], Cond::new(kind, 15), "70% ramp maps to 1.5 cm");
+            assert_eq!(got.bindings[0][t].conds[0], Cond::new(kind, 2), "70% ramp maps to 0.2 palm widths");
         }
         let roundtrip = tmp_path("library-v2-roundtrip");
         migrated.save_to(&roundtrip).expect("save migrated");
-        assert_eq!(PresetLibrary::load_from(&roundtrip), migrated, "v3 roundtrip is stable");
+        assert_eq!(PresetLibrary::load_from(&roundtrip), migrated, "v4 roundtrip is stable");
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&roundtrip);
     }
