@@ -27,7 +27,10 @@ fn sanitized_replay_through_production_slots_gestures_and_packets() {
             for _ in 0..f.repeat {
                 let (tracked,_)=slots.update(&[detection.clone()]);
                 let obs=tracked.iter().find(|h|h.hand_id==0)
-                    .and_then(|h|Observation::from_frame(&h.world_landmarks,&h.landmarks,4./3.));
+                    // The fixture carries no depth channel: evaluate at the
+                    // nominal 0.5 m anchor, the camera loop's own fallback
+                    // when no filtered depth exists for the frame.
+                    .and_then(|h|Observation::from_frame(&h.world_landmarks,&h.landmarks,4./3.,0.5));
                 let out=evaluator.evaluate(&store,0,obs,time);time+=33;
                 assert_eq!(out.buttons,0);
                 assert!(out.encode().is_some(),"{} must produce a valid driver packet",f.label);
