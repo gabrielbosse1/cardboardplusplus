@@ -171,6 +171,41 @@ are engineering safeguards, not measured physiological limits or validated
 performance figures. Whole-hand tracking loss continues using the driver's
 existing expiry behavior.
 
+Two further gates decide whether a frame's fit is allowed to move the
+filter at all (they reject the measurement; they never invent one):
+
+- **Shape plausibility.** A measurement is discarded unless the world shape
+  it came from is a plausible hand: palm width in 0.015-0.16 m, wrist to
+  middle MCP in 0.03-0.16 m, at least 9 of the 12 rigid finger segments in a
+  per-segment window (absolute floor 4 mm so a collapsed/occluded joint
+  cannot count, ceiling min(0.12, 3x palm width) so an exploded palm row
+  cannot), and the wrist-to-MCP / palm-width ratio in 0.05-3. These bounds
+  were checked against the recorded live frames before being fixed; an
+  implausible shape previously produced a single-frame depth spike that
+  teleported the controller toward the head.
+- **Image-area corroboration and jump hold.** The hand's aspect-corrected
+  image bounding box (at least 12 of 21 landmarks inside the frame) is the
+  independent size cue: a candidate depth more than 2.5x away from the
+  area-implied size is vetoed unless the area itself is unreliable (outside
+  a 1/1.6-1.6 window around the current size, where edge-on foreshortening
+  legitimately shrinks the box). A candidate that survives the veto but
+  differs by more than 20% from the current value must stay
+  self-consistent (within 15%) for `clamp(ceil(rel/0.15), 1..6)` frames
+  before it is accepted, and accepted jumps are rate-limited to 3 m/s. A
+  transient bad estimate therefore holds the previous depth instead of
+  following it.
+
+The filter's `update` takes the measurement, the monotonic timestamp and the
+image area together, and advances exactly once per tracked hand per frame.
+Both consumers of depth read the same result for that frame: the skeleton's
+wrist anchor in `net/camera.rs` and the metric pinch evaluation in
+`input_eval::Observation::from_frame`, which back-projects both pinch tips'
+own image rays at that filtered depth (plus each tip's world-z offset) to
+measure the thumb-to-fingertip gap in real centimetres. When no valid depth
+exists the pinch falls back to the world-landmark gap and the anchor uses
+the nominal 0.50 m. The per-frame sharing matters: running the filter twice
+per frame would double its hold/jump state machine.
+
 ## Anthropometry and sources
 
 * [MediaPipe Hands](https://mediapipe.readthedocs.io/en/latest/solutions/hands.html):
@@ -230,12 +265,17 @@ environment limitations.
 
 ### Checks run in this environment
 
-* `scripts/test-hand-depth-standalone.sh`: **86 passed**, one unrelated
-  `input_eval`-dependent test deliberately skipped. This uses the real Rust
-  depth/slot/bone modules with small mock landmark types, not a built bridge or
-  live transport. Rust compiler was provisioned separately because this image
-  did not include one. The new pipeline test exercises Rust skeleton packet
-  serialization and wrist reconstruction, not a running SteamVR process.
+* `scripts/test-hand-depth-standalone.sh`: **146 passed, 0 failed, 0
+  skipped**. This compiles the real Rust depth/orientation/slot/bone,
+  gesture-binding and input-evaluator modules without Cargo: `gestures` and
+  `controller_input` are compiled from copies with their test modules
+  removed (those exercise serde persistence, which needs crates.io), and
+  minimal serde/serde_json shims stand in for the derives — nothing under
+  test serializes at runtime. Small mock landmark types stand in for the
+  sidecar wire types; this is not a built bridge or live transport. Rust
+  compiler was provisioned separately because this image did not include
+  one. The pipeline test exercises Rust skeleton packet serialization and
+  wrist reconstruction, not a running SteamVR process.
 * `g++ -std=c++17 -O2 -Idriver_cardboardplusplus/include
   -Idriver_cardboardplusplus/tests driver_cardboardplusplus/tests/test_wire_protocol.cpp ...`:
   **passed**, including controller/Full `/pose/raw` and skeleton checks.

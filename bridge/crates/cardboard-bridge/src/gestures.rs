@@ -13,7 +13,8 @@ pub const TARGETS: usize = 25;
 /// tenths of a centimetre (storage 5..95; the editor offers 0.5–6.0 cm in
 /// 0.5 cm steps) between the thumb tip and that fingertip — the condition
 /// trips while the tips are closer than it, and releases at the distance plus
-/// the hysteresis margin.
+/// `Binding::hysteresis` percent of it (0-50), so the jitter band scales
+/// with the configured pinch distance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cond {
     pub kind: i32,
@@ -33,6 +34,8 @@ impl Cond {
 pub struct Binding {
     pub conds: [Cond; 4],
     pub alt: Cond,
+    /// Percent (0-50) above a pinch trip distance at which the row releases;
+    /// see `Cond`. Curl rows ignore it (they release at the trip line).
     pub hysteresis: i32,
     pub debounce_ms: u32,
     pub edge: bool,

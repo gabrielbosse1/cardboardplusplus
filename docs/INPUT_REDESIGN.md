@@ -111,10 +111,15 @@ Features contain five curls and four thumb-to-fingertip pinch strengths,
 normalized to [0,1], with confidence/validity. The evaluator retains the current
 four-AND plus one-OR condition model, extends pinch selection and thumb curl,
 and adds separate on/off thresholds, debounce and analog source mappings.
-Pinch conditions are thumb-tip-to-fingertip DISTANCES in tenths of a
-centimetre (they trip while the tips are closer than the threshold; release
-adds the hysteresis margin); curl conditions are 0-100% strengths with a
-smoothstep response that snaps noise to 0% and deliberate poses to 100%.
+Pinch conditions are thumb-tip-to-fingertip DISTANCES in centimetres,
+measured honestly: both tips' image rays are back-projected at the frame's
+filtered wrist depth (the model's hand-centred world gap is only a validity
+probe and a fallback when no depth exists), so the evaluated number is real
+geometry rather than the model's uncalibrated shape scale. They trip while
+the tips are closer than the threshold; release adds `hysteresis` percent
+(0-50) of the trip distance, so the jitter band scales with the configured
+distance instead of a fixed tenth. Curl conditions are 0-100% strengths with
+a smoothstep response that snaps noise to 0% and deliberate poses to 100%.
 Validate off <= on, finite numbers and deadzones < 1. Analog outputs use
 normalized, deadzone-remapped values, with signed ranges only for X/Y.
 A false/unbound main clause group cannot accidentally become an always-true

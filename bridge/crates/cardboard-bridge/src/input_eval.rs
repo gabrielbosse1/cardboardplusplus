@@ -39,14 +39,37 @@ fn pinch_slot(kind: i32) -> usize {
         _ => 0,
     }
 }
+/// Plausible length window (metres) for one rigid segment of a hand whose
+/// palm width is `scale`: an absolute floor catches collapsed joints (a
+/// fingertip parked on the previous landmark while occluded), the relative
+/// bounds catch a palm row that collapsed or exploded against otherwise
+/// normal phalanges. Both recorded live frames sit inside every bound; a
+/// collapsed finger then reports `PINCH_UNMEASURED_CM` instead of a
+/// distance that would trip on garbage.
+fn segment_window(scale: f32) -> (f32, f32) {
+    (0.004f32.max(0.02 * scale), 0.12f32.min(3.0 * scale))
+}
+fn segment_in_window(p: &[Landmark;21], a: usize, b: usize, scale: f32) -> bool {
+    let dx = p[b].x - p[a].x;
+    let dy = p[b].y - p[a].y;
+    let dz = p[b].z - p[a].z;
+    let n = (dx * dx + dy * dy + dz * dz).sqrt();
+    let (floor, ceil) = segment_window(scale);
+    n.is_finite() && n >= floor && n <= ceil
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Observation {
     pub sources: [f32; 12],
-    /// Thumb-tip to fingertip distance per finger in centimetres, measured on
-    /// the world (metric) landmarks; `PINCH_UNMEASURED_CM` when that finger
-    /// is collapsed and cannot pinch. Pinch CONDITIONS compare these distances
-    /// (thresholds are stored in tenths of a cm); pinch SOURCES (analog rows,
-    /// joystick clutch) stay the 0..1 strength ramp.
+    /// Thumb-tip to fingertip distance per finger in centimetres.
+    /// `Observation::from_landmarks` fills it from the world landmarks (a
+    /// validity probe and fallback); `Observation::from_frame` replaces it
+    /// with the metric back-projection of the two tips' own image rays at the
+    /// filtered wrist depth, so the evaluated gap is real geometry rather
+    /// than the model's hand-centred shape. `PINCH_UNMEASURED_CM` marks a
+    /// collapsed finger that cannot pinch. Pinch CONDITIONS compare these
+    /// distances (thresholds are stored in tenths of a cm); pinch SOURCES
+    /// (analog rows, joystick clutch) stay the 0..1 strength ramp.
     pub pinch_cm: [f32; 4],
     /// Aspect-corrected image palm center (x right, y up), and projected
     /// palm span. World landmarks are hand-centered, so cannot supply travel.
@@ -61,11 +84,10 @@ impl Observation {
         if !scale.is_finite() || scale < 0.005 { return None; }
         let mut s = [0.;12];
         let mut pinch_cm = [PINCH_UNMEASURED_CM; 4];
-        // Conservative per-segment sanity bounds in palm-width units. A
+        // Conservative per-segment sanity bounds (see `segment_window`). A
         // collapsed/occluded finger must release its own sources, not disable
-        // an unrelated finger. Two palm widths is beyond a plausible phalanx;
-        // 2.5% rejects effectively coincident points without needing tip curl.
-        let segment_ok = |a:usize,b:usize| (0.025..=2.0).contains(&(len(v(a,b))/scale));
+        // an unrelated finger.
+        let segment_ok = |a:usize,b:usize| segment_in_window(p, a, b, scale);
         let thumb_ok = (1..4).all(|j|segment_ok(j,j+1));
         for (source,base) in [(0,5),(6,9),(7,13),(8,17)] {
             if thumb_ok && (base..base+3).all(|j|segment_ok(j,j+1)) {
@@ -99,7 +121,7 @@ impl Observation {
         Some(Self { sources:s, pinch_cm, palm: None })
     }
 
-    pub fn from_frame(world: &[Landmark;21], image: &[Landmark;21], aspect: f32) -> Option<Self> {
+    pub fn from_frame(world: &[Landmark;21], image: &[Landmark;21], aspect: f32, depth: f32) -> Option<Self> {
         let mut obs = Self::from_landmarks(world)?;
         if !aspect.is_finite() || aspect <= 0. || image.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) { return None; }
         let span = |a:usize,b:usize| ((aspect*(image[a].x-image[b].x)).powi(2)+(image[a].y-image[b].y).powi(2)).sqrt();
@@ -109,6 +131,38 @@ impl Observation {
         for i in [0,5,9,13,17] { center[0] += aspect*image[i].x/5.; center[1] -= image[i].y/5.; }
         if center.iter().any(|v|!v.is_finite()) {return None;}
         obs.palm = Some((center,scale));
+        // Metric pinch. MediaPipe world landmarks are a hand-centred shape in
+        // an uncalibrated model scale, so tip distance there is not a
+        // trustworthy centimetre measure no matter what threshold it is
+        // compared against. The image landmarks ARE perspective rays: back-
+        // project each tip along its own ray at that tip's own depth (the
+        // filtered wrist depth plus the tip's world-z offset) and measure the
+        // gap between the two 3D points. The tips' separation is then real
+        // geometry — image space decides where the tips are, the depth filter
+        // supplies the scale — and the strength ramp uses the same metric gap
+        // over the metric palm span, so conditions and analog rows agree.
+        if depth.is_finite() && (0.05..=5.0).contains(&depth) {
+            let k = crate::hand_depth::Intrinsics::LEGACY;
+            let wv = |a:usize,b:usize| [world[b].x-world[a].x,world[b].y-world[a].y,world[b].z-world[a].z];
+            let wlen = |a:[f32;3]| a.iter().map(|x|x*x).sum::<f32>().sqrt();
+            let palm_span = wlen(wv(5,17));
+            let ray = |i:usize| -> Option<[f32;3]> {
+                if !image[i].x.is_finite() || !image[i].y.is_finite() { return None; }
+                let d = depth + (world[i].z - world[0].z);
+                if d < 0.05 { return None; }
+                Some([(image[i].x - k.cx) / k.fx * d, (image[i].y - k.cy) / k.fy * d, d])
+            };
+            for (source,base) in [(0,5),(6,9),(7,13),(8,17)] {
+                // The world pass already gated this finger's chain with the
+                // same window; an unmeasurable slot stays unmeasurable.
+                if obs.pinch_cm[pinch_slot(source as i32)] >= PINCH_UNMEASURED_CM { continue; }
+                let (Some(thumb), Some(tip)) = (ray(4), ray(base+3)) else { continue };
+                let gap = (0..3).map(|i| (thumb[i]-tip[i]).powi(2)).sum::<f32>().sqrt();
+                if !gap.is_finite() || palm_span <= 0. { continue; }
+                obs.pinch_cm[pinch_slot(source as i32)] = gap * 100.;
+                obs.sources[source] = smoothstep(1. - gap / (palm_span * PINCH_RAMP));
+            }
+        }
         Some(obs)
     }
 }
@@ -201,12 +255,17 @@ impl Evaluator {
                 // `thresh` is a percentage that trips above the threshold and
                 // releases below it minus the hysteresis margin.
                 let met = if matches!(c.kind, 0 | 6 | 7 | 8) {
+                    // Pinch `thresh` is tenths of a centimetre; the release
+                    // line sits `hysteresis` percent above the trip line
+                    // (0-50), so jitter around the threshold cannot chatter
+                    // the row and the gap is proportional to the configured
+                    // distance instead of a fixed tenth.
                     let release = if row.clauses[i] {
-                        (c.thresh + binding.hysteresis.min(1)).min(200)
+                        c.thresh as f32 * (1. + binding.hysteresis as f32 / 100.) / 10.
                     } else {
-                        c.thresh
+                        c.thresh as f32 / 10.
                     };
-                    obs.pinch_cm[pinch_slot(c.kind)] <= release as f32 / 10.
+                    obs.pinch_cm[pinch_slot(c.kind)] <= release
                 } else {
                     let value=if (0..12).contains(&c.kind) {obs.sources[c.kind as usize]}else{0.};
                     let threshold=if row.clauses[i] { (c.thresh-binding.hysteresis).max(1) }else{c.thresh} as f32/100.;
@@ -252,9 +311,9 @@ mod tests {
     fn obs(x:f32)->Option<Observation> {Some(Observation{sources:[x;12], ..Observation::default()})}
     #[test] fn and_or_hysteresis_debounce_edge_and_rearm() {
         let mut s=GestureStore::defaults();
-        // Index curl (kind 1): the obs() helper feeds uniform strengths, and
-        // pinch conditions are distances (the helper leaves them unmeasured),
-        // so the mechanical tests run on a curl condition.
+        // Index curl (kind 1): the obs() helper feeds uniform strengths but
+        // leaves pinch distances at the default 0 cm (always "pinched"), so
+        // the mechanical tests run on a curl condition.
         s.bindings[0][0]=Binding{conds:[Cond::new(1,70),Cond::OFF,Cond::OFF,Cond::OFF],..Binding::unbound()};
         let b=&mut s.bindings[0][0]; b.debounce_ms=10;b.hysteresis=20;
         let mut e=Evaluator::new(1);
@@ -276,7 +335,8 @@ mod tests {
     #[test] fn every_leaf_encodes_and_udp_delivers() {
         let mut s=GestureStore::defaults();
         // Curl condition (kind 1) for the same reason as the mechanical test
-        // above: obs() feeds uniform strengths and unmeasured pinch distances.
+        // above: obs() feeds uniform strengths and default (0 cm) pinch
+        // distances.
         for b in &mut s.bindings[0] {*b=Binding{conds:[Cond::new(1,70),Cond::OFF,Cond::OFF,Cond::OFF],debounce_ms:0,..Binding::unbound()};}
         let mut e=Evaluator::new(42); e.evaluate(&s,0,obs(0.),0);
         let p=e.evaluate(&s,0,obs(1.),1);
@@ -297,15 +357,16 @@ mod tests {
         assert_eq!(mapped[6],mapped[7]);
     }
 
-    #[test] fn pinch_uses_tip_distance_with_tenth_cm_release_hysteresis() {
+    #[test] fn pinch_release_hysteresis_is_percent_of_the_trip_distance() {
         let mut s=GestureStore::defaults();
+        // Trip at 1.0 cm, release at 1.0 * 1.15 = 1.15 cm.
         s.bindings[0][0]=Binding{conds:[Cond::new(0,10),Cond::OFF,Cond::OFF,Cond::OFF],hysteresis:15,debounce_ms:0,..Binding::unbound()};
         let make=|cm:f32|Some(Observation{pinch_cm:[cm,100.,100.,100.],..Observation::default()});
         let mut e=Evaluator::new(4);
         assert_eq!(e.evaluate(&s,0,make(2.),0).buttons & 4,0); // arms open
         assert_ne!(e.evaluate(&s,0,make(1.),1).buttons & 4,0); // activation boundary inclusive
-        assert_ne!(e.evaluate(&s,0,make(1.1),2).buttons & 4,0); // +0.1 cm holds
-        assert_eq!(e.evaluate(&s,0,make(1.101),3).buttons & 4,0); // then releases
+        assert_ne!(e.evaluate(&s,0,make(1.15),2).buttons & 4,0); // full margin holds
+        assert_eq!(e.evaluate(&s,0,make(1.151),3).buttons & 4,0); // then releases
     }
 
     #[test] fn knuckles_leaf_shapes_curl_without_mutating_source_or_other_curl_rows() {
@@ -603,7 +664,7 @@ mod fixture_tests {
 
     fn frame(world:&[Landmark;21], dx:f32,dy:f32, size:f32)->Option<Observation> {
         let image=world.map(|p|Landmark{x:0.5+(p.x*size+dx)/(4./3.),y:0.5-p.y*size-dy,z:0.});
-        Observation::from_frame(world,&image,4./3.)
+        Observation::from_frame(world,&image,4./3.,0.5)
     }
     fn stick_store()->GestureStore {
         let mut s=GestureStore::defaults();
@@ -718,10 +779,10 @@ mod fixture_tests {
 
     #[test]
     fn selected_tip_pinches_hold_through_landmark_jitter_at_all_rotations() {
-        // Pinch conditions are centimetre distances now, so the jitter band is
-        // absolute: trip at 1.5 cm, hold while the tips stay within 2.5 cm
-        // (1.5 + 1.0 hysteresis), release beyond it — through any in-plane
-        // rotation of the hand.
+        // Pinch conditions are centimetre distances, so the jitter band is
+        // absolute: trip at 1.5 cm, hold while the tips stay within 1.65 cm
+        // (10% hysteresis over the trip distance), release beyond it —
+        // through any in-plane rotation of the hand.
         for (tip,source) in [(8,0),(12,6),(16,7),(20,8)] {
             for angle in [0f32,1.2,3.1] {
                 let pose=|distance_cm:f32| {
@@ -749,14 +810,58 @@ mod fixture_tests {
     }
 
     #[test]
+    fn frame_pinch_measures_the_image_tips_not_the_world_shape() {
+        let k = crate::hand_depth::Intrinsics::LEGACY;
+        let depth = 0.5f32;
+        // Consistent pair: image generated by projecting the world tips with
+        // the same intrinsics the back-projection uses, so the evaluated gap
+        // must equal the true 3 cm separation.
+        let mut world = open_hand();
+        world[4] = Landmark{x:0.01,y:0.05,z:0.02,..world[4]};
+        world[8] = Landmark{x:0.04,y:0.05,z:0.02,..world[8]};
+        let image = std::array::from_fn(|i| {
+            let d = depth + world[i].z;
+            Landmark{x:k.cx+k.fx*world[i].x/d, y:k.cy+k.fy*world[i].y/d, z:0.}
+        });
+        let obs = Observation::from_frame(&world,&image,16./9.,depth).unwrap();
+        assert!((obs.pinch_cm[0]-3.0).abs()<0.05,
+            "projected tips must evaluate to the true 3 cm gap, got {}",obs.pinch_cm[0]);
+        // Divergent pair: the world shape says the tips are 5 cm apart while
+        // the image draws them nearly touching. The evaluated distance must
+        // follow the image rays — the world-only number would be a lie.
+        let mut apart = open_hand();
+        apart[4] = Landmark{x:0.01,y:0.05,z:0.02,..apart[4]};
+        apart[8] = Landmark{x:0.06,y:0.05,z:0.02,..apart[8]};
+        let mut near = image.clone();
+        near[8] = Landmark{x:k.cx+k.fx*0.015/(depth+apart[8].z), y:k.cy+k.fy*0.05/(depth+apart[8].z), z:0.};
+        let obs = Observation::from_frame(&apart,&near,16./9.,depth).unwrap();
+        assert!(obs.pinch_cm[0]<2.0,
+            "image geometry must decide the gap, got {} cm (world says 5)",obs.pinch_cm[0]);
+        // Without a usable depth the metric path is skipped and the world
+        // value from the validity pass remains as the fallback.
+        let obs = Observation::from_frame(&apart,&near,16./9.,f32::NAN).unwrap();
+        assert!((obs.pinch_cm[0]-5.0).abs()<0.3,
+            "no depth must fall back to the world gap, got {}",obs.pinch_cm[0]);
+        // The strength ramp reads the same metric gap: nearly touching in the
+        // image means a strong pinch even though the world shape disagrees.
+        assert!(obs.sources[0] < 0.2, "fallback strength follows the world gap");
+        let strong = Observation::from_frame(&apart,&near,16./9.,depth).unwrap();
+        assert!(strong.sources[0] > 0.8, "metric strength follows the image gap");
+    }
+
+    #[test]
     fn default_glove_clutch_does_not_steal_existing_middle_pinch_button() {
         let s=crate::gestures::builtin_preset("glove_index").unwrap();
         assert_eq!(s.joystick.clutch,7,"ring pinch leaves glove A/index and B/middle intact");
         let mut e=Evaluator::new(1);
         e.evaluate(&s,0,frame(&open_hand(),0.,0.,1.),0);
         e.evaluate(&s,0,frame(&open_hand(),0.,0.,1.),66);
-        e.evaluate(&s,0,frame(&middle_pinched(),0.,0.,1.),99);
-        assert_ne!(e.evaluate(&s,0,frame(&middle_pinched(),0.,0.,1.),132).buttons & (1<<7),0);
+        // The glove's trip line is 0.5 cm; pinch clearly past it so the
+        // metric reading has margin instead of landing on the threshold.
+        let mut deep=middle_pinched();
+        deep[4].z-=0.0015;
+        e.evaluate(&s,0,frame(&deep,0.,0.,1.),99);
+        assert_ne!(e.evaluate(&s,0,frame(&deep,0.,0.,1.),132).buttons & (1<<7),0);
     }
 
 }

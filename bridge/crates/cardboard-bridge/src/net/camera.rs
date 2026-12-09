@@ -431,18 +431,48 @@ fn inference_loop(
             }
         }
         let aspect = jpeg_aspect(&jpeg);
+        // Depth is resolved once per tracked hand, before input evaluation:
+        // the metric pinch and the skeleton wrist anchor share the same
+        // filtered value, and the filter advances exactly once per frame
+        // (running it again for the bones would double its hold/jump state).
+        let k = crate::hand_depth::Intrinsics::LEGACY;
+        let mut depth_raw: [Option<f32>; 2] = [None, None];
+        let mut depth_z: [Option<f32>; 2] = [None, None];
+        for hand in &tracked {
+            if crate::input_eval::Observation::from_landmarks(&hand.world_landmarks).is_none() { continue; }
+            let id = hand.hand_id as usize;
+            let raw = crate::hand_depth::estimate(&hand.depth_image, &hand.depth_world, k);
+            let area = aspect.and_then(|a| crate::hand_depth::image_area(&hand.depth_image, a));
+            depth_raw[id] = raw;
+            depth_z[id] = Some(depth_filters[id].update(raw, now_s, area));
+        }
         // One shared set, evaluated after stable side assignment. Send loss for
         // missing slots; a stopped camera is independently expired by the driver.
         if let (Some(sock), Ok(mut s)) = (&skeleton_sock, state.lock()) {
             for id in 0..2 {
                 let observation = tracked.iter().find(|h|h.hand_id as usize==id)
-                    .and_then(|h|crate::input_eval::Observation::from_frame(&h.world_landmarks, &h.landmarks, aspect?));
+                    .and_then(|h|aspect.map(|a|(h,a)))
+                    .and_then(|(h,a)|crate::input_eval::Observation::from_frame(
+                        &h.world_landmarks, &h.landmarks, a, depth_z[id].unwrap_or(0.5)));
                 let snapshot=inputs.evaluate(&s.gestures,id,observation,input_epoch.elapsed().as_millis() as u64);
                 for (t,&o) in crate::input_eval::OUTPUTS.iter().enumerate() {
                     let mut value=if o>0 {((snapshot.buttons>>(o-1))&1) as f32}else{snapshot.scalars[(-o-1) as usize]};
                     // Structural Full single-interface preview: mirror the driver policy
                     // (system click + curls survive, everything else zeroes).
-                    if s.gestures.full && o!=1 && o > -9 {value=0.;}
+                    if s.gestures.full && o!=1 && o > -9 {
+                        if value != 0. {
+                            // A live pinch dropped here is a dead gesture with
+                            // nothing pointing at the setting, so say it once
+                            // per few seconds instead of staying silent.
+                            static LAST_WARN: Mutex<Option<Instant>> = Mutex::new(None);
+                            let mut last = LAST_WARN.lock().unwrap_or_else(|e| e.into_inner());
+                            if last.map(|t| t.elapsed().as_secs() >= 5).unwrap_or(true) {
+                                s.push_log("Suppressed by Full tracking (kept: System Click and curls) — turn off Full tracking in Input settings to use pinch and buttons".into());
+                                *last = Some(Instant::now());
+                            }
+                        }
+                        value=0.;
+                    }
                     s.input_live[id][t]=value;
                 }
                 if snapshot.tracked { s.input_seen = Some(Instant::now()); }
@@ -486,10 +516,11 @@ fn inference_loop(
                     );
                     *prev = bones.map(|b| b.orientation);
                     // Only replace the wrist anchor. Finger reconstruction and
-                    // the /pose/raw correction below remain exactly as before.
-                    let k = crate::hand_depth::Intrinsics::LEGACY;
-                    let depth = crate::hand_depth::estimate(&hand.depth_image, &hand.depth_world, k);
-                    let filtered = depth_filters[hand_id].update(depth, input_epoch.elapsed().as_secs_f64());
+                    // the /pose/raw correction below remain exactly as before;
+                    // the depth was already estimated and filtered for this
+                    // frame above, so the anchor and the pinch share one value.
+                    let depth = depth_raw[hand_id];
+                    let filtered = depth_z[hand_id].unwrap_or(0.5);
                     bones[0].position = k.wrist_openvr(hand.landmarks[0], filtered);
                     // Tracking-space /pose/raw device pose is composed here so
                     // driver variants consume a unified controller base pose.

@@ -18,8 +18,9 @@ Bridge-to-driver orientation path:
 1. `net/mediapipe.rs` reads the fixed 21×(x,y,z) image and world arrays.
 2. `HandSlots::update` assigns a stable left/right slot and applies the existing
    per-joint One-Euro filter to the world landmarks (nominal 30 Hz timestep).
-   The new orientation estimator consumes that filtered array, but only its
-   wrist/MCP subset.
+   The orientation estimator consumes that filtered array: the wrist/MCP subset
+   defines the base palm frame, and the finger chains contribute rotation
+   evidence through the flexion-vote fusion described below.
 3. `hand_orientation.rs` returns a full palm-frame quaternion in MediaPipe
    world axes plus a geometric conditioning score. `HandSlots` filters this
    quaternion on SO(3), preserving the last orientation when the palm fit is
@@ -28,8 +29,9 @@ Bridge-to-driver orientation path:
    This is a proper 180-degree rotation about X, not a reflection. The palm
    quaternion is converted by the corresponding quaternion and compared with
    the matching left/right Valve bind-palm frame. The result drives the wrist
-   and metacarpal stub basis. Distal joint landmarks still build the finger
-   skeleton but are not inputs to the rigid frame.
+   and metacarpal stub basis. Distal joint landmarks build the finger skeleton
+   and, since the flexion-vote rework, also contribute hinge-axis evidence to
+   the rigid frame (they never move the frame directly; they vote).
 5. `apply_head_pose` composes the latest phone head quaternion on the left of
    the (currently zero-degree) camera pitch correction. It computes the raw
    controller/device pose as `T_tracking_wrist * inverse(T_raw_wrist)`; the
@@ -101,13 +103,24 @@ user-defined rotations, not the hand pose solver.
 - **RANSAC:** only five useful palm points are available and they are
   correlated, so minimal subsets are weak and consensus is unstable with
   occlusion. It adds no useful independent observation here.
-- **Selected: robust palm-frame fit.** Fit a plane to wrist + four MCPs with
-  anatomy-based base weights and two fixed-size Huber IRLS reweightings, then
-  derive the central longitudinal axis from the weighted MCP centroid and the
-  transverse direction from the weighted MCP-row principal axis. This uses
-  all available palm constraints, rejects leverage from a single outlier, does
-  not fit fingers or scale, and makes degeneracy measurable. It is a direct
-  anatomical frame, not a full-hand rigid template fit.
+- **Selected: two-source fusion — robust palm-frame fit plus flexion-hinge
+  votes from every finger.** The base frame is the robust palm fit: a plane
+  through wrist + four MCPs with anatomy-based base weights and two
+  fixed-size Huber IRLS reweightings, the central longitudinal axis from the
+  weighted MCP centroid, the transverse direction from the weighted MCP-row
+  principal axis. On top of it, every finger (thumb excluded — no hinge
+  chain) contributes a *rotation vote*: the parity-folded hinge axis of each
+  consecutive phalange pair is turned into a candidate frame normal against
+  the palm's own forward reference, admitted only when it agrees with the
+  palm's lateral/normal directions, and weight-averaged with the base frame.
+  Straight fingers vote through their MCP-rooted segments, curled fingers
+  through their bent phalanges, so both articulation states are evidence. A
+  palm-only frame was insufficient: in a thumb-to-pinky pinch the palm plane
+  is nearly unchanged while the hand rotates about the pinch axis, and a
+  pinch that occludes the palm tips leaves only the finger chains to say so.
+  With zero admissible votes the result is bit-identical to the palm fit, so
+  the fusion can only add evidence, never replace geometry that already
+  worked.
 
 The base weights are geometric leverage priors (wrist 1, index 1, middle
 1.25, ring 1, pinky 0.25), not learned confidence values. Middle is the
@@ -125,12 +138,38 @@ only these indices:
 |---:|---|---|
 | 0 | Wrist | Origin for the palm longitudinal direction; participates in the plane fit. |
 | 5 | Index MCP | Plane constraint and knuckle-row direction/sign. |
-| 9 | Middle MCP | Highest MCP weight; central palm reference. |
+| 9 | Middle MCP | Highest MCP weight; central palm reference; shared forward reference for the votes. |
 | 13 | Ring MCP | Plane constraint and stable index-to-ring sign reference. |
 | 17 | Pinky MCP | Plane constraint with deliberately low weight. |
 
-Thumb CMC/MCP, all PIP/DIP joints, and all tips are excluded. Their landmarks
-remain untouched for finger tracking and gestures.
+These five define the *base* frame. The flexion votes additionally read each
+finger's MCP→PIP→DIP→tip chain (indices 1-4, 6-8, 10-12, 14-16, 18-20);
+thumb CMC/MCP is not a vote source (it has no hinge chain comparable to the
+four fingers). Vote landmarks never move the frame directly and remain
+untouched for finger tracking and gestures.
+
+### Flexion-vote fusion
+
+For each finger, consecutive phalange vectors `d1`, `d2` (and `d3` at the tip)
+are checked against a segment sanity window (absolute floor 4 mm, relative
+bounds 5%-200% of a segment against the palm width, ceiling min(0.07, 2x
+palm width)) and a bend angle in [25, 160] degrees; the hinge axis is
+`d1 x d2`, folded through the row anchor `p5 - p17` so that the axial
+cross-product sign is comparable across hands and mirror images (a raw
+cross-product axis flips chirality — comparing it directly against palm
+directions silently rejects one hand side). The vote's candidate normal is
+`f_ref x axis` with `f_ref` the wrist-to-middle-MCP direction; it is admitted
+only when the folded axis agrees with the palm lateral direction (>0.5) and
+the candidate normal agrees with the palm normal (>0.5). Weight per vote is
+`(bend1/90).min(1) + 0.5 * (bend2/90).min(1)`; votes are averaged with a
+base weight of 1.0, and the fused result is only trusted when the total vote
+weight reaches 0.8 (finger-only) or when mixed with the palm frame. The
+reported confidence blends the vote weight ratio and the mean vote
+alignment; the palm frame's conditioning score remains the fallback. Straight
+fingers deliberately contribute only through their MCP-rooted segments: a
+forward-direction vote was measured to shift the open-hand frame 2.19
+degrees off the bind pose (splay/residual curl in the straight chain), which
+would appear as a permanent runtime rest offset.
 
 The weighted MCP centroid minus wrist defines canonical `+Z` (wrist toward
 knuckles). A weighted plane fit defines the normal; its sign is fixed from the
@@ -204,7 +243,13 @@ Synthetic tests cover:
 - confidence-dependent gain and increased gain for high angular velocity;
 - bind-frame identity, MediaPipe↔OpenVR conversion, multiplication order, and
   finger-articulation isolation at the actual Valve wrist bone;
-- a comparative legacy-vs-new pinky-MCP perturbation test.
+- a comparative legacy-vs-new pinky-MCP perturbation test;
+- articulated fixtures: curled-finger chains that must move the frame with
+  the curl, mirror-input fixtures asserting `x' = M(x), y' = -M(y), z' = M(z)`
+  for the fused frame (the mirrored hand's normal flips through the palm
+  plane), curl votes mirroring with the hand, abduction (side-to-side finger
+  motion, hinge parallel to the palm plane) producing no rotation evidence,
+  and finger chains producing zero votes outside the bend/segment windows.
 
 These are deterministic mathematical/synthetic tests. They do not establish
 real-camera error, actual fps-dependent latency, or performance through
