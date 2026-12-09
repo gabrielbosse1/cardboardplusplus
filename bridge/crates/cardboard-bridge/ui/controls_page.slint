@@ -392,11 +392,13 @@ export component InputInfoTip inherits Rectangle {
 }
 
 // Distance stepper for pinch conditions. Pinch thresholds are stored in
-// tenths of a centimetre (5..60 = 0.5–6.0 cm, 0.5 cm steps); this renders
-// them as "1.5 cm" style values so the editor speaks distances, like the
-// evaluator does. Curls keep the percent StepperRow.
+// tenths of a palm width (the world index-MCP to pinky-MCP span), 1..95 =
+// 0.1–9.5 palm widths in 0.1 steps. This renders them as "2.0 pw" style
+// values: the unit is the user's own palm width, not a physical length, so
+// the same threshold means the same relative pose for every hand size.
+// Curls keep the percent StepperRow.
 component CmStepper inherits HorizontalLayout {
-    in-out property <int> value; // tenths of a cm
+    in-out property <int> value; // tenths of a palm width
     callback changed(int);
 
     spacing: 10px;
@@ -420,9 +422,9 @@ component CmStepper inherits HorizontalLayout {
             IconButton {
                 icon: @image-url("icons/minus.svg");
                 label: I18n.decrease + " " + I18n.cond-max-dist;
-                enabled: root.value > 5;
+                enabled: root.value > 1;
                 clicked => {
-                    root.changed(Math.max(5, root.value - 5));
+                    root.changed(Math.max(1, root.value - 1));
                 }
             }
             Rectangle {
@@ -435,7 +437,7 @@ component CmStepper inherits HorizontalLayout {
                 Text {
                     width: 100%;
                     height: 100%;
-                    text: Math.floor(root.value / 10) + "." + Math.mod(root.value, 10) + " cm";
+                    text: Math.floor(root.value / 10) + "." + Math.mod(root.value, 10) + " pw";
                     color: Theme.text-primary;
                     font-size: 12px * BridgeState.ui-scale-factor;
                     font-weight: 600;
@@ -447,9 +449,9 @@ component CmStepper inherits HorizontalLayout {
             IconButton {
                 icon: @image-url("icons/plus.svg");
                 label: I18n.increase + " " + I18n.cond-max-dist;
-                enabled: root.value < 60;
+                enabled: root.value < 95;
                 clicked => {
-                    root.changed(Math.min(60, root.value + 5));
+                    root.changed(Math.min(95, root.value + 1));
                 }
             }
         }
@@ -457,7 +459,8 @@ component CmStepper inherits HorizontalLayout {
 }
 
 // One condition clause inside the Gesture Editor (segmented selector +
-// curl percent stepper for finger kinds, cm distance stepper for pinches).
+// curl percent stepper for finger kinds, palm-width distance stepper for
+// pinches).
 component ConditionEditor inherits VerticalLayout {
     in-out property <int> kind;
     in-out property <int> thresh;

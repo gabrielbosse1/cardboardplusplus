@@ -9,8 +9,9 @@ pub const OUTPUTS: [i32; TARGETS] = [3,-2,6,8,10,11,-4,-5,-7,-8,-3,-1,1,2,4,5,7,
 /// apart). Strength is what analog rows and the joystick clutch read.
 const PINCH_RAMP: f32 = 0.65;
 /// Pinch distance reported when a finger is collapsed/occluded and cannot
-/// pinch: far enough that no distance condition can ever trip on it (cm).
-const PINCH_UNMEASURED_CM: f32 = 1_000_000.0;
+/// pinch: far enough that no distance condition can ever trip on it
+/// (palm-width units).
+const PINCH_UNMEASURED: f32 = 1_000_000.0;
 /// Smoothstep expansion `3x²−2x³`. Landmark noise never reaches the extremes:
 /// without this, a straight finger reads 10–20% and a touching pinch 60–70%
 /// and thresholds in the middle are pure noise. The zero derivative at both
@@ -30,7 +31,7 @@ fn knuckles_curl(raw: f32) -> f32 {
     x.powf(0.65)
 }
 /// Pinch condition kind (0/6/7/8) -> pinch distance slot
-/// (index/middle/ring/pinky) in `Observation::pinch_cm`.
+/// (index/middle/ring/pinky) in `Observation::pinch`.
 fn pinch_slot(kind: i32) -> usize {
     match kind {
         6 => 1,
@@ -42,12 +43,15 @@ fn pinch_slot(kind: i32) -> usize {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Observation {
     pub sources: [f32; 12],
-    /// Thumb-tip to fingertip distance per finger in centimetres, measured on
-    /// the world (metric) landmarks; `PINCH_UNMEASURED_CM` when that finger
-    /// is collapsed and cannot pinch. Pinch CONDITIONS compare these distances
-    /// (thresholds are stored in tenths of a cm); pinch SOURCES (analog rows,
-    /// joystick clutch) stay the 0..1 strength ramp.
-    pub pinch_cm: [f32; 4],
+    /// Thumb-tip to fingertip distance per finger in palm-width units (the
+    /// index-MCP to pinky-MCP world span), measured on the world landmarks;
+    /// `PINCH_UNMEASURED` when that finger is collapsed and cannot pinch.
+    /// Pinch CONDITIONS compare these distances (thresholds are stored in
+    /// tenths of a palm width); pinch SOURCES (analog rows, joystick clutch)
+    /// stay the 0..1 strength ramp. Palm-width normalization makes the
+    /// distance scale-free: a small hand and a large hand trip the same
+    /// threshold at the same relative pose.
+    pub pinch: [f32; 4],
     /// Aspect-corrected image palm center (x right, y up), and projected
     /// palm span. World landmarks are hand-centered, so cannot supply travel.
     pub palm: Option<([f32; 2], f32)>,
@@ -60,7 +64,7 @@ impl Observation {
         let scale = len(v(5,17));
         if !scale.is_finite() || scale < 0.005 { return None; }
         let mut s = [0.;12];
-        let mut pinch_cm = [PINCH_UNMEASURED_CM; 4];
+        let mut pinch = [PINCH_UNMEASURED; 4];
         // Conservative per-segment sanity bounds in palm-width units. A
         // collapsed/occluded finger must release its own sources, not disable
         // an unrelated finger. Two palm widths is beyond a plausible phalanx;
@@ -71,7 +75,7 @@ impl Observation {
             if thumb_ok && (base..base+3).all(|j|segment_ok(j,j+1)) {
                 let dist = len(v(4,base+3));
                 s[source] = smoothstep(1. - dist / (scale * PINCH_RAMP));
-                pinch_cm[pinch_slot(source as i32)] = dist * 100.;
+                pinch[pinch_slot(source as i32)] = dist / scale;
             }
         }
         let bend = |a: [f32;3], b: [f32;3]| {
@@ -96,7 +100,7 @@ impl Observation {
         // 9/10 are filled by the stateful clutch, never thumb-on-palm position.
 
         s[11]=s[2].min(s[3]).min(s[4]);
-        Some(Self { sources:s, pinch_cm, palm: None })
+        Some(Self { sources:s, pinch, palm: None })
     }
 
     pub fn from_frame(world: &[Landmark;21], image: &[Landmark;21], aspect: f32) -> Option<Self> {
@@ -186,27 +190,31 @@ impl Evaluator {
                 // unmeasurable, so neither the strength nor the distance
                 // condition domain can trip on it.
                 obs.sources[clutch]=0.;
-                obs.pinch_cm[pinch_slot(clutch as i32)]=PINCH_UNMEASURED_CM;
+                obs.pinch[pinch_slot(clutch as i32)]=PINCH_UNMEASURED;
             } else { self.joysticks[hand]=Joystick::default(); }
         }
         for (t,&output) in OUTPUTS.iter().enumerate() {
             let binding=&store.bindings[hand][t]; let row=&mut self.rows[hand][t];
             let mut main=true; let mut any=false;
             for (i,c) in binding.conds.iter().chain(std::iter::once(&binding.alt)).enumerate() {
-                // Two condition domains. Pinches (kinds 0/6/7/8) are thumb-to-
-                // fingertip DISTANCES: `thresh` is stored in tenths of a
-                // centimetre and the clause trips while the tips are closer
-                // than it; release adds the hysteresis margin on top of the
-                // distance. Curls (and every other kind) are 0..1 strengths:
-                // `thresh` is a percentage that trips above the threshold and
-                // releases below it minus the hysteresis margin.
+                // Two condition domains. Pinches (kinds 0/6/7/8) are
+                // thumb-to-fingertip DISTANCES in palm-width units: `thresh`
+                // is stored in tenths of a palm width and the clause trips
+                // while the tips are closer than it; release adds the
+                // hysteresis margin on top of the distance. Curls (and every
+                // other kind) are 0..1 strengths: `thresh` is a percentage
+                // that trips above the threshold and releases below it minus
+                // the hysteresis margin.
                 let met = if matches!(c.kind, 0 | 6 | 7 | 8) {
                     let release = if row.clauses[i] {
-                        (c.thresh + binding.hysteresis.min(1)).min(200)
+                        // Hysteresis adds the full stored margin (tenths of a
+                        // palm width) on top of the trip distance for release;
+                        // it is never capped, so a wide margin stays wide.
+                        (c.thresh + binding.hysteresis).min(200)
                     } else {
                         c.thresh
                     };
-                    obs.pinch_cm[pinch_slot(c.kind)] <= release as f32 / 10.
+                    obs.pinch[pinch_slot(c.kind)] <= release as f32 / 10.
                 } else {
                     let value=if (0..12).contains(&c.kind) {obs.sources[c.kind as usize]}else{0.};
                     let threshold=if row.clauses[i] { (c.thresh-binding.hysteresis).max(1) }else{c.thresh} as f32/100.;
@@ -217,6 +225,17 @@ impl Evaluator {
             }
             let desired=(any && main)||row.clauses[4];
             if desired!=row.candidate {row.candidate=desired;row.since=now_ms;}
+            // A gesture-condition row whose condition already holds while the
+            // hand is acquired (tracking starts mid-pinch, or a reconnect with
+            // the gesture still held) arms immediately instead of demanding a
+            // release first; otherwise a held pinch could never fire until the
+            // user let go. Rows with an analog source keep the classic
+            // contract: a held clutch at acquisition must never move, only
+            // re-center.
+            let condition_row = (any || binding.alt.kind >= 0) && binding.source < 0;
+            if desired && !row.armed && condition_row {
+                row.armed = true;
+            }
             let previous=row.active;
             if now_ms.saturating_sub(row.since)>=binding.debounce_ms as u64 {row.active=desired;}
             if !desired && !row.active && now_ms.saturating_sub(row.since)>=binding.debounce_ms as u64 {row.armed=true;}
@@ -258,20 +277,23 @@ mod tests {
         s.bindings[0][0]=Binding{conds:[Cond::new(1,70),Cond::OFF,Cond::OFF,Cond::OFF],..Binding::unbound()};
         let b=&mut s.bindings[0][0]; b.debounce_ms=10;b.hysteresis=20;
         let mut e=Evaluator::new(1);
-        assert_eq!(e.evaluate(&s,0,obs(1.),0).buttons,0); // acquire held: disarmed
-        e.evaluate(&s,0,obs(0.),10);e.evaluate(&s,0,obs(0.),20);
-        assert_eq!(e.evaluate(&s,0,obs(0.8),30).buttons & 4,0);
-        assert_ne!(e.evaluate(&s,0,obs(0.8),40).buttons & 4,0);
-        assert_ne!(e.evaluate(&s,0,obs(0.6),50).buttons & 4,0);
-        e.evaluate(&s,0,obs(0.3),60);
-        assert_eq!(e.evaluate(&s,0,obs(0.3),70).buttons & 4,0);
-        assert_eq!(e.evaluate(&s,0,None,80).buttons,0);
-        assert_eq!(e.evaluate(&s,0,obs(1.),90).buttons,0);
+        // Acquire held: a condition row already satisfied at acquisition
+        // arms immediately and fires after the debounce window.
+        assert_eq!(e.evaluate(&s,0,obs(1.),0).buttons & 4,0); // debounce still open
+        assert_ne!(e.evaluate(&s,0,obs(1.),11).buttons & 4,0);
+        e.evaluate(&s,0,obs(0.),12);e.evaluate(&s,0,obs(0.),22);
+        assert_eq!(e.evaluate(&s,0,obs(0.8),32).buttons & 4,0);
+        assert_ne!(e.evaluate(&s,0,obs(0.8),42).buttons & 4,0);
+        assert_ne!(e.evaluate(&s,0,obs(0.6),52).buttons & 4,0);
+        e.evaluate(&s,0,obs(0.3),62);
+        assert_eq!(e.evaluate(&s,0,obs(0.3),72).buttons & 4,0);
+        assert_eq!(e.evaluate(&s,0,None,82).buttons,0);
+        assert_eq!(e.evaluate(&s,0,obs(1.),92).buttons,0);
         s.bindings[0][0].alt=Cond::new(2,50);s.bindings[0][0].edge=true;
-        e.evaluate(&s,0,obs(0.),100);e.evaluate(&s,0,obs(0.),110);
-        e.evaluate(&s,0,obs(0.6),120);
-        assert_ne!(e.evaluate(&s,0,obs(0.6),130).buttons & 4,0);
-        assert_eq!(e.evaluate(&s,0,obs(0.6),140).buttons & 4,0);
+        e.evaluate(&s,0,obs(0.),102);e.evaluate(&s,0,obs(0.),112);
+        e.evaluate(&s,0,obs(0.6),122);
+        assert_ne!(e.evaluate(&s,0,obs(0.6),132).buttons & 4,0);
+        assert_eq!(e.evaluate(&s,0,obs(0.6),142).buttons & 4,0);
     }
     #[test] fn every_leaf_encodes_and_udp_delivers() {
         let mut s=GestureStore::defaults();
@@ -297,15 +319,15 @@ mod tests {
         assert_eq!(mapped[6],mapped[7]);
     }
 
-    #[test] fn pinch_uses_tip_distance_with_tenth_cm_release_hysteresis() {
+    #[test] fn pinch_uses_tip_distance_with_tenth_palm_width_release_hysteresis() {
         let mut s=GestureStore::defaults();
         s.bindings[0][0]=Binding{conds:[Cond::new(0,10),Cond::OFF,Cond::OFF,Cond::OFF],hysteresis:15,debounce_ms:0,..Binding::unbound()};
-        let make=|cm:f32|Some(Observation{pinch_cm:[cm,100.,100.,100.],..Observation::default()});
+        let make=|pw:f32|Some(Observation{pinch:[pw,10.,10.,10.],..Observation::default()});
         let mut e=Evaluator::new(4);
         assert_eq!(e.evaluate(&s,0,make(2.),0).buttons & 4,0); // arms open
         assert_ne!(e.evaluate(&s,0,make(1.),1).buttons & 4,0); // activation boundary inclusive
-        assert_ne!(e.evaluate(&s,0,make(1.1),2).buttons & 4,0); // +0.1 cm holds
-        assert_eq!(e.evaluate(&s,0,make(1.101),3).buttons & 4,0); // then releases
+        assert_ne!(e.evaluate(&s,0,make(2.4),2).buttons & 4,0); // +1.4 palm width holds (hysteresis is uncapped)
+        assert_eq!(e.evaluate(&s,0,make(2.6),3).buttons & 4,0); // release just past thresh + full hysteresis
     }
 
     #[test] fn knuckles_leaf_shapes_curl_without_mutating_source_or_other_curl_rows() {
@@ -516,12 +538,12 @@ mod fixture_tests {
             closed[THUMB[3]]=Landmark{x:t.x,y:t.y,z:t.z+0.01};
             let s=obs_of(&closed).unwrap();
             assert!(s.sources[src]>0.5, "pinch source {src} rises on its own pair");
-            assert!(s.pinch_cm[pinch_slot(src as i32)] < 2.5,
+            assert!(s.pinch[pinch_slot(src as i32)] < 0.25,
                 "pinch distance {src} reads close on its own pair");
             for (other,_) in [(0usize,0),(6,0),(7,0),(8,0)] {
                 if other!=src {
                     assert!(s.sources[other]<0.5, "other pinch {other} stays low");
-                    assert!(s.pinch_cm[pinch_slot(src as i32)] < s.pinch_cm[pinch_slot(other as i32)],
+                    assert!(s.pinch[pinch_slot(src as i32)] < s.pinch[pinch_slot(other as i32)],
                         "own pinch {src} reads closer than {other}");
                 }
             }
@@ -712,38 +734,45 @@ mod fixture_tests {
         assert!(obs.sources[1]>0.8);assert_eq!(obs.sources[2],0.);
         assert_eq!(obs.sources[0],0.);assert_eq!(obs.sources[6],0.);
         // Collapsed fingers cannot pinch in the distance domain either.
-        assert!(obs.pinch_cm[0]>100. && obs.pinch_cm[1]>100.);
+        assert!(obs.pinch[0]>10. && obs.pinch[1]>10.);
         let mut nan=p;nan[8].x=f32::NAN;assert!(obs_of(&nan).is_none());
     }
 
     #[test]
     fn selected_tip_pinches_hold_through_landmark_jitter_at_all_rotations() {
-        // Pinch conditions are centimetre distances now, so the jitter band is
-        // absolute: trip at 1.5 cm, hold while the tips stay within 2.5 cm
-        // (1.5 + 1.0 hysteresis), release beyond it — through any in-plane
-        // rotation of the hand.
+        // Pinch conditions are palm-width distances now, so the jitter band is
+        // relative: trip at 0.3 palm widths, hold while the tips stay within
+        // 0.5 palm widths (0.3 + 0.2 hysteresis), release beyond it — through
+        // any in-plane rotation of the hand. The fixture palm (index MCP to
+        // pinky MCP) spans 0.075 m, and the thumb tip is displaced from the
+        // fingertip in +z only, so the measured tip distance equals the
+        // displacement exactly. Displacements stay small (<=0.045 m): a large
+        // thumb-tip offset would stretch the thumb's own 3->4 phalanx past
+        // its 2-palm-width sanity bound and mark the thumb unmeasurable.
+        // Test distances keep a margin off both condition boundaries so f32
+        // rounding cannot flip a clause.
         for (tip,source) in [(8,0),(12,6),(16,7),(20,8)] {
             for angle in [0f32,1.2,3.1] {
-                let pose=|distance_cm:f32| {
+                let pose=|distance_pw:f32| {
                     let mut p=open_hand();
                     let target=p[tip];
-                    // Thumb tip offset in world centimetres (0.01 m per cm).
-                    p[4]=Landmark{z:target.z+distance_cm/100.,..target};
+                    // Thumb tip offset in world metres (0.075 m per palm width).
+                    p[4]=Landmark{z:target.z+distance_pw*0.075,..target};
                     p.map(|v|Landmark{x:angle.cos()*v.x-angle.sin()*v.y,
                         y:angle.sin()*v.x+angle.cos()*v.y,z:v.z})
                 };
                 let mut store=GestureStore::defaults();
-                store.bindings[0][0]=Binding{conds:[Cond::new(source,15),Cond::OFF,Cond::OFF,Cond::OFF],hysteresis:10,debounce_ms:30,..Binding::unbound()};
+                store.bindings[0][0]=Binding{conds:[Cond::new(source,3),Cond::OFF,Cond::OFF,Cond::OFF],hysteresis:2,debounce_ms:30,..Binding::unbound()};
                 let mut e=Evaluator::new(1);
-                e.evaluate(&store,0,obs_of(&pose(3.)),0);
-                e.evaluate(&store,0,obs_of(&pose(3.)),33);
-                e.evaluate(&store,0,obs_of(&pose(1.)),66);
-                assert_ne!(e.evaluate(&store,0,obs_of(&pose(1.)),99).buttons&4,0);
-                for (i,d) in [1.2f32,1.6,2.0].into_iter().enumerate() {
+                e.evaluate(&store,0,obs_of(&pose(0.7)),0);
+                e.evaluate(&store,0,obs_of(&pose(0.7)),33);
+                e.evaluate(&store,0,obs_of(&pose(0.25)),66);
+                assert_ne!(e.evaluate(&store,0,obs_of(&pose(0.25)),99).buttons&4,0);
+                for (i,d) in [0.32f32,0.4,0.45].into_iter().enumerate() {
                     assert_ne!(e.evaluate(&store,0,obs_of(&pose(d)),132+i as u64*33).buttons&4,0,"hysteresis must absorb tip jitter");
                 }
-                e.evaluate(&store,0,obs_of(&pose(2.8)),231);
-                assert_eq!(e.evaluate(&store,0,obs_of(&pose(2.8)),264).buttons&4,0);
+                e.evaluate(&store,0,obs_of(&pose(0.6)),231);
+                assert_eq!(e.evaluate(&store,0,obs_of(&pose(0.6)),264).buttons&4,0);
             }
         }
     }

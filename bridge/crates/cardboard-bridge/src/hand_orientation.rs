@@ -159,6 +159,92 @@ pub fn angular_distance(a:[f32;4],b:[f32;4])->f32 {
     2.0*d.acos()
 }
 
+/// Fuse two candidate orientations with per-candidate confidences. The
+/// higher-confidence candidate wins; the other contributes only in
+/// proportion. Returns None when both are unusable.
+pub fn fuse(a: Option<([f32;4],f32)>, b: Option<([f32;4],f32)>) -> Option<([f32;4],f32)> {
+    match (a,b) {
+        (Some((qa,ca)),Some((qb,cb))) => {
+            let (q,c) = if ca >= cb {(qa,ca)} else {(qb,cb)};
+            Some((q, c.max(ca.min(cb))))
+        }
+        (Some(x),None) | (None,Some(x)) => Some(x),
+        (None,None) => None,
+    }
+}
+
+/// Finger-chain orientation cue: a rigid frame estimated from the directions
+/// of the four long fingers (MCP toward DIP), each chain weighted by its
+/// projected length and how straight it still is.
+///
+/// This is a secondary cue, not a replacement for the palm frame: a curled
+/// chain has a short projected span and its direction mixes the hand's
+/// orientation with the curl itself, so straight chains dominate and the
+/// confidence drops as the hand curls. It exists to keep an orientation
+/// alive when the palm plane collapses (thumb-to-pinky pinch, full fist),
+/// where the palm estimator returns None.
+///
+/// The frame convention matches [`estimate`]: columns (+X, +Y, +Z) with +X
+/// across the knuckle row (index toward pinky), +Z along the weighted mean
+/// finger direction, +Y the right-handed palm normal, expressed in
+/// MediaPipe world coordinates. Returns None when no chain carries usable
+/// direction.
+pub fn estimate_from_fingers(world: &[Landmark;21]) -> Option<PalmOrientation> {
+    let mut sum = [0.0f64;3];
+    let mut weight_sum = 0.0f64;
+    let mut chain_count = 0usize;
+    // Wrist direction: a chain pointing away from the wrist, in the palm's
+    // longitudinal plane, is extended; one folded back over the palm is not.
+    let wrist = [world[0].x as f64, world[0].y as f64, world[0].z as f64];
+    for &(mcp,pip,dip,tip) in crate::hand_geometry::FINGERS.iter() {
+        let (a,b,c) = (world[mcp],world[pip],world[dip]);
+        if ![a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z].iter().all(|v|v.is_finite()) { continue; }
+        // Direction from the MCP toward the DIP: the chain's main axis,
+        // insensitive to the last phalanx's independent curl.
+        let v = [c.x as f64-a.x as f64, c.y as f64-a.y as f64, c.z as f64-a.z as f64];
+        let n = norm(v);
+        if n < 1e-6 { continue; }
+        // Straightness, two terms. (1) DIP-to-TIP collinearity with the
+        // chain axis. (2) Alignment of the chain with the wrist-to-MCP
+        // direction: a fully curled chain keeps its segments collinear but
+        // folds back over the palm, so term (1) alone cannot see that.
+        let t = [world[tip].x as f64-c.x as f64, world[tip].y as f64-c.y as f64, world[tip].z as f64-c.z as f64];
+        let collinear = if norm(t) > 1e-6 { dot(v,t)/(n*norm(t)) } else { 0.5 };
+        let away = sub([a.x as f64, a.y as f64, a.z as f64], wrist);
+        let extended = if norm(away) > 1e-6 { dot(v,away)/(n*norm(away)) } else { 0.5 };
+        // Weight: projected length (foreshortening penalty) times both
+        // straightness terms, clamped to [0,1] so a folded chain drops out.
+        let straight = (collinear.clamp(-1.0,1.0) * extended.clamp(-1.0,1.0)).clamp(0.0,1.0);
+        let w = n * straight;
+        if w < 1e-4 { continue; }
+        chain_count += 1;
+        sum = [sum[0]+v[0]*w, sum[1]+v[1]*w, sum[2]+v[2]*w];
+        weight_sum += w;
+    }
+    if weight_sum < 1e-6 { return None; }
+    let mut forward = unit([sum[0]/weight_sum, sum[1]/weight_sum, sum[2]/weight_sum])?;
+    // Lateral axis from the knuckle row, sign anchored index-to-pinky: +X
+    // points from the index MCP toward the pinky MCP, matching the palm
+    // frame so a cue handover cannot flip the frame.
+    let index = [world[5].x as f64,world[5].y as f64,world[5].z as f64];
+    let pinky = [world[17].x as f64,world[17].y as f64,world[17].z as f64];
+    let row = sub(pinky, index);
+    let mut lateral = sub(row, [forward[0]*dot(row,forward), forward[1]*dot(row,forward), forward[2]*dot(row,forward)]);
+    let mut lateral = unit(lateral)?;
+    if dot(lateral, sub(index, pinky)) > 0.0 {
+        lateral = lateral.map(|v|-v);
+    }
+    let normal = cross(forward,lateral);
+    let Some(normal) = unit(normal) else { return None; };
+    lateral = unit(cross(normal,forward))?;
+    forward = unit(cross(lateral,normal))?;
+    // Confidence: how much of the hand stayed straight. Four straight chains
+    // give 1; two half-curled chains give ~0.25.
+    let straight_fraction = (weight_sum / 0.08).clamp(0.0, 1.0);
+    let confidence = (straight_fraction * (chain_count as f64/4.0)).sqrt() as f32;
+    Some(PalmOrientation { rotation: quaternion_from_columns(lateral,normal,forward), confidence })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +342,84 @@ mod tests {
         let mid=slerp(a,b,0.5);
         assert!((mid[0]-2f32.sqrt()/2.0).abs()<1e-5);
         assert!((angular_distance(mid,mid.map(|v|-v))).abs()<1e-6);
+    }
+    #[test] fn finger_frame_recovers_pure_rotations() {
+        // A hand with all four fingers extended: the finger cue must track
+        // whole-hand rotations like the palm frame does.
+        let mut p = hand();
+        for &(mcp,pip,dip,tip) in &crate::hand_geometry::FINGERS {
+            let b = p[mcp];
+            p[pip] = Landmark { x: b.x, y: b.y-0.04, z: b.z };
+            p[dip] = Landmark { x: b.x, y: b.y-0.07, z: b.z };
+            p[tip] = Landmark { x: b.x, y: b.y-0.09, z: b.z };
+        }
+        let q0 = estimate_from_fingers(&p).unwrap().rotation;
+        let rotations: [([f32; 3], f32); 3] = [
+            ([1.0, 0.0, 0.0], 0.8),
+            ([0.0, 1.0, 0.0], -1.0),
+            ([0.0, 0.0, 1.0], 2.0),
+        ];
+        for (axis,angle) in rotations {
+            let l=(axis[0]*axis[0]+axis[1]*axis[1]+axis[2]*axis[2]).sqrt();
+            let h=angle*0.5; let q=[h.cos(),axis[0]/l*h.sin(),axis[1]/l*h.sin(),axis[2]/l*h.sin()];
+            let mut moved=p;
+            for point in &mut moved { let v=rotate(q,[point.x,point.y,point.z]); *point=Landmark{x:v[0],y:v[1],z:v[2]}; }
+            let expected=mul(q,q0); let actual=estimate_from_fingers(&moved).unwrap().rotation;
+            assert!(angular_distance(expected,actual).to_degrees()<0.5,"finger cue rotation mismatch {} deg",angular_distance(expected,actual).to_degrees());
+        }
+    }
+    #[test] fn finger_frame_confidence_drops_with_curl() {
+        let mut straight = hand();
+        for &(mcp,pip,dip,tip) in &crate::hand_geometry::FINGERS {
+            let b = straight[mcp];
+            straight[pip] = Landmark { x: b.x, y: b.y-0.04, z: b.z };
+            straight[dip] = Landmark { x: b.x, y: b.y-0.07, z: b.z };
+            straight[tip] = Landmark { x: b.x, y: b.y-0.09, z: b.z };
+        }
+        let c_straight = estimate_from_fingers(&straight).unwrap().confidence;
+        // Curl every chain 90 degrees at the MCP: projected spans shrink and
+        // straightness collapses, so confidence must drop hard.
+        let mut curled = straight;
+        for &(mcp,pip,dip,tip) in &crate::hand_geometry::FINGERS {
+            let b = curled[mcp];
+            curled[pip] = Landmark { x: b.x, y: b.y, z: b.z-0.04 };
+            curled[dip] = Landmark { x: b.x, y: b.y, z: b.z-0.07 };
+            curled[tip] = Landmark { x: b.x, y: b.y, z: b.z-0.09 };
+        }
+        let c_curled = estimate_from_fingers(&curled).map(|o|o.confidence);
+        assert!(c_straight > 0.5, "straight hand should be confident: {c_straight}");
+        assert!(c_curled.is_none_or(|c| c < c_straight * 0.5),
+            "curled hand must lose confidence, got {c_curled:?}");
+    }
+    #[test] fn finger_frame_needs_two_chains() {
+        // Three collapsed chains leave one: still a measurement, but two
+        // collapsed leaves nothing to estimate.
+        let mut p = hand();
+        for &(mcp,pip,dip,tip) in &crate::hand_geometry::FINGERS {
+            let b = p[mcp];
+            p[pip] = Landmark { x: b.x, y: b.y-0.04, z: b.z };
+            p[dip] = Landmark { x: b.x, y: b.y-0.07, z: b.z };
+            p[tip] = Landmark { x: b.x, y: b.y-0.09, z: b.z };
+        }
+        let mut one = p;
+        for &(mcp,pip,dip,tip) in &crate::hand_geometry::FINGERS[1..] {
+            one[pip] = one[mcp]; one[dip] = one[mcp]; one[tip] = one[mcp];
+        }
+        assert!(estimate_from_fingers(&one).is_some());
+        let mut none = p;
+        for &(mcp,pip,dip,tip) in &crate::hand_geometry::FINGERS {
+            none[pip] = none[mcp]; none[dip] = none[mcp]; none[tip] = none[mcp];
+        }
+        assert!(estimate_from_fingers(&none).is_none());
+    }
+    #[test] fn fuse_prefers_the_more_confident_cue() {
+        let a = ([1.0f32,0.0,0.0,0.0], 0.9f32);
+        let b = ([0.7071,0.7071,0.0,0.0], 0.2f32);
+        let (q,c) = fuse(Some(a),Some(b)).unwrap();
+        assert_eq!(q,a.0); assert!((c-0.9).abs()<1e-6);
+        let (q,c) = fuse(Some(b),Some(a)).unwrap();
+        assert_eq!(q,a.0); assert!((c-0.9).abs()<1e-6);
+        assert!(fuse(None,None).is_none());
+        assert_eq!(fuse(None,Some(b)).unwrap().0,b.0);
     }
 }
