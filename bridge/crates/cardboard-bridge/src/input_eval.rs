@@ -23,12 +23,14 @@ fn smoothstep(x: f32) -> f32 {
 }
 
 /// Output-only shaping for the five Knuckles curl leaves (targets 20..24).
-/// The anatomical source and Full skeleton are deliberately untouched. A small
-/// open-hand floor rejects residual curl noise; a power response reaches useful
-/// curl earlier while preserving a continuous, monotone 0..1 mapping.
+/// The anatomical source and Full skeleton are deliberately untouched. A
+/// gentle power response reaches useful curl early while preserving a
+/// continuous, monotone 0..1 mapping: a relaxed hand reads 0, a light bend
+/// (the 5-20 degree range a user rests a finger in) reads a small nonzero,
+/// and a deliberate curl (~80 degrees of PIP flexion) reads ~90%. The
+/// mapping is normalized end to end so the leaves span their full range.
 fn knuckles_curl(raw: f32) -> f32 {
-    let x = ((raw.clamp(0., 1.) - 0.06) / 0.94).clamp(0., 1.);
-    x.powf(0.65)
+    raw.clamp(0., 1.).powf(0.75)
 }
 /// Pinch condition kind (0/6/7/8) -> pinch distance slot
 /// (index/middle/ring/pinky) in `Observation::pinch`.
@@ -82,15 +84,18 @@ impl Observation {
             let cosine = a.iter().zip(b).map(|(x,y)|x*y).sum::<f32>()/(len(a)*len(b));
             cosine.clamp(-1.,1.).acos()
         };
-        // PIP flexion alone is sufficient. DIP (last segment) is deliberately
-        // not required: independent ring/pinky DIP closure is uncomfortable.
-        // 10° rejects near-straight noise; 70° is a comfortable deliberate
-        // full curl (fingers closed, last segment relaxed). The smoothstep on
-        // top snaps accidental wiggle (<=20°) to ~0% and a firm hook (>=70°)
-        // to ~100%, so thresholds near either end are attainable.
+        // PIP flexion is the curl source. DIP is deliberately not required:
+        // independent ring/pinky DIP closure is uncomfortable, and the DIP
+        // angle is the noisiest of the chain. The window maps 5..85 degrees
+        // of PIP flexion onto 0..1: 5 rejects near-straight noise (a still
+        // hand wiggles a few degrees) so a light 5-20 degree bend reads a
+        // small nonzero instead of a stuck zero, and 85 is a comfortable
+        // deliberate full curl. The smoothstep on top snaps accidental
+        // wiggle toward 0 and a firm hook toward 1, so thresholds near
+        // either end are attainable.
         for (source,base) in [(1,5),(2,9),(3,13),(4,17)] {
             if segment_ok(base,base+1) && segment_ok(base+1,base+2) {
-                s[source]=smoothstep((bend(v(base,base+1),v(base+1,base+2)).to_degrees()-10.)/70.);
+                s[source]=smoothstep((bend(v(base,base+1),v(base+1,base+2)).to_degrees()-5.)/80.);
             }
         }
         // The thumb has a different joint chain; retain its two-joint curl.
@@ -161,12 +166,20 @@ impl Joystick {
 }
 #[derive(Clone, Copy, Debug, Default)]
 struct Row { clauses:[bool;5], active:bool, candidate:bool, since:u64, armed:bool }
-pub struct Evaluator { rows:[[Row;TARGETS];2], config:Option<GestureStore>, last:[Option<u64>;2], session:u64, seq:[u32;2], joysticks:[Joystick;2] }
+/// Temporal smoothing time constant for the five Knuckles curl leaves
+/// (published scalars 8..12). The anatomical curl source is a per-frame
+/// angle from three One-Euro-smoothed landmarks; point smoothing alone
+/// leaves a few percent of residual angle noise on a still hand. A short
+/// EMA on the shaped leaf removes that residual without perceptible lag
+/// (the leaf is a continuous strength, not a button, and gesture
+/// conditions read the unsmoothed anatomical source).
+const CURL_EMA_MS: u64 = 80;
+pub struct Evaluator { rows:[[Row;TARGETS];2], config:Option<GestureStore>, last:[Option<u64>;2], session:u64, seq:[u32;2], joysticks:[Joystick;2], curl:[Option<[f32;5]>;2] }
 impl Evaluator {
-    pub fn new(session:u64)->Self { Self { rows:[[Row::default();TARGETS];2],config:None,last:[None;2],session:session.max(1),seq:[0;2],joysticks:[Joystick::default();2] } }
+    pub fn new(session:u64)->Self { Self { rows:[[Row::default();TARGETS];2],config:None,last:[None;2],session:session.max(1),seq:[0;2],joysticks:[Joystick::default();2],curl:[None;2] } }
     pub fn evaluate(&mut self, store:&GestureStore, hand:usize, observation:Option<Observation>, now_ms:u64)->ControllerInput {
         if self.config.as_ref()!=Some(store) {
-            self.rows=[[Row::default();TARGETS];2]; self.config=Some(store.clone()); self.last=[None;2]; self.joysticks=[Joystick::default();2];
+            self.rows=[[Row::default();TARGETS];2]; self.config=Some(store.clone()); self.last=[None;2]; self.joysticks=[Joystick::default();2]; self.curl=[None;2];
         }
         let fresh=self.last[hand].is_some_and(|t|now_ms.saturating_sub(t)<350);
         let dt = self.last[hand].map(|t|now_ms.saturating_sub(t).clamp(1,100)).unwrap_or(1);
@@ -241,7 +254,23 @@ impl Evaluator {
             if !desired && !row.active && now_ms.saturating_sub(row.since)>=binding.debounce_ms as u64 {row.armed=true;}
             let firing=row.active && row.armed && (!binding.edge || !previous);
             let mut value=if binding.source>=0 {
-                let raw=obs.sources[binding.source.clamp(0,11) as usize];
+                let mut raw=obs.sources[binding.source.clamp(0,11) as usize];
+                // Knuckles curl leaves (targets 20..24): smooth the RAW
+                // anatomical source with a short EMA BEFORE the deadzone/gain
+                // and power-curve remap, so the filter runs in the linear
+                // domain and the shaping is applied to the smoothed value
+                // (smoothing a shaped value would bias the curve). Gesture
+                // conditions and the skeleton read the unsmoothed source, so
+                // only these published leaves change.
+                if t >= 20 {
+                    let slot=(t-20) as usize;
+                    let prev=self.curl[hand].unwrap_or([raw;5]);
+                    let alpha=if dt>=CURL_EMA_MS {1.} else {dt as f32/(CURL_EMA_MS as f32+dt as f32)};
+                    let mut smoothed=prev;
+                    smoothed[slot]+=alpha*(raw-prev[slot]);
+                    self.curl[hand]=Some(smoothed);
+                    raw=smoothed[slot];
+                }
                 let dz=binding.deadzone as f32/100.;
                 let scaled = if matches!(binding.source,9|10) {
                     let radius = obs.sources[9].hypot(obs.sources[10]);
@@ -309,11 +338,14 @@ mod tests {
         let mut bytes=[0;80];assert_eq!(rx.recv(&mut bytes).unwrap(),80);assert_eq!(bytes,p.encode().unwrap());
     }
     #[test] fn knuckles_curl_mapping_is_monotone_open_and_saturating() {
-        let samples=[0.0,0.06,0.2,0.5,0.75,0.9,1.0,1.5];
+        let samples=[0.0,0.05,0.2,0.5,0.75,0.9,1.0,1.5];
         let mapped=samples.map(knuckles_curl);
         assert_eq!(mapped[0],0.);
-        assert_eq!(mapped[1],0.);
+        // A raw 0.05 (a light bend) reads a small nonzero, not a stuck zero.
+        assert!(mapped[1] > 0.0 && mapped[1] < 0.2, "light bend should read small nonzero: {}", mapped[1]);
         assert!(mapped.windows(2).all(|w|w[0] <= w[1]));
+        // A raw 0.75 (a firm hook) shapes to ~0.80: the power response
+        // reaches useful curl early while staying continuous and monotone.
         assert!((mapped[4]-0.80).abs()<0.08, "reasonably curled should be near 80%: {}",mapped[4]);
         assert_eq!(mapped[6],1.);
         assert_eq!(mapped[6],mapped[7]);
@@ -340,6 +372,39 @@ mod tests {
         assert!((out.scalars[8]-knuckles_curl(0.75)).abs()<1e-6);
         assert!((out.scalars[2]-0.75).abs()<1e-6, "ordinary analog mapping remains raw-linear");
         assert_eq!(observation.sources[1],0.75);
+    }
+
+    #[test] fn curl_leaf_ema_smooths_the_raw_source_before_the_remap() {
+        // The published curl leaf runs a short EMA on the RAW anatomical
+        // source, then applies the power curve. A step from 0 to 1 must
+        // therefore ramp over ~CURL_EMA_MS instead of jumping, and the
+        // shaped output is the curve of the SMOOTHED value (not the curve of
+        // a smoothed shaped value). Gesture conditions and the skeleton read
+        // the unsmoothed source, so only this leaf changes.
+        let mut s=GestureStore::defaults();
+        // Target 21 = index curl leaf, source 1, no deadzone.
+        s.bindings[0][21]=Binding{source:1,deadzone:0,..Binding::unbound()};
+        let step=|v:f32| Some(Observation{sources:{let mut a=[0.;12];a[1]=v;a},..Observation::default()});
+        let mut e=Evaluator::new(7);
+        // Settle at 0, then step to 1 and watch the leaf ramp.
+        e.evaluate(&s,0,step(0.),0);
+        let first=e.evaluate(&s,0,step(1.),33).scalars[9];
+        // One 33 ms frame: raw EMA reaches 33/(80+33) ~ 0.29, then the
+        // power curve lifts it. It must be a ramp, not the full 1.0 jump.
+        assert!(first > 0.05 && first < 0.6, "step must ramp, not jump: {first}");
+        let mut v=first;
+        for t in (2..16u64).map(|i| i*33) {
+            v=e.evaluate(&s,0,step(1.),t).scalars[9];
+        }
+        assert!((v-1.0).abs()<0.01, "leaf did not settle to full curl: {v}");
+        // Mid-ramp the output equals the curve of the smoothed raw value,
+        // proving the remap is applied AFTER the filter.
+        let mut e2=Evaluator::new(8);
+        e2.evaluate(&s,0,step(0.),0);
+        let mid=e2.evaluate(&s,0,step(1.),33).scalars[9];
+        let raw_after_one_frame=33.0/(CURL_EMA_MS as f32+33.0);
+        assert!((mid-knuckles_curl(raw_after_one_frame)).abs()<0.02,
+            "output should be curve(smoothed raw), got {mid} vs {}",knuckles_curl(raw_after_one_frame));
     }
 
     #[test] fn analog_deadzone_signed_and_expiry() {

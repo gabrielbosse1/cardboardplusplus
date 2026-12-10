@@ -45,8 +45,11 @@ certifies accuracy.
    confidence is transported.
 3. `hand_slots.rs` associates and filters left/right hands, smooths wrist x/y,
    world joints and palm direction, and rejects nonfinite detections. The
-   estimator uses the matched detection's **same-frame raw** image/world pairs
-   to avoid mixing differently filtered observations; the already-smoothed
+   depth estimator runs on the slot-smoothed world landmarks (`world_landmarks`),
+   the same filtered points the skeleton and orientation consume, so raw
+   landmark noise cannot drive the anchor while smoothed geometry drives the
+   rest; the image points stay the matched detection's **same-frame raw** pair
+   to avoid mixing differently filtered observations, and the already-smoothed
    wrist image position is used for the final ray. Gesture evaluation continues
    to use the existing filtered joints.
 4. `hand_depth.rs` fits the camera-space wrist Z from wrist and the four MCPs
@@ -170,6 +173,18 @@ slower release still prevents freezing on an invalid but tracked hand. These
 are engineering safeguards, not measured physiological limits or validated
 performance figures. Whole-hand tracking loss continues using the driver's
 existing expiry behavior.
+
+Jump corroboration gates the measurement before the filter sees it: the
+estimator runs on the **slot-smoothed** world landmarks (the same filtered
+points the skeleton uses), and a measurement that jumps more than 20% from
+the current reference is held as pending until it is corroborated by the
+hand's image area changing consistently (2.5× slack) for 1..6 consecutive
+frames, or rejected. A genuinely noisy frame sequence therefore cannot walk
+the anchor on a single bad measurement. The still-hand residual drift of the
+filtered anchor is bounded by the synthetic rig scenario in `hand_synth.rs`
+(measured ~10 mm at 2 mm landmark noise on a rig hand; real hand proportions
+vary more, which the anchor does not track because the jump gate rejects
+slow drifts as uncorroborated).
 
 ## Anthropometry and sources
 

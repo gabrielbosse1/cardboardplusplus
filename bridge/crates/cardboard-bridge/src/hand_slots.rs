@@ -56,10 +56,13 @@ const BETA: f32 = 100.0;
 /// normal-only path below is retained only for diagnostic jitter statistics.
 const PALM_MIN_CUTOFF_HZ: f32 = 0.7;
 const PALM_BETA: f32 = 0.35;
-// The source MCP points already passed through the joint One-Euro filter, so
-// the quaternion stage is intentionally lighter: it adds about 100 ms rest
-// time constant at 30 Hz rather than cascading another 0.7 Hz pole.
-const ORIENTATION_MIN_CUTOFF_HZ: f32 = 1.4;
+// The source MCP points already passed through the joint One-Euro filter,
+// but the plane fit amplifies correlated point noise into a few degrees of
+// orientation error that the conditioning score cannot see (a noisy palm is
+// still well-conditioned). The rest cutoff is therefore low: a still hand is
+// filtered hard (~300 ms time constant), and the angular-speed term below
+// opens the gain for real fast turns so intentional rotation is never lagged.
+const ORIENTATION_MIN_CUTOFF_HZ: f32 = 0.5;
 const ORIENTATION_BETA: f32 = 0.30;
 /// Consecutive disagreeing labels on BOTH slots before correcting a swap.
 const SWAP_AFTER: u32 = 90;
@@ -607,32 +610,14 @@ impl HandSlots {
                     }
                     // Estimate and filter the complete rigid palm frame, not
                     // an Euler decomposition or a single normal. The palm fit
-                    // uses only wrist + MCPs; the finger-chain cue (secondary,
-                    // lower confidence) takes over when the palm plane
-                    // collapses so the filter keeps following instead of
-                    // freezing on a stale frame. Confidence scales the gain,
-                    // while angular speed opens it for real fast turns.
+                    // uses only wrist + MCPs and is refined by per-finger
+                    // flexion-hinge votes (see hand_orientation); curling the
+                    // fingers adds evidence instead of collapsing the plane,
+                    // so a thumb-to-pinky pinch or a fist keeps the frame
+                    // alive. Confidence scales the gain, while angular speed
+                    // opens it for real fast turns.
                     slot.orientation_confidence = 0.0;
-                    let palm = crate::hand_orientation::estimate(&filtered);
-                    let fingers = crate::hand_orientation::estimate_from_fingers(&filtered);
-                    // The finger frame is a coarser convention than the palm
-                    // frame; its target is never allowed to outrank a live
-                    // palm measurement.
-                    let measurement = match (palm, fingers) {
-                        (Some(p), Some(f)) => {
-                            slot.orientation_confidence = p.confidence.max(f.confidence);
-                            if p.confidence >= f.confidence { Some(p) } else { Some(f) }
-                        }
-                        (Some(p), None) => {
-                            slot.orientation_confidence = p.confidence;
-                            Some(p)
-                        }
-                        (None, Some(f)) => {
-                            slot.orientation_confidence = f.confidence;
-                            Some(f)
-                        }
-                        (None, None) => None,
-                    };
+                    let measurement = crate::hand_orientation::estimate(&filtered);
                     if let Some(measurement) = measurement {
                         if measurement.confidence >= 0.05 {
                             if !slot.has_orientation {

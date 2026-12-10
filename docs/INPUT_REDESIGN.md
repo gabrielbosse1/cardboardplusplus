@@ -115,6 +115,11 @@ Pinch conditions are thumb-tip-to-fingertip DISTANCES in tenths of a
 centimetre (they trip while the tips are closer than the threshold; release
 adds the hysteresis margin); curl conditions are 0-100% strengths with a
 smoothstep response that snaps noise to 0% and deliberate poses to 100%.
+The published curl leaves additionally run a short 80 ms EMA on the RAW
+anatomical source before the deadzone/gain and power-curve remap, so the
+filter works in the linear domain and the shaping is applied to the smoothed
+value. Gesture conditions and the skeleton read the unsmoothed source, so
+only the published leaves change.
 Validate off <= on, finite numbers and deadzones < 1. Analog outputs use
 normalized, deadzone-remapped values, with signed ranges only for X/Y.
 A false/unbound main clause group cannot accidentally become an always-true

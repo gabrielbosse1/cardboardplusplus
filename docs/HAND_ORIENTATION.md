@@ -129,8 +129,19 @@ only these indices:
 | 13 | Ring MCP | Plane constraint and stable index-to-ring sign reference. |
 | 17 | Pinky MCP | Plane constraint with deliberately low weight. |
 
-Thumb CMC/MCP, all PIP/DIP joints, and all tips are excluded. Their landmarks
-remain untouched for finger tracking and gestures.
+Thumb CMC/MCP, all PIP/DIP joints, and all tips are excluded from the palm
+plane fit. Their landmarks remain untouched for finger tracking and gestures,
+but the PIP/DIP joints of the four long fingers DO participate in the
+flexion-hinge vote fusion described below: each bent chain votes a flexion
+axis (the cross of its consecutive phalanges) and a palm normal recovered
+through the wrist→middle-MCP reference. Votes are admitted only when they
+agree with the palm frame (or the vote consensus when the palm fit failed)
+in both axis and normal; an opposing sign is inadmissible, so a pinch cannot
+flip the frame to the opposite side. A vote whose axis is nearly parallel to
+the wrist→middle reference is rejected: its normal (the cross product) would
+be ill-conditioned and its sign arbitrary. When the palm fit fails outright
+and at least 0.8 of summed vote weight survives, the fingers-only frame is
+emitted; otherwise the estimator returns None and the filter holds its prior.
 
 The weighted MCP centroid minus wrist defines canonical `+Z` (wrist toward
 knuckles). A weighted plane fit defines the normal; its sign is fixed from the
@@ -170,9 +181,12 @@ or yaw singularity in this filter. The filter uses the same nominal 30 Hz
 sample interval as the existing joint filter and confidence-aware One-Euro
 logic:
 
-- source MCP points already passed through the existing 0.7 Hz joint filter;
-  the quaternion stage starts at 1.4 Hz to avoid cascading that same low cutoff
-  and adding unnecessary lag;
+- source MCP points already passed through the existing 0.7 Hz joint filter,
+  but the palm plane fit amplifies correlated point noise into a few degrees
+  of orientation error that the conditioning score cannot see (a noisy palm
+  is still well-conditioned). The quaternion stage therefore rests at a low
+  0.5 Hz cutoff: a still hand is filtered hard (~0.32 s constant), and the
+  speed term below opens the gain for real turns;
 - angular speed is estimated from quaternion geodesic distance and smoothed at
   0.15 Hz; the cutoff rises by 0.30 Hz per rad/s;
 - the actual interpolation fraction is reduced as geometric confidence falls.
@@ -182,8 +196,8 @@ logic:
   orientation. The camera loop's existing missing-hand hold/driver expiry
   remains unchanged.
 
-For the first-order coefficient `a = 1/(1 + 1/(2π f dt))`, the 1.4 Hz rest
-cutoff corresponds to roughly 0.11 s continuous-time constant at 30 Hz. The
+For the first-order coefficient `a = 1/(1 + 1/(2π f dt))`, the 0.5 Hz rest
+cutoff corresponds to roughly 0.32 s continuous-time constant at 30 Hz. The
 input-joint filter remains in series, so actual total latency is greater and
 must be measured on-device. The speed-adaptive branch reduces lag on genuine
 rapid turns. These are principled starting values aligned with the already
@@ -204,7 +218,12 @@ Synthetic tests cover:
 - confidence-dependent gain and increased gain for high angular velocity;
 - bind-frame identity, MediaPipe↔OpenVR conversion, multiplication order, and
   finger-articulation isolation at the actual Valve wrist bone;
-- a comparative legacy-vs-new pinky-MCP perturbation test.
+- a comparative legacy-vs-new pinky-MCP perturbation test;
+- the synthetic rig scenarios in `hand_synth.rs`: still-hand stability under
+  noise, pinch without frame flip or step, palm-away pinch (the field report:
+  a middle-finger pinch with the palm facing away must not emit a 180° flip),
+  whole-hand rotation tracking, curl monotonicity and rest stability, and
+  depth-anchor stability.
 
 These are deterministic mathematical/synthetic tests. They do not establish
 real-camera error, actual fps-dependent latency, or performance through

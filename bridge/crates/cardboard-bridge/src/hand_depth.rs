@@ -71,6 +71,78 @@ const MAX_PALM_RESIDUAL: f32 = 0.12;
 /// teleport.
 const MODEL_SCALE_RATIO: (f32, f32) = (0.30, 3.5);
 
+/// Anthropometric bounds on the model's rigid geometry (meters): palm width
+/// (index-to-pinky MCP), palm length (wrist to middle MCP), and every rigid
+/// bone segment. World landmarks are a learned prior whose per-frame scale
+/// jitters far outside human range; because scale and depth are interchangeable
+/// in the reprojection fit, an impossible shape would produce a confident wrong
+/// depth. A shape outside these bounds yields no measurement, so the filter
+/// keeps the last good depth instead. Bounds are deliberately wider than any
+/// recorded live frame while still rejecting collapsed or exploded geometry.
+const MIN_PALM_WIDTH: f32 = 0.015;
+const MAX_PALM_WIDTH: f32 = 0.16;
+const MIN_PALM_LENGTH: f32 = 0.03;
+const MAX_PALM_LENGTH: f32 = 0.16;
+/// Segment bounds in absolute meters and as a ratio of the palm width. The
+/// absolute floor also drops collapsed (occluded) joints whose landmarks
+/// coincide; the relative bounds catch a palm row that collapsed or exploded
+/// against otherwise normal finger bones.
+const MIN_SEGMENT_M: f32 = 0.004;
+const MAX_SEGMENT_M: f32 = 0.12;
+const MIN_SEGMENT_RATIO: f32 = 0.05;
+const MAX_SEGMENT_RATIO: f32 = 3.0;
+/// Rigid bone segments of the four finger chains (the thumb chain is left
+/// out: it self-occludes constantly and MediaPipe interpolates it when
+/// hidden, so it is size evidence of last resort, not a gate). Finger bone
+/// lengths do not change with curl, so they are valid size evidence in any
+/// pose, unlike wrist-to-tip distances which fold into the palm in a fist.
+const RIGID_SEGMENTS: [(usize, usize); 12] = [
+    (5, 6), (6, 7), (7, 8),
+    (9, 10), (10, 11), (11, 12),
+    (13, 14), (14, 15), (15, 16),
+    (17, 18), (18, 19), (19, 20),
+];
+/// Finger bones that must be plausible. A single collapsed chain (a fingertip
+/// parked on the previous joint while occluded, a fist) is a routine model
+/// artifact that must not cost the palm its depth; a hand whose bones have
+/// mostly vanished has no usable shape prior at all.
+const MIN_PLAUSIBLE_SEGMENTS: usize = 9;
+
+/// True when the world shape's rigid dimensions are within human range.
+/// Checked before any pair votes, so an impossible shape can never seed or
+/// refine a depth.
+fn plausible_shape(world: &[Landmark; 21]) -> bool {
+    let dist = |a: usize, b: usize| {
+        let (p, q) = (world[a], world[b]);
+        [(p.x - q.x), (p.y - q.y), (p.z - q.z)]
+            .iter()
+            .map(|v| v * v)
+            .sum::<f32>()
+            .sqrt()
+    };
+    let width = dist(5, 17);
+    let length = dist(0, 9);
+    if !(MIN_PALM_WIDTH..=MAX_PALM_WIDTH).contains(&width)
+        || !(MIN_PALM_LENGTH..=MAX_PALM_LENGTH).contains(&length)
+    {
+        return false;
+    }
+    let ratio_ok = |len: f32| {
+        len >= MIN_SEGMENT_M
+            && len <= MAX_SEGMENT_M
+            && len >= MIN_SEGMENT_RATIO * width
+            && len <= MAX_SEGMENT_RATIO * width
+    };
+    let plausible = RIGID_SEGMENTS
+        .iter()
+        .filter(|&&(a, b)| {
+            let len = dist(a, b);
+            len.is_finite() && ratio_ok(len)
+        })
+        .count();
+    plausible >= MIN_PLAUSIBLE_SEGMENTS
+}
+
 /// Huber scale bounds for the full-hand fit, in normalized image units. The
 /// scale comes from the frame's own median residual: a clean frame keeps every
 /// landmark quadratic, an inconsistent one downweights the minority instead of
@@ -135,6 +207,7 @@ fn hyperextended_mcps(world: &[Landmark; 21]) -> [bool; 21] {
 /// A rejected frame reports None, which makes the depth filter hold the last
 /// good depth instead of teleporting the anchor.
 pub fn estimate(image: &[Landmark; 21], world: &[Landmark; 21], k: Intrinsics) -> Option<f32> {
+    if !plausible_shape(world) { return None; }
     let z0 = palm_depth(image, world, k)?;
     let z = refine(image, world, k, z0);
     // The pair median only seeds the fit; the robust full-hand optimum decides.
@@ -380,17 +453,88 @@ fn median_reprojection_error(image: &[Landmark; 21], world: &[Landmark; 21], k: 
     errs[n / 2]
 }
 
-/// Per-slot frame-rate independent low-pass and motion gate.
+/// Aspect-corrected bounding-box area of the hand in normalized image units
+/// (x scaled by the frame aspect, matching the ray convention elsewhere).
+/// Landmarks outside the frame are skipped: a hand entering from an edge
+/// keeps the area of its visible part, while a heavily clipped hand (fewer
+/// than 12 of 21 landmarks visible) reports None so its truncated area can
+/// never gate a depth decision.
+pub fn image_area(image: &[Landmark; 21], aspect: f32) -> Option<f32> {
+    if !aspect.is_finite() || aspect <= 0.0 { return None; }
+    let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut inside = 0;
+    for p in image.iter() {
+        if !p.x.is_finite() || !p.y.is_finite() { return None; }
+        if p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 { continue; }
+        inside += 1;
+        let x = aspect * p.x;
+        min_x = min_x.min(x); max_x = max_x.max(x);
+        min_y = min_y.min(p.y); max_y = max_y.max(p.y);
+    }
+    if inside < 12 { return None; }
+    let area = (max_x - min_x) * (max_y - min_y);
+    (area.is_finite() && area > 0.0).then_some(area)
+}
+
+/// Whether the observed image area agrees with what a depth jump would
+/// demand. The projected hand area scales with `1/Z²`, so a candidate depth
+/// implies an area ratio `(Z_ref / Z)²` against the last accepted frame; the
+/// observed ratio must land within a factor of [`AREA_SLACK`] of it. Slack
+/// absorbs rotation and perspective between frames. A jump with no area
+/// opinion (clipped hand, no reference) is not vetoed here: persistence alone
+/// still applies. This is what stops a world-shape scale collapse (image
+/// unchanged, fitted depth racing to the near bound) from teleporting the
+/// controller while a genuine approach, whose image area really does grow,
+/// passes.
+const AREA_SLACK: f32 = 2.5;
+/// A jump this large in relative terms needs corroboration over several
+/// frames instead of being followed immediately.
+const JUMP_REL: f32 = 0.20;
+/// Frames of self-consistent evidence a jump of relative size `rel` needs
+/// before it is followed: small jumps one frame, a collapse to the near bound
+/// (rel 0.76) six.
+fn jump_frames(rel: f32) -> u32 {
+    ((rel / 0.15).ceil() as u32).clamp(1, 6)
+}
+
+fn area_corroborates(reference: Option<(f32, f32)>, candidate: f32, area: Option<f32>) -> bool {
+    let Some((z_ref, a_ref)) = reference.filter(|(z, a)| *z > 0.0 && *a > 0.0) else { return true; };
+    let Some(observed_area) = area.filter(|a| *a > 0.0) else { return true; };
+    let demanded = (z_ref / candidate).powi(2);
+    if (1.0 / 1.6..=1.6).contains(&demanded) { return true; }
+    let observed = observed_area / a_ref;
+    (observed >= demanded / AREA_SLACK) && (observed <= demanded * AREA_SLACK)
+}
+
+/// Per-slot frame-rate independent low-pass, motion gate and jump
+/// corroborator.
 ///
 /// A rejected measurement holds the last good depth for [`HOLD_S`] seconds,
 /// then eases toward the nominal depth with a slow constant. A momentary
 /// estimate failure (a gesture, an edge-on palm) must not move the hand; a
 /// hand that stays geometrically invalid for long still cannot freeze the
 /// anchor forever.
+///
+/// A measurement that disagrees with the held value by more than `JUMP_REL`
+/// is a jump candidate: it is followed only after [`jump_frames`] consecutive
+/// frames agree with each other AND the image area changed the way the jump
+/// demands (`area_corroborates`). Until then the filter keeps the older
+/// depth, which is what a one-frame shape collapse (palm on a desk, hand
+/// occluded by a mouse) must not do to the controller.
 #[derive(Default)]
-pub struct DepthFilter { value: Option<f32>, last: Option<f64>, last_good: Option<f64> }
+pub struct DepthFilter {
+    value: Option<f32>,
+    last: Option<f64>,
+    last_good: Option<f64>,
+    /// Jump under corroboration: (candidate, consecutive agreeing frames).
+    pending: Option<(f32, u32)>,
+    /// (depth, image area) of the last accepted measurement; the area check
+    /// measures candidate jumps against it.
+    reference: Option<(f32, f32)>,
+}
 impl DepthFilter {
-    pub fn update(&mut self, measurement: Option<f32>, now: f64) -> f32 {
+    pub fn update(&mut self, measurement: Option<f32>, now: f64, area: Option<f32>) -> f32 {
         const FALLBACK: f32 = 0.50;
         const HOLD_S: f64 = 1.5;
         const TAU_INVALID: f32 = 1.2;
@@ -399,18 +543,60 @@ impl DepthFilter {
         let dt = self.last.map(|t| now - t).unwrap_or(1.0);
         if dt <= 0.0 || dt > 0.4 {
             self.value = None; self.last_good = None;
+            self.pending = None; self.reference = None;
         }
         self.last = Some(now);
         if measurement.is_some() { self.last_good = Some(now); }
-        let target = measurement.unwrap_or_else(|| {
-            if self.last_good.map_or(false, |t| now - t < HOLD_S) { self.value.unwrap_or(FALLBACK) } else { FALLBACK }
-        });
+        // Resolve the measurement against the held value: follow it directly
+        // when it is close, hold the older depth while a large disagreement
+        // gathers frame-to-frame and image-area corroboration.
+        let mut accepted = false;
+        let target = match measurement {
+            Some(m) => match self.value {
+                None => { accepted = true; m }
+                Some(cur) => {
+                    let rel = (m - cur).abs() / cur.max(1e-6);
+                    if rel <= JUMP_REL {
+                        self.pending = None;
+                        accepted = true;
+                        m
+                    } else if !area_corroborates(self.reference, m, area) {
+                        self.pending = None;
+                        cur
+                    } else {
+                        let streak = match self.pending {
+                            Some((p, s)) if (m - p).abs() <= 0.15 * p.max(m) => s + 1,
+                            _ => 1,
+                        };
+                        if streak >= jump_frames(rel) {
+                            // Keep the streak alive after acceptance so a
+                            // sustained move continues to be followed frame
+                            // by frame instead of re-earning corroboration
+                            // while the rate limiter creeps toward it.
+                            self.pending = Some((m, streak));
+                            accepted = true;
+                            m
+                        } else {
+                            self.pending = Some((m, streak));
+                            cur
+                        }
+                    }
+                }
+            },
+            None => {
+                self.pending = None;
+                if self.last_good.map_or(false, |t| now - t < HOLD_S) { self.value.unwrap_or(FALLBACK) } else { FALLBACK }
+            }
+        };
+        if accepted {
+            if let Some(m) = measurement { self.reference = Some((m, area.unwrap_or(0.0))); }
+        }
         let next = match self.value {
             None => target,
             Some(old) => {
                 let dt = (dt as f32).clamp(0.0, 0.4);
-                let limited = if measurement.is_some() { target.clamp(old - 3.0 * dt, old + 3.0 * dt) } else { target };
-                let tau = if measurement.is_some() { 0.08 } else { TAU_INVALID };
+                let limited = if measurement.is_some() && accepted { target.clamp(old - 3.0 * dt, old + 3.0 * dt) } else { target };
+                let tau = if measurement.is_some() && accepted { 0.08 } else { TAU_INVALID };
                 old + (limited - old) * (1.0 - (-dt / tau).exp())
             }
         };
@@ -539,7 +725,7 @@ mod tests {
         let mut t = 0.0;
         for m in [0.01f32, 0.2, 0.8, 1.6, f32::NAN, f32::INFINITY] {
             t += 0.05;
-            let v = f.update(Some(m), t);
+            let v = f.update(Some(m), t, None);
             assert!((MIN_WRIST_DEPTH..=MAX_WRIST_DEPTH).contains(&v), "{m} produced {v}");
         }
     }
@@ -615,39 +801,110 @@ mod tests {
         assert!((out - 0.5).abs() < 0.15, "{out}");
     }
 
-    #[test] fn filter_rejects_invalid_samples_and_limits_one_frame_spikes() {
+    #[test] fn filter_rejects_invalid_samples_and_holds_one_frame_spikes() {
         let mut f = DepthFilter::default();
-        assert_eq!(f.update(Some(0.5), 0.0), 0.5);
-        let x = f.update(Some(0.79), 1.0 / 30.0);
-        assert!(x > 0.5 && x < 0.55, "one bad frame moved depth to {x}");
-        let held = f.update(Some(f32::NAN), 2.0 / 30.0);
+        assert_eq!(f.update(Some(0.5), 0.0, None), 0.5);
+        let x = f.update(Some(0.79), 1.0 / 30.0, None);
+        assert_eq!(x, 0.5, "one uncorroborated bad frame must not move depth at all");
+        let held = f.update(Some(f32::NAN), 2.0 / 30.0, None);
         assert_eq!(held, x);
-        assert_eq!(f.update(Some(f32::INFINITY), 3.0 / 30.0), x);
-        assert_eq!(f.update(Some(0.05), 4.0 / 30.0), x);
-        assert_eq!(f.update(Some(0.7), 1.0), 0.7, "reacquisition starts fresh");
+        assert_eq!(f.update(Some(f32::INFINITY), 3.0 / 30.0, None), x);
+        assert_eq!(f.update(Some(0.05), 4.0 / 30.0, None), x);
+        assert_eq!(f.update(Some(0.7), 1.0, None), 0.7, "reacquisition starts fresh");
     }
 
     #[test] fn filter_holds_then_releases_an_invalid_stretch() {
         let mut f = DepthFilter::default();
-        assert_eq!(f.update(Some(0.5), 0.0), 0.5);
-        assert_eq!(f.update(Some(0.7), 0.45), 0.7, "a gap over 0.4 s starts fresh");
+        assert_eq!(f.update(Some(0.5), 0.0, None), 0.5);
+        assert_eq!(f.update(Some(0.7), 0.45, None), 0.7, "a gap over 0.4 s starts fresh");
         for t in [0.75, 1.05, 1.35, 1.65] {
-            assert_eq!(f.update(None, t), 0.7, "inside the hold the last good depth is kept");
+            assert_eq!(f.update(None, t, None), 0.7, "inside the hold the last good depth is kept");
         }
-        for i in 0..20 { f.update(None, 2.05 + i as f64 * 0.3); }
+        for i in 0..20 { f.update(None, 2.05 + i as f64 * 0.3, None); }
         let v = f.value.unwrap();
         assert!(v >= 0.5 && v < 0.68, "after the hold it eases toward nominal, got {v}");
-        assert_eq!(f.update(Some(0.3), 10.0), 0.3, "a real sample reacquires");
+        assert_eq!(f.update(Some(0.3), 10.0, None), 0.3, "a real sample reacquires");
+    }
+
+    #[test] fn filter_needs_persistent_evidence_to_follow_a_jump() {
+        let mut f = DepthFilter::default();
+        f.update(Some(0.5), 0.0, Some(0.10));
+        // One collapsed-shape frame (palm on a desk) must not move the controller.
+        assert_eq!(f.update(Some(0.15), 1.0 / 30.0, Some(0.10)), 0.5);
+        // The normal depth on the next frame cancels the candidate.
+        assert_eq!(f.update(Some(0.5), 2.0 / 30.0, Some(0.10)), 0.5);
+        // A sustained disagreement whose image area moves accordingly is real
+        // and is followed after a few consecutive agreeing frames.
+        let mut t = 3.0 / 30.0;
+        let mut frames = 0;
+        while f.value.unwrap() > 0.2 && frames < 30 {
+            f.update(Some(0.15), t, Some(0.10 * (0.5f32 / 0.15).powi(2)));
+            t += 1.0 / 30.0;
+            frames += 1;
+        }
+        assert!(frames < 30, "an area-consistent sustained move must be followed");
+    }
+
+    #[test] fn area_contradiction_blocks_a_depth_jump() {
+        let mut f = DepthFilter::default();
+        f.update(Some(0.5), 0.0, Some(0.10));
+        // The fitted depth races to the near bound while the hand's image area
+        // does not change: this is the world-shape collapse artifact, and it
+        // must never move the controller no matter how long it persists.
+        for n in 1..=30 {
+            let v = f.update(Some(0.15), n as f64 / 30.0, Some(0.10));
+            assert!((v - 0.5).abs() < 0.02, "frame {n} moved depth to {v}");
+        }
+        // When the image area grows by exactly what the near depth demands,
+        // the hand really did approach and the move is followed.
+        let demanded = 0.10 * (0.5f32 / 0.15).powi(2);
+        let mut t = 31.0 / 30.0;
+        let mut n = 0;
+        while f.value.unwrap() > 0.2 && n < 40 {
+            f.update(Some(0.15), t, Some(demanded));
+            t += 1.0 / 30.0;
+            n += 1;
+        }
+        assert!(f.value.unwrap() <= 0.2, "an area-consistent approach must be followed");
+    }
+
+    #[test] fn implausible_shapes_yield_no_measurement() {
+        let k = Intrinsics::LEGACY;
+        let (im, w) = fixture(0.5, 0.0, 1.0, k);
+        assert!(estimate(&im, &w, k).is_some(), "the recorded-shape fixture must pass");
+        let mut small = w;
+        for lm in small.iter_mut() { lm.x *= 0.2; lm.y *= 0.2; lm.z *= 0.2; }
+        assert!(estimate(&im, &small, k).is_none(), "a collapsed palm must not seed a depth");
+        let mut large = w;
+        for lm in large.iter_mut() { lm.x *= 3.0; lm.y *= 3.0; lm.z *= 3.0; }
+        assert!(estimate(&im, &large, k).is_none(), "an exploded palm must not seed a depth");
+        // Two finger chains collapsed onto their MCPs: the shape prior is
+        // gone even though the palm row still looks like a palm.
+        let mut collapsed = w;
+        for i in 6..=8 { collapsed[i] = collapsed[5]; }
+        for i in 14..=16 { collapsed[i] = collapsed[13]; }
+        assert!(estimate(&im, &collapsed, k).is_none(), "mostly vanished bones must not seed a depth");
+    }
+
+    #[test] fn image_area_measures_only_visible_hands() {
+        let k = Intrinsics::LEGACY;
+        let (im, _w) = fixture(0.5, 0.0, 1.0, k);
+        let area = image_area(&im, 1.5).expect("a fully visible hand has an area");
+        assert!(area > 0.0);
+        let mut below = im;
+        for lm in below.iter_mut() { lm.y += 1.0; }
+        assert_eq!(image_area(&below, 1.5), None, "a hand fully outside the frame has no area");
+        assert_eq!(image_area(&im, 0.0), None, "a nonsense aspect has no area");
     }
 
     #[test] fn filtering_is_rate_independent_for_static_steps() {
         let mut a = DepthFilter::default(); let mut b = DepthFilter::default();
-        a.update(Some(0.5), 0.0); b.update(Some(0.5), 0.0);
-        for n in 1..=30 { a.update(Some(0.55), n as f64 / 30.0); }
-        for n in 1..=60 { b.update(Some(0.55), n as f64 / 60.0); }
+        a.update(Some(0.5), 0.0, None); b.update(Some(0.5), 0.0, None);
+        for n in 1..=30 { a.update(Some(0.55), n as f64 / 30.0, None); }
+        for n in 1..=60 { b.update(Some(0.55), n as f64 / 60.0, None); }
         assert!((a.value.unwrap() - b.value.unwrap()).abs() < 0.001);
-        let mut c = DepthFilter::default(); c.update(Some(0.5), 0.0);
-        let one_frame = c.update(Some(0.55), 1.0 / 30.0);
+        let mut c = DepthFilter::default(); c.update(Some(0.5), 0.0, None);
+        let one_frame = c.update(Some(0.55), 1.0 / 30.0, None);
         assert!(one_frame > 0.51 && one_frame < 0.55);
     }
 

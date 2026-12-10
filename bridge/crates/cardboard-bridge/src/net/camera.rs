@@ -487,9 +487,15 @@ fn inference_loop(
                     *prev = bones.map(|b| b.orientation);
                     // Only replace the wrist anchor. Finger reconstruction and
                     // the /pose/raw correction below remain exactly as before.
+                    // Depth is estimated on the SAME smoothed world points the
+                    // skeleton and orientation consume: raw landmark noise must
+                    // not drive the anchor while smoothed geometry drives the
+                    // rest. The image-area corroboration reference is the
+                    // frame's own visible-hand area.
                     let k = crate::hand_depth::Intrinsics::LEGACY;
-                    let depth = crate::hand_depth::estimate(&hand.depth_image, &hand.depth_world, k);
-                    let filtered = depth_filters[hand_id].update(depth, input_epoch.elapsed().as_secs_f64());
+                    let depth = crate::hand_depth::estimate(&hand.depth_image, &hand.world_landmarks, k);
+                    let area = aspect.and_then(|a| crate::hand_depth::image_area(&hand.depth_image, a));
+                    let filtered = depth_filters[hand_id].update(depth, input_epoch.elapsed().as_secs_f64(), area);
                     bones[0].position = k.wrist_openvr(hand.landmarks[0], filtered);
                     // Tracking-space /pose/raw device pose is composed here so
                     // driver variants consume a unified controller base pose.

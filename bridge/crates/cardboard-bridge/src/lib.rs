@@ -17,6 +17,7 @@ pub mod hand_depth;
 pub mod hand_geometry;
 pub mod hand_orientation;
 pub mod hand_slots;
+pub mod hand_synth;
 pub mod net;
 pub mod net_monitor;
 pub mod ovr_bones;
