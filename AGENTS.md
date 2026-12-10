@@ -436,10 +436,8 @@ If a script parses its own header for `--help`, keep the line range in sync.
   | Threat model, exposed ports | `SECURITY.md` |
   | Contributing, build gate | `CONTRIBUTING.md` + this file |
 
-- `README.md` is pending a complete rewrite; do not add technical content to
-  it. `GOAL.md`, `TODO.md`, `FINAL_REPORT.md`, `UI_*_TODO.md`,
-  `SETTINGS_AUDIT.md` and `audit-reports/` are historical records, not
-  descriptions of the current code.
+- `README.md` is user-facing: setup, usage and download links. It never
+  carries technical detail (that belongs in `ARCHITECTURE.md` and friends).
 - Every claim is checked against the code. Mark status explicitly:
   implemented, partial, experimental, untested, not implemented, planned.
   Never describe a planned feature as present.
